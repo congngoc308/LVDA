@@ -1,0 +1,133 @@
+LVDA: LUỒNG NGƯỜI DÙNG
+(bản mô tả đơn giản, dựa trên mã nguồn ở nhánh main, commit 16e8a1c)
+
+============================================================
+1. LVDA LÀ GÌ
+============================================================
+Bạn hỏi bằng tiếng Việt, LVDA trả lời bằng số liệu lấy từ database của bạn.
+Mỗi câu trả lời kèm: câu SQL đã chạy, bằng chứng (bảng, dòng), và kết quả
+kiểm tra. Số liệu không đúng thì LVDA báo, không trả lời bừa.
+
+Các khái niệm chính:
+  - Database: nguồn dữ liệu (Postgres / MySQL). Có thể là bản sao đã đồng bộ.
+  - Chỉ số (metric): định nghĩa chuẩn của một số liệu, ví dụ "doanh thu tháng".
+  - Dashboard: bảng card đánh giá, do hệ thống và người dùng tạo.
+  - Vai trò: người xem thường, và engineer (được cấu hình luật, mô hình, đánh giá).
+
+============================================================
+2. ĐĂNG NHẬP VÀ THAM GIA
+============================================================
+Đăng nhập (/login)
+  - Hai bên: "Chào mừng trở lại" (đăng nhập) và "Tạo tài khoản" (đăng ký).
+  - Có sẵn các tài khoản demo để thử, bấm vào là điền.
+  - Sau khi vào, LVDA chuyển về trang bạn định mở (?next=...).
+
+Tham gia qua link (/join/:token)
+  - Chủ database gửi link chia sẻ. Mở link, đăng nhập, là được cấp quyền.
+
+Chưa có quyền database
+  - Thấy trang "không có quyền". Xin link chia sẻ từ người quản lý database.
+
+Chọn database đang làm việc
+  - Nút chuyển database ở thanh trên. Mọi màn đều theo database đang chọn.
+
+============================================================
+3. THANH ĐIỀU HƯỚNG
+============================================================
+  Hỏi & kiểm   : mọi người dùng
+  Dữ liệu      : mọi người dùng
+  Đánh giá     : chỉ engineer
+  Chia sẻ & nhật ký : chỉ engineer (riêng tab Link chia sẻ cần quyền quản lý)
+  Ngoài ra có nút đổi giao diện sáng / tối.
+
+============================================================
+4. TAB "HỎI & KIỂM" (màn chính)
+============================================================
+Khi chưa có câu hỏi:
+  - Hiện tên database, nút "Mở danh mục dữ liệu".
+  - Các câu hỏi gợi ý và truy vấn mẫu (bấm để điền vào ô hỏi).
+  - Lịch sử câu hỏi, có ô tìm và "xem tất cả".
+
+Hỏi một câu:
+  1. Gõ câu hỏi vào ô dưới, Enter để gửi.
+  2. LVDA hiện: câu trả lời, SQL đã chạy, kết quả (bảng hoặc số),
+     và bằng chứng (nguồn bảng, dòng đã dùng).
+  3. Có thể bấm vào lịch sử để mở lại câu đó: đường dẫn /runs/<id>.
+  4. "Phiên mới" để bắt đầu lại từ đầu.
+
+Panel cấu hình agent (mở từ nút trên màn hình hỏi, /metrics, /settings):
+  - Tab "Chỉ số": xem, thêm, sửa định nghĩa chỉ số chuẩn.
+    Chỉ số chuẩn là thứ LVDA dùng để kiểm câu trả lời.
+  - Tab "Luật, mô hình & giới hạn" (chỉ engineer): cấu hình luật kiểm,
+    mô hình AI, giới hạn truy vấn, truy vấn mẫu.
+
+Lưu ý: nếu database chưa có chỉ số chuẩn, LVDA chưa kiểm được câu hỏi.
+Bạn vẫn xem được toàn bộ danh mục và lineage.
+
+============================================================
+5. TAB "DỮ LIỆU" (danh mục và lineage)
+============================================================
+  - Trang chủ: danh sách bảng theo miền (domain) hoặc tìm bằng từ khoá.
+  - Bấm một bảng: xem lineage (sơ đồ bảng nguồn → bảng đích) quanh bảng đó.
+  - Đường dẫn: /data và /data/<schema>/<tên bảng>.
+  - Ô tìm kiếm có ở mọi chỗ.
+
+============================================================
+6. TAB "NGUỒN DỮ LIỆU" (/sources)
+============================================================
+Danh sách mọi database bạn quản lý, nhóm theo môi trường.
+  - Lọc nhanh: nguồn lỗi, đang sao chép, dữ liệu cũ.
+  - Ô tìm theo tên, host, database.
+  - Bấm một nguồn: chi tiết ở bên phải (trạng thái, lịch, lịch sử, cài đặt).
+  - Database có sẵn trong kho LVDA không có lịch đồng bộ.
+
+Kết nối database mới (/sources/connect), 4 bước:
+  1. Nguồn: chọn loại (Postgres / MySQL), nhập host, port, database, user,
+     mật khẩu. Dán đủ thông tin thì LVDA kiểm tra luôn.
+  2. Kiểm tra: LVDA thử kết nối, xác thực, quyền chỉ đọc, đọc cấu trúc bảng.
+  3. Chọn bảng: LVDA gợi ý sẵn các bảng; bạn bỏ chọn bảng không cần.
+     Bảng nào cũng có mốc cập nhật (cursor) để đồng bộ tăng dần.
+  4. Sao chép lần đầu: LVDA chép các bảng đã chọn về kho của mình.
+
+============================================================
+7. TAB "ĐÁNH GIÁ" (chỉ engineer, /eval)
+============================================================
+Dashboard để đánh giá chất lượng câu trả lời.
+  - Card hệ thống: khoá vị trí, chỉ kéo để sắp xếp, đổi cỡ, thu gọn.
+  - Card chỉ số: do người dùng hoặc AI tạo.
+  - Các lớp (layer) xem ở thanh trên.
+  - Chế độ sửa: thay đổi chỉ là bản nháp. Chỉ khi bấm "Lưu dashboard"
+    thì mới lên server. Có "Hoàn tác" (Ctrl+Z).
+  - Vùng phụ: nơi để card tạm.
+  - Hàng đợi duyệt: các câu cần người duyệt. Badge đỏ đếm số đang chờ.
+  - Báo cáo đánh giá chi tiết: mở từ một card.
+
+============================================================
+8. TAB "CHIA SẺ & NHẬT KÝ" (chỉ engineer, /share)
+============================================================
+Ba tab, chọn tab ghi vào đường dẫn (?tab=):
+  - Link chia sẻ: tạo link để người khác vào database. Chỉ người có quyền
+    quản lý mới thấy tab này. Link có trạng thái đang hoạt động.
+  - Thành viên: ai đang có quyền vào database, qua đường nào.
+  - Nhật ký: mọi thao tác đã làm (ai, làm gì, lúc nào).
+
+============================================================
+9. CÁC ĐƯỜNG DẪN CŨ
+============================================================
+  /reviews  → chuyển sang /eval?queue=1
+  /members  → chuyển sang /share?tab=members
+  /audit    → chuyển sang /share?tab=audit
+  /connect  → chuyển sang /sources/connect
+  Đường dẫn khác không có → về trang Hỏi & kiểm.
+
+============================================================
+10. GIỚI THIỆU CÔNG KHAI
+============================================================
+  /gioi-thieu : trang giới thiệu, không cần đăng nhập.
+
+============================================================
+11. CÒN LẠI
+============================================================
+- Báo cáo này viết theo mã nguồn, chưa bấm thử từng bước trên
+  http://127.0.0.1:5199/. Nếu thấy khác thực tế, báo mình để sửa.
+- Một số chữ trong giao diện có thể đổi sau các lần chỉnh gần đây.
