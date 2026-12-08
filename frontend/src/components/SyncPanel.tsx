@@ -1,4 +1,4 @@
-﻿import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Database, Eye, EyeOff, KeyRound, ListPlus, Loader2, Pause, Play, RefreshCcw, Trash2, Unplug, X, XCircle } from "lucide-react";
+﻿import { AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Database, Eye, EyeOff, KeyRound, ListPlus, Loader2, Pause, Play, RefreshCcw, Trash2, Unplug, X, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../api";
@@ -213,6 +213,7 @@ export function SourceDetail({ dbId, canAdmin, onChanged, onDisconnected, onOpen
   const [note, setNote] = useState<string | null>(null);
   const [editing, setEditing] = useState<"tables" | "credentials" | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [nameCopied, setNameCopied] = useState(false);
   const [confirmName, setConfirmName] = useState("");
   const [form, setForm] = useState<{ name: string; environment: Environment; schedule: number; lookback: number } | null>(null);
   useEffect(() => { setTab("tables"); setEditing(null); setNote(null); setError(null); setForm(null); }, [dbId]);
@@ -374,12 +375,28 @@ export function SourceDetail({ dbId, canAdmin, onChanged, onDisconnected, onOpen
       </div>
       <Modal open={confirmOpen} onClose={() => setConfirmOpen(false)} title="Xóa nguồn khỏi LVDA" width={480}
         footer={<><Button variant="ghost" onClick={() => setConfirmOpen(false)}>Huỷ</Button>
-          <Button variant="danger" disabled={confirmName.trim() !== state.name || busy} onClick={disconnect}>Ngắt kết nối và xóa bản sao</Button></>}>
+          <Button variant="danger" disabled={confirmName.trim() !== state.name || busy} onClick={disconnect}>Xóa khỏi LVDA</Button></>}>
         <div className="flex flex-col gap-3 text-[13px]">
           <p>Database <b>{state.name}</b> sẽ bị xóa khỏi LVDA: {state.tables.length} bảng sao chép, lịch sử đồng bộ, câu hỏi đã hỏi, chỉ mục tìm kiếm và quyền của mọi thành viên. Không hoàn tác được.</p>
           <p className="text-muted">Dữ liệu ở database nguồn (ví dụ trên Neon) không bị đụng tới. Muốn dùng lại thì kết nối lại.</p>
-          <label className="flex flex-col gap-1"><span>Gõ <b>{state.name}</b> để xác nhận</span>
-            <input autoFocus value={confirmName} onChange={(e) => setConfirmName(e.target.value)} className="h-9 rounded-md border border-line bg-surface px-2.5" />
+          {/* tên cần gõ: khung riêng, nổi bật, có nút chép; ô nhập báo khớp hay chưa ngay khi gõ */}
+          <div className="flex flex-col gap-1.5">
+            <span>Để xác nhận, gõ lại đúng tên nguồn dưới đây:</span>
+            <div className="flex items-center gap-2 rounded-md border border-bad/40 bg-bad-soft px-3 py-2">
+              <span className="min-w-0 flex-1 select-all break-all font-mono text-[13.5px] font-semibold text-ink">{state.name}</span>
+              <Button size="sm" variant="ghost" onClick={() => { void navigator.clipboard?.writeText(state.name); setNameCopied(true); setTimeout(() => setNameCopied(false), 1500); }}>
+                {nameCopied ? <><Check size={13} /> Đã chép</> : <><Copy size={13} /> Chép</>}
+              </Button>
+            </div>
+          </div>
+          <label className="flex flex-col gap-1">
+            <span className="sr-only">Tên nguồn để xác nhận</span>
+            <input autoFocus value={confirmName} onChange={(e) => setConfirmName(e.target.value)} placeholder={state.name} spellCheck={false}
+              onKeyDown={(e) => e.key === "Enter" && confirmName.trim() === state.name && !busy && disconnect()}
+              className={cx("h-9 rounded-md border bg-surface px-2.5 font-mono", confirmName.trim() === state.name ? "border-good" : "border-line")} />
+            <span className={cx("text-[12px]", confirmName.trim() === state.name ? "text-good" : "text-muted")}>
+              {!confirmName ? "Gõ hoặc dán tên ở trên vào đây." : confirmName.trim() === state.name ? "Đã khớp. Bấm nút xóa bên dưới." : "Chưa khớp: phải giống hệt, kể cả hoa thường và dấu ngoặc."}
+            </span>
           </label>
         </div>
       </Modal>
