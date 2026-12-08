@@ -130,9 +130,21 @@ def test_missing_schema_points_at_schema(eng):
 def test_all_four_checks_pass(eng):
     r = client.post("/api/sources/test", json={"kind": "postgres", "dsn": RO}, headers=eng).json()
     assert r["ok"] is True and [c["status"] for c in r["checks"]] == ["ok", "ok", "ok", "ok"]
-    assert "3 bảng trong public" in r["checks"][3]["detail"]
+    assert "3 bảng trong schema public" in r["checks"][3]["detail"]
     write = client.post("/api/sources/test", json={"kind": "postgres", "dsn": ADMIN}, headers=eng).json()
     assert [c["status"] for c in write["checks"]][:3] == ["ok", "ok", "fail"]
+    assert write["checks"][2]["fix"] and write["checks"][2]["extra"]  # lỗi có việc cần làm và chi tiết kỹ thuật
+
+
+def test_check_streams_each_step(eng):
+    """/sources/test/stream gửi từng bước ngay khi xong (running → ok) rồi mới tới kết quả."""
+    import json
+
+    with client.stream("POST", "/api/sources/test/stream", json={"kind": "postgres", "dsn": RO}, headers=eng) as res:
+        events = [json.loads(line) for line in res.iter_lines() if line]
+    steps = [(e["step"]["id"], e["step"]["status"]) for e in events if e["type"] == "step"]
+    assert steps[:2] == [("network", "running"), ("network", "ok")]
+    assert ("schema", "ok") in steps and events[-1]["type"] == "result" and events[-1]["result"]["ok"] is True
 
 
 def test_initial_sync_copies_everything_and_builds_catalog(eng, synced):

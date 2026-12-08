@@ -101,6 +101,23 @@ def test_source(body: SourceIn, user: User = Depends(can_connect)):
     return sources.check(body.kind, body.dsn, body.schema_name)
 
 
+@router.post("/sources/test/stream")
+def test_source_stream(body: SourceIn, user: User = Depends(can_connect)):
+    """Như /sources/test nhưng trả từng bước ngay khi xong (NDJSON: {"type": "step"|"result", ...}) để giao diện hiện dần."""
+    import json
+
+    from fastapi.responses import StreamingResponse
+
+    def gen():
+        try:
+            for ev, data in sources.check_steps(body.kind, body.dsn, body.schema_name):
+                yield json.dumps({"type": ev, ev: data}, ensure_ascii=False, default=str) + "\n"
+        except Exception as e:  # noqa: BLE001 - lỗi bất ngờ vẫn báo về giao diện thay vì cắt ngang luồng
+            yield json.dumps({"type": "error", "message": f"{type(e).__name__}: {e}"}, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 @router.post("/sources")
 def create_source(body: CreateBody, request: Request, user: User = Depends(can_connect)):
     try:

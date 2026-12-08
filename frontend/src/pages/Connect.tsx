@@ -1,13 +1,13 @@
-﻿import { CheckCircle2, ClipboardPaste, Copy, Eye, EyeOff, Loader2, MinusCircle, RotateCw, XCircle } from "lucide-react";
+﻿import { CheckCircle2, Circle, ClipboardPaste, Copy, Eye, EyeOff, Loader2, RotateCw, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api } from "../api";
+import { api, apiStream } from "../api";
 import { CopyProgress } from "../components/SyncPanel";
 import { TablePicker } from "../components/TablePicker";
 import { Button, cx, ErrorNote } from "../components/ui";
 import { useSession } from "../session";
 import {
-  attention, buildDsn, type CheckResult, cleanConnection, randomPassword, readOnlyRoleSql, type ConnFields, DEFAULT_PORT, defaultPicks, ENV_LABEL, type Environment, guessEnv, KIND_LABEL, num,
+  attention, buildDsn, type CheckResult, type CheckStep, cleanConnection, randomPassword, readOnlyRoleSql, type ConnFields, DEFAULT_PORT, defaultPicks, ENV_LABEL, type Environment, guessEnv, KIND_LABEL, num,
   parseConnection, type Picks, SCHEDULES, type SourceKind, useSource,
 } from "../sources";
 
@@ -38,8 +38,13 @@ function Rail({ step, reached, summaries, locked, onEdit }: {
       {([1, 2, 3, 4] as Step[]).map((s) => {
         const done = s < reached || (s === 4 && !!summaries[4]);
         const active = s === step;
+        // bước đã tới được (và chưa bắt đầu sao chép) thì bấm cả dòng để quay lại
+        const clickable = !locked && !active && s <= reached && s < 4;
         return (
-          <li key={s} className="relative flex gap-3 pb-6 last:pb-0">
+          <li key={s} className={cx("relative flex gap-3 rounded-md pb-6 last:pb-0", clickable && "cursor-pointer")}
+            onClick={clickable ? () => onEdit(s) : undefined} role={clickable ? "button" : undefined} tabIndex={clickable ? 0 : undefined}
+            onKeyDown={clickable ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onEdit(s); } } : undefined}
+            aria-label={clickable ? `Quay lại bước ${s}` : undefined}>
             {s < 4 && <span className={cx("absolute left-[13px] top-7 h-[calc(100%-24px)] w-px", done ? "bg-good" : "bg-line")} aria-hidden />}
             <span className={cx("num z-[1] grid size-[27px] shrink-0 place-items-center rounded-full text-[12px] font-semibold",
               done ? "bg-good text-paper" : active ? "bg-accent text-on-accent" : "border border-line-strong bg-surface text-muted")}>
@@ -47,8 +52,8 @@ function Rail({ step, reached, summaries, locked, onEdit }: {
             </span>
             <div className="min-w-0 flex-1 pt-0.5">
               <div className="flex items-center gap-2">
-                <span className={cx("text-[13.5px]", active || done ? "font-semibold" : "text-muted")}>{titles[s]}</span>
-                {done && s < 4 && !locked && <button onClick={() => onEdit(s)} className="ml-auto text-[12px] text-accent hover:underline">Sửa</button>}
+                <span className={cx("text-[13.5px]", active || done ? "font-semibold" : "text-muted", clickable && "hover:text-accent")}>{titles[s]}</span>
+                {clickable && <span className="ml-auto text-[12px] text-accent">Quay lại</span>}
               </div>
               {summaries[s] && <div className="mt-0.5 break-words text-[12px] text-muted">{summaries[s]}</div>}
             </div>
@@ -59,9 +64,40 @@ function Rail({ step, reached, summaries, locked, onEdit }: {
   );
 }
 
-const CHECK_ICON = {
-  ok: <CheckCircle2 size={17} className="text-good" />, fail: <XCircle size={17} className="text-bad" />, skip: <MinusCircle size={17} className="text-faint" />,
+const CHECK_ICON: Record<CheckStep["status"], React.ReactNode> = {
+  ok: <CheckCircle2 size={17} className="text-good" />, fail: <XCircle size={17} className="text-bad" />,
+  running: <Loader2 size={17} className="animate-spin text-accent" />,
+  pending: <Circle size={17} className="text-line-strong" />, skip: <Circle size={17} className="text-line-strong" />,
 };
+const PENDING: CheckStep[] = (["network", "auth", "readonly", "schema"] as const).map((id, i) => (
+  { id, label: ["Mạng", "Xác thực", "Role chỉ đọc", "Đọc schema"][i], status: "pending", detail: null }));
+
+/** Một bước kiểm tra: chưa chạy thì tối và không mô tả; xong thì một câu ngắn; lỗi thì nguyên nhân + việc cần làm. */
+function CheckRow({ c }: { c: CheckStep }) {
+  const idle = c.status === "pending" || c.status === "skip";
+  return (
+    <li className={cx("flex items-start gap-3 border-t border-line px-4 py-3 first:border-t-0 transition-opacity", idle && "opacity-45")}>
+      <span className="mt-0.5">{CHECK_ICON[c.status]}</span>
+      <span className="min-w-0 flex-1">
+        <span className={cx("block text-[13.5px] font-medium", idle && "text-muted")}>{c.label}</span>
+        {c.status === "running" && <span className="block text-[12.5px] text-muted">Đang kiểm tra…</span>}
+        {c.status === "ok" && <span className="block text-[12.5px] text-muted">{c.detail}</span>}
+        {c.status === "fail" && (
+          <span className="mt-1 flex flex-col gap-1 text-[12.5px]">
+            <span><span className="font-medium text-bad">Nguyên nhân: </span><span className="text-ink-2">{c.detail}</span></span>
+            {c.fix && <span><span className="font-medium text-ink">Cần làm: </span><span className="text-ink-2">{c.fix}</span></span>}
+            {c.extra && c.extra.length > 0 && (
+              <details className="text-muted">
+                <summary className="cursor-pointer select-none text-[12px] hover:text-ink">Xem chi tiết kỹ thuật</summary>
+                <ul className="mt-1 list-disc pl-5 text-[12px]">{c.extra.map((x) => <li key={x}>{x}</li>)}</ul>
+              </details>
+            )}
+          </span>
+        )}
+      </span>
+    </li>
+  );
+}
 
 /** Kết nối database theo 4 bước: Nguồn → Kiểm tra (mạng, xác thực, role chỉ đọc, đọc schema) → Chọn bảng → Sao chép lần đầu. */
 export default function ConnectPage() {
@@ -77,6 +113,8 @@ export default function ConnectPage() {
   const [demos, setDemos] = useState<{ label: string; kind: SourceKind; dsn: string }[]>([]);
   const [result, setResult] = useState<CheckResult | null>(null);
   const [checking, setChecking] = useState(false);
+  /** các bước đang chạy, cập nhật dần theo luồng từ server */
+  const [live, setLive] = useState<CheckStep[] | null>(null);
   const [picks, setPicks] = useState<Picks>({});
   const [name, setName] = useState("");
   const [env, setEnv] = useState<Environment>("prod");
@@ -107,16 +145,25 @@ export default function ConnectPage() {
     if (JSON.stringify(fields) !== JSON.stringify(raw)) setF(fields);
     const my = ++seq.current;
     go(2);
-    setChecking(true); setResult(null);
+    setChecking(true); setResult(null); setLive(PENDING);
     try {
-      const r = await api<CheckResult>("/sources/test", { body: { kind: fields.kind, dsn: buildDsn(fields), schema_name: fields.kind === "postgres" ? fields.schema.trim() || null : null } });
+      let r: CheckResult | null = null;
+      await apiStream("/sources/test/stream", { kind: fields.kind, dsn: buildDsn(fields), schema_name: fields.kind === "postgres" ? fields.schema.trim() || null : null },
+        (ev) => {
+          if (my !== seq.current) return;
+          if (ev.type === "step") { const st = ev.step as CheckStep; setLive((cur) => (cur ?? PENDING).map((c) => (c.id === st.id ? st : c))); }
+          else if (ev.type === "result") r = ev.result as CheckResult;
+          else if (ev.type === "error") throw new Error(String(ev.message));
+        });
       if (my !== seq.current) return;
-      setResult(r);
+      if (!r) throw new Error("Máy chủ LVDA không trả kết quả kiểm tra.");
+      const r2: CheckResult = r;
+      setResult(r2); setLive(null);
       // để trống ô Schema thì LVDA tự chọn: ghi lại schema đã chọn để bước tạo nguồn dùng đúng schema đó
-      if (r.schema && !fields.schema && fields.kind === "postgres") setF((cur) => ({ ...cur, schema: r.schema! }));
-      if (r.checks.some((c) => c.id === "readonly" && c.status === "fail")) setRolePw(randomPassword());
-      if (r.ok && r.tables) {
-        const tables = r.tables;
+      if (r2.schema && !fields.schema && fields.kind === "postgres") setF((cur) => ({ ...cur, schema: r2.schema! }));
+      if (r2.checks.some((c) => c.id === "readonly" && c.status === "fail")) setRolePw(randomPassword());
+      if (r2.ok && r2.tables) {
+        const tables = r2.tables;
         // kiểm tra lại (đổi user, mật khẩu...) thì giữ những gì đã tuỳ chỉnh cho bảng còn tồn tại
         setPicks((cur) => {
           const next = defaultPicks(tables);
@@ -127,6 +174,7 @@ export default function ConnectPage() {
         setEnv(guessEnv(fields.host));
       }
     } catch (e) {
+      if (my === seq.current) setLive(null);
       if (my === seq.current) setResult({ ok: false, checks: [], error: { message: e instanceof Error ? e.message : "Không kiểm tra được.", field: null } });
     } finally { if (my === seq.current) setChecking(false); }
   };
@@ -271,17 +319,7 @@ export default function ConnectPage() {
               <>
                 <h2 className="text-[17px] font-semibold">Kiểm tra</h2>
                 <ul className="flex flex-col rounded-lg border border-line bg-surface" aria-live="polite">
-                  {(result?.checks.length ? result.checks : (["Mạng", "Xác thực", "Role chỉ đọc", "Đọc schema"].map((label, i) => ({ id: String(i), label, status: "skip", detail: null })))).map((c) => (
-                    <li key={c.id} className="flex items-start gap-3 border-t border-line px-4 py-3 first:border-t-0">
-                      <span className="mt-0.5">{checking ? <Loader2 size={17} className="animate-spin text-accent" /> : CHECK_ICON[c.status as "ok" | "fail" | "skip"]}</span>
-                      <span className="min-w-0 flex-1">
-                        <span className={cx("block text-[13.5px] font-medium", !checking && c.status === "skip" && "text-muted")}>{c.label}</span>
-                        <span className={cx("block text-[12.5px]", c.status === "fail" ? "text-bad" : "text-muted")}>
-                          {checking ? "Đang kiểm tra…" : c.status === "skip" ? "Bỏ qua vì bước trước chưa qua" : c.detail}
-                        </span>
-                      </span>
-                    </li>
-                  ))}
+                  {(live ?? (result?.checks.length ? result.checks : PENDING)).map((c) => <CheckRow key={c.id} c={c} />)}
                 </ul>
                 {!checking && result?.schemas && result.schemas.some((x) => x.tables) && (
                   <label className="flex flex-wrap items-center gap-2 text-[13px]">

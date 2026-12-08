@@ -12,7 +12,10 @@ export interface Inspect { server: string; schema: string; read_only: boolean; p
 export type Picks = Record<string, { on: boolean; cursor: string | null }>;
 
 /** Kết quả kiểm tra 4 bước. `error.field`: ô nhập gây lỗi. Có `tables`... khi đã đăng nhập được. */
-export interface CheckStep { id: "network" | "auth" | "readonly" | "schema"; label: string; status: "ok" | "fail" | "skip"; detail: string | null }
+export interface CheckStep {
+  id: "network" | "auth" | "readonly" | "schema"; label: string; status: "pending" | "running" | "ok" | "fail" | "skip"; detail: string | null;
+  /** việc cần làm tiếp khi bước hỏng */ fix?: string | null; /** chi tiết kỹ thuật (vd. các quyền ghi cụ thể) */ extra?: string[] | null;
+}
 export interface SchemaInfo { name: string; tables: number; total: number }
 export interface CheckResult extends Partial<Inspect> {
   ok: boolean; checks: CheckStep[]; error: { message: string; field: string | null } | null;

@@ -479,62 +479,114 @@ def inspect(kind: Kind, dsn: str, schema: str | None) -> dict[str, Any]:
 
 CHECKS = (("network", "Mạng"), ("auth", "Xác thực"), ("readonly", "Role chỉ đọc"), ("schema", "Đọc schema"))
 
+# Lỗi theo ô nhập → việc người dùng cần làm tiếp
+_FIX = {
+    "host": "Copy lại host đúng từ trang quản trị database (với Neon: nút Connect, tắt Connection pooling).",
+    "port": "Kiểm tra cổng (Postgres thường là 5432, MySQL 3306) và cho phép máy chạy LVDA truy cập.",
+    "password": "Copy lại chuỗi kết nối mới nhất từ trang quản trị: mật khẩu có thể đã bị đổi hoặc dán thiếu ký tự.",
+    "user": "Kiểm tra tên user, hoặc tạo user chỉ đọc lvda_ro trên database.",
+    "database": "Kiểm tra tên database trong chuỗi kết nối (phần sau dấu / cuối cùng).",
+    "schema": "Chọn schema khác ở danh sách bên dưới, hoặc cấp quyền đọc cho user trên schema này.",
+}
 
-def check(kind: Kind, dsn: str, schema: str | None) -> dict[str, Any]:
-    """Kiểm tra theo 4 bước để biết hỏng ở đâu: mạng (mở được cổng) → xác thực (đăng nhập, có database)
-    → role chỉ đọc → đọc được schema. Bước hỏng dừng các bước sau (đánh dấu "skip")."""
-    steps = {k: {"id": k, "label": label, "status": "skip", "detail": None} for k, label in CHECKS}
+
+def _human_problems(problems: list[str]) -> str:
+    """Danh sách quyền ghi kỹ thuật → một câu dễ hiểu."""
+    kinds = []
+    low = " ".join(problems).lower()
+    if "superuser" in low or "createrole" in low or "replication" in low or "createdb" in low:
+        kinds.append("là user quản trị")
+    if "create" in low and ("schema" in low or "database" in low):
+        kinds.append("tạo được bảng")
+    if "insert" in low or "update" in low or "delete" in low or "truncate" in low:
+        kinds.append("sửa hoặc xóa được dữ liệu")
+    return ", ".join(dict.fromkeys(kinds)) or "có quyền ghi"
+
+
+def check_steps(kind: Kind, dsn: str, schema: str | None):
+    """Kiểm tra theo 4 bước, phát sự kiện sau mỗi bước để giao diện hiện dần:
+    ("step", {id, label, status: running|ok|fail|skip, detail, fix, extra}) … rồi ("result", out).
+    Bước hỏng dừng các bước sau (đánh dấu "skip")."""
+    steps = {k: {"id": k, "label": label, "status": "pending", "detail": None, "fix": None, "extra": None} for k, label in CHECKS}
     out: dict[str, Any] = {"checks": list(steps.values()), "ok": False, "error": None}
 
-    def fail(step: str, e: SourceError) -> dict[str, Any]:
-        steps[step].update(status="fail", detail=str(e))
-        out["error"] = {"message": str(e), "field": e.field}
-        return out
+    def upd(step: str, **kw: Any) -> tuple[str, dict[str, Any]]:
+        steps[step].update(kw)
+        return ("step", dict(steps[step]))
 
+    def fail(step: str, e: SourceError, fix: str | None = None, extra: list[str] | None = None):
+        yield upd(step, status="fail", detail=str(e), fix=fix or _FIX.get(e.field or "", None), extra=extra)
+        for k, _ in CHECKS[[c[0] for c in CHECKS].index(step) + 1:]:
+            yield upd(k, status="skip")
+        out["error"] = {"message": str(e), "field": e.field}
+        yield ("result", out)
+
+    yield upd("network", status="running")
     try:
         p = parse_dsn(kind, dsn)
     except SourceError as e:
-        return fail("network", e)
+        yield from fail("network", e, "Dán lại chuỗi kết nối đầy đủ, dạng postgresql://user:mật_khẩu@host/tên_db.")
+        return
     t0 = time.perf_counter()
     try:
         socket.create_connection((p["host"], p["port"]), timeout=4).close()
     except socket.gaierror:
-        return fail("network", SourceError("Không tìm thấy host này." + _docker_hint(p["host"]), "host"))
+        yield from fail("network", SourceError(f"Không tìm thấy máy chủ {p['host']}." + _docker_hint(p["host"]), "host"))
+        return
     except OSError:
-        return fail("network", SourceError(f"Không mở được cổng {p['port']}: server đang tắt, sai cổng, hoặc tường lửa chặn."
-                                           + _docker_hint(p["host"]), "port"))
-    steps["network"].update(status="ok", detail=f"{p['host']}:{p['port']} trả lời sau {int((time.perf_counter() - t0) * 1000)} ms")
+        yield from fail("network", SourceError(f"Máy chủ không mở cổng {p['port']}: đang tắt, sai cổng, hoặc tường lửa chặn."
+                                               + _docker_hint(p["host"]), "port"))
+        return
+    yield upd("network", status="ok", detail=f"Kết nối tới máy chủ được ({int((time.perf_counter() - t0) * 1000)} ms).")
+
+    yield upd("auth", status="running")
     try:
         src = open_source(kind, dsn, schema)
     except SourceError as e:
         if e.field == "schema":  # đã đăng nhập được, chỉ thiếu schema
-            steps["auth"].update(status="ok", detail=f"đăng nhập bằng {p['user']}")
-            return fail("schema", e)
-        return fail("auth", e)
+            yield upd("auth", status="ok", detail=f"Đăng nhập được bằng user {p['user']}.")
+            yield upd("readonly", status="skip")
+            yield from fail("schema", e)
+            return
+        yield from fail("auth", e)
+        return
     try:
-        steps["auth"].update(status="ok", detail=f"{src.server()} · user {p['user']} · database {p['database']}")
+        server = src.server()
+        yield upd("auth", status="ok", detail=f"Đăng nhập được bằng user {p['user']} vào database {p['database']} ({server}).")
+        yield upd("readonly", status="running")
         problems = src.write_privileges()
         tables = src.tables()
-        out.update(server=src.server(), schema=src.schema, read_only=not problems, problems=problems,
+        out.update(server=server, schema=src.schema, read_only=not problems, problems=problems,
                    tables=[t.public() for t in tables], masked=mask(kind, dsn), schemas=getattr(src, "schemas", None),
                    user=p["user"], database=p["database"])
         if problems:
-            steps["readonly"].update(status="fail", detail="có quyền ghi: " + "; ".join(problems))
-            out["error"] = {"message": "Role này có quyền ghi nên LVDA không dùng.", "field": "user"}
-            return out
-        steps["readonly"].update(status="ok", detail="chỉ có quyền đọc")
+            yield from fail("readonly", SourceError(f"User {p['user']} {_human_problems(problems)}, nên LVDA không dùng để đồng bộ.", "user"),
+                            "Tạo user chỉ đọc bằng đoạn SQL bên dưới, chạy trên database, rồi bấm “Đã chạy xong”.", problems)
+            return
+        yield upd("readonly", status="ok", detail="User chỉ có quyền đọc dữ liệu.")
+        yield upd("schema", status="running")
         readable = [t for t in tables if t.readable]
         if not readable:
             others = [f"{s['name']} ({s['tables']} bảng)" for s in getattr(src, "schemas", []) if s["tables"] and s["name"] != src.schema]
-            return fail("schema", SourceError(f"Schema {src.schema} không có bảng nào role đọc được."
-                                              + (f" Chọn schema khác: {', '.join(others)}." if others else
-                                                 " Role cần GRANT USAGE trên schema và GRANT SELECT trên bảng."), "schema"))
+            fix = (f"Chọn schema {others[0]} ở danh sách bên dưới." if others else
+                   f"Cấp quyền đọc: GRANT USAGE ON SCHEMA {src.schema} TO {p['user']}; GRANT SELECT ON ALL TABLES IN SCHEMA {src.schema} TO {p['user']};")
+            yield from fail("schema", SourceError(f"Schema {src.schema} chưa có bảng nào user này đọc được.", "schema"), fix)
+            return
         rows = sum(t.rows_estimate or 0 for t in readable)
-        steps["schema"].update(status="ok", detail=f"{len(readable)} bảng trong {src.schema} · khoảng {rows:,} dòng".replace(",", "."))
+        yield upd("schema", status="ok", detail=f"Đọc được {len(readable)} bảng trong schema {src.schema}, khoảng {f'{rows:,}'.replace(',', '.')} dòng.")
         out["ok"] = True
-        return out
+        yield ("result", out)
     finally:
         src.close()
+
+
+def check(kind: Kind, dsn: str, schema: str | None) -> dict[str, Any]:
+    """Như check_steps nhưng trả một lần (CLI, test)."""
+    result: dict[str, Any] = {}
+    for ev, data in check_steps(kind, dsn, schema):
+        if ev == "result":
+            result = data
+    return result
 
 
 def _docker_hint(host: str) -> str:

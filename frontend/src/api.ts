@@ -45,3 +45,33 @@ export async function api<T>(path: string, opts: { method?: string; body?: unkno
   }
   return data as T;
 }
+
+/** POST nhận NDJSON: gọi onEvent cho từng dòng ngay khi server gửi (dùng cho tiến trình nhiều bước). */
+export async function apiStream(path: string, body: unknown, onEvent: (ev: Record<string, unknown>) => void): Promise<void> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`/api${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+  if (!res.ok || !res.body) {
+    if (res.status === 401) { setToken(null); window.dispatchEvent(new Event("lvda:logout")); }
+    const text = await res.text().catch(() => "");
+    let msg = "Có lỗi xảy ra. Thử lại sau.";
+    try { const d = JSON.parse(text)?.detail; msg = typeof d === "string" ? d : d?.message ?? msg; } catch { /* giữ câu chung */ }
+    throw new ApiError(res.status, msg, null);
+  }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (value) buf += dec.decode(value, { stream: true });
+    let i: number;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (line) onEvent(JSON.parse(line));
+    }
+    if (done) break;
+  }
+  if (buf.trim()) onEvent(JSON.parse(buf));
+}
