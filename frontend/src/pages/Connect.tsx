@@ -172,6 +172,8 @@ export default function ConnectPage() {
         });
         setName((n) => n || fields.database.trim());
         setEnv(guessEnv(fields.host));
+        // đạt cả 4 bước: để người dùng thấy 4 dấu xanh một nhịp rồi tự sang Chọn bảng
+        setTimeout(() => { if (my === seq.current) go(3); }, 600);
       }
     } catch (e) {
       if (my === seq.current) setLive(null);
@@ -321,7 +323,7 @@ export default function ConnectPage() {
                 <ul className="flex flex-col rounded-lg border border-line bg-surface" aria-live="polite">
                   {(live ?? (result?.checks.length ? result.checks : PENDING)).map((c) => <CheckRow key={c.id} c={c} />)}
                 </ul>
-                {!checking && result?.schemas && result.schemas.some((x) => x.tables) && (
+                {!checking && result && !result.ok && result.schemas && result.schemas.some((x) => x.tables) && (
                   <label className="flex flex-wrap items-center gap-2 text-[13px]">
                     <span className="font-medium">Schema</span>
                     <select className="h-8 rounded-md border border-line bg-surface px-2 font-mono text-[13px]" value={result.schema ?? ""}
@@ -362,12 +364,7 @@ export default function ConnectPage() {
                     </div>
                   )
                 )}
-                {!checking && result?.ok && (
-                  <div className="flex items-center justify-between gap-2 rounded-md border border-good/30 bg-good-soft px-3 py-2.5 text-[13px] text-good">
-                    <span>Đạt cả 4 bước · {result.server} · {result.tables?.length} bảng trong {result.schema}</span>
-                    <Button variant="primary" onClick={() => go(3)}>Tiếp: chọn bảng</Button>
-                  </div>
-                )}
+
               </>
             )}
 
@@ -390,6 +387,15 @@ export default function ConnectPage() {
                     </select>
                   </Field>
                 </div>
+                {(result.schemas?.filter((x) => x.tables).length ?? 0) > 1 && (
+                  <label className="flex flex-wrap items-center gap-2 text-[13px]">
+                    <span className="font-medium">Schema</span>
+                    <select className="h-8 rounded-md border border-line bg-surface px-2 font-mono text-[13px]" value={result.schema ?? ""}
+                      onChange={(e) => { const next = { ...f, schema: e.target.value }; setF(next); void runCheck(next); }}>
+                      {result.schemas!.filter((x) => x.tables).map((x) => <option key={x.name} value={x.name}>{x.name} · {x.tables} bảng</option>)}
+                    </select>
+                  </label>
+                )}
                 <div className="text-[13px]">
                   <p><b className="num">{sum.chosen.length}</b> bảng · <b className="num text-good">{sum.incremental.length}</b> tăng dần
                     {sum.full.length > 0 && <> · <b className="num">{sum.full.length}</b> làm mới toàn bộ</>} · khoảng <b className="num">{num(estRows)}</b> dòng</p>
