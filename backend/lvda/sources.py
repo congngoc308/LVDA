@@ -937,7 +937,10 @@ def disconnect(database_id: int) -> None:
     _not_running(database_id)
     s = _saved(database_id)
     with db.app_conn() as conn:
-        for table in ("database_members", "share_links", "column_descriptions", "metric_versions", "metrics"):
+        # bảng không có khóa ngoại tới app.databases (không tự CASCADE): xóa tay để khỏi sót dữ liệu mồ côi.
+        # Giữ audit_events: nhật ký phải còn sau khi xóa nguồn.
+        for table in ("database_members", "share_links", "column_descriptions", "metric_versions", "metrics", "source_tables",
+                      "qa_runs", "verified_queries", "eval_runs", "agent_logs", "rag_negative_cache", "rag_outbox"):
             conn.execute(f"DELETE FROM app.{table} WHERE database_id = %s", (database_id,))
         conn.execute("DELETE FROM app.databases WHERE id = %s", (database_id,))  # nguồn, lần chạy, snapshot, dashboard: CASCADE
         conn.execute(f"DROP SCHEMA IF EXISTS {_qi(s['target_schema'])} CASCADE")

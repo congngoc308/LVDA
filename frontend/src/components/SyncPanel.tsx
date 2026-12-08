@@ -1,4 +1,4 @@
-﻿import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Database, Eye, EyeOff, KeyRound, ListPlus, Loader2, Pause, Play, RefreshCcw, Unplug, X, XCircle } from "lucide-react";
+﻿import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Database, Eye, EyeOff, KeyRound, ListPlus, Loader2, Pause, Play, RefreshCcw, Trash2, Unplug, X, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../api";
@@ -267,6 +267,8 @@ export function SourceDetail({ dbId, canAdmin, onChanged, onDisconnected, onOpen
           <span className="ml-auto flex gap-1.5">
             <Button size="sm" variant="primary" disabled={busy || !!state.running} onClick={() => run(false)}><RefreshCcw size={13} /> Đồng bộ ngay</Button>
             <Button size="sm" onClick={onOpenData}>Mở dữ liệu</Button>
+            <Button size="sm" variant="ghost" className="text-bad hover:bg-bad-soft" disabled={!!state.running} title="Xóa nguồn này khỏi LVDA"
+              aria-label="Xóa nguồn" onClick={() => { setConfirmName(""); setConfirmOpen(true); }}><Trash2 size={13} /> Xóa</Button>
           </span>
         </div>
       </header>
@@ -370,11 +372,12 @@ export function SourceDetail({ dbId, canAdmin, onChanged, onDisconnected, onOpen
           )}
         </div>
       </div>
-      <Modal open={confirmOpen} onClose={() => setConfirmOpen(false)} title="Ngắt kết nối nguồn" width={480}
+      <Modal open={confirmOpen} onClose={() => setConfirmOpen(false)} title="Xóa nguồn khỏi LVDA" width={480}
         footer={<><Button variant="ghost" onClick={() => setConfirmOpen(false)}>Huỷ</Button>
           <Button variant="danger" disabled={confirmName.trim() !== state.name || busy} onClick={disconnect}>Ngắt kết nối và xóa bản sao</Button></>}>
         <div className="flex flex-col gap-3 text-[13px]">
-          <p>Database <b>{state.name}</b> sẽ bị xóa khỏi LVDA: {state.tables.length} bảng sao chép, lịch sử đồng bộ, dashboard và quyền của mọi thành viên. Không hoàn tác được.</p>
+          <p>Database <b>{state.name}</b> sẽ bị xóa khỏi LVDA: {state.tables.length} bảng sao chép, lịch sử đồng bộ, câu hỏi đã hỏi, chỉ mục tìm kiếm và quyền của mọi thành viên. Không hoàn tác được.</p>
+          <p className="text-muted">Dữ liệu ở database nguồn (ví dụ trên Neon) không bị đụng tới. Muốn dùng lại thì kết nối lại.</p>
           <label className="flex flex-col gap-1"><span>Gõ <b>{state.name}</b> để xác nhận</span>
             <input autoFocus value={confirmName} onChange={(e) => setConfirmName(e.target.value)} className="h-9 rounded-md border border-line bg-surface px-2.5" />
           </label>
