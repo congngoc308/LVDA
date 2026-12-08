@@ -3,7 +3,8 @@
 # Khi dev bằng venv + Vite thì chỉ cần: docker compose up -d --wait db demo-pg
 services:
   db:
-    image: postgres:16-alpine
+    build: ./docker/db
+    image: lvda-postgres:16-pgvector
     container_name: lvda-db
     environment:
       POSTGRES_DB: lvda
@@ -73,6 +74,11 @@ services:
       LVDA_DEMO_SOURCES: "Postgres mẫu · shop|postgres|postgresql://lvda_ro:lvda_ro@demo-pg:5432/shop;MySQL mẫu · shop|mysql|mysql://lvda_ro:lvda_ro@demo-mysql:3306/shop"
       LVDA_DEMO_ADMIN_PG: postgresql://shop:shop@demo-pg:5432/shop
       LVDA_DEMO_ADMIN_MYSQL: mysql://shop:shop@demo-mysql:3306/shop
+      LVDA_MODELS_DIR: /models
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+    volumes:
+      - ./backend/models:/models:ro
     ports:
       - "8020:8020"
 

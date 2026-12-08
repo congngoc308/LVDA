@@ -109,6 +109,9 @@ def build(metric: dict, interp: dict, *, wrong: bool = False, wrong_base: bool |
     if t:
         q.where(f"{time_expr} >= '{t['start']}' AND {time_expr} < '{t['end']}'", dialect="postgres", copy=False)
     for f in extra_filters or []:
+        alias = f.split(".", 1)[0].strip("( ")
+        if alias in JOINS:
+            ensure(alias)  # bộ lọc trên bảng chưa join (ví dụ s.state) thì join theo đường chuẩn trước
         q.where(f, dialect="postgres", copy=False)
 
     dim = interp.get("dimension")

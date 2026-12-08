@@ -109,16 +109,9 @@ Một ô nhập cho cả câu hỏi và SQL: gõ `SELECT`/`WITH` thì ô tự ch
 
 Dashboard với 8 **card hệ thống**: Cần bạn xử lý, Phán quyết 30 ngày, Chỉ số vận hành, Xu hướng theo ngày, Từ câu hỏi tới con
 số, Lỗi agent hay mắc, Chỉ số × phán quyết, Độ tin cậy của bộ kiểm định.
-- **Card hệ thống:** chỉ được di chuyển, đổi cỡ hoặc gập lại, không sửa hay xóa được.
+- Bố cục cố định, chỉ để xem thống kê. Bấm vào một card để mở trang liên quan (hàng đợi duyệt, lịch sử câu hỏi,
+  báo cáo đánh giá, chỉ số chuẩn).
 - **Cần bạn xử lý:** mở hàng đợi duyệt. Duyệt một câu trả lời thì nó thành truy vấn mẫu cho agent.
-
-**Sửa dashboard** để thêm card riêng:
-- Một agent hỏi tối đa ba câu (mục tiêu, người xem, tần suất), cho thấy từng bước nó làm, rồi thả card vào **khay**.
-- Kéo thả để sắp xếp, có xem trước khi thả. Có 11 kiểu biểu đồ; mỗi card chọn được màu, thứ tự và so với cùng kỳ năm trước.
-- Ctrl+Z để hoàn tác. Chỉ khi bấm Lưu thì thay đổi mới được ghi.
-- Card riêng **không chứa SQL**. Nó chỉ lưu tham số của một chỉ số đã chứng nhận (chiều phân tích, kỳ, biểu đồ, top N).
-  Mỗi lần hiển thị, server dựng lại SQL chuẩn và cho chạy qua bộ kiểm.
-- Chỉ số nháp, cũ hoặc đã ngừng dùng bị từ chối.
 
 **Báo cáo chi tiết** giữ các kết quả kỹ thuật:
 - bộ kiểm theo từng luật và nguồn lỗi;
@@ -258,19 +251,23 @@ CI (`.github/workflows/ci.yml`) chạy lần lượt:
 5. đánh giá (báo cáo được tải lên làm artifact);
 6. build frontend.
 
-## Cắm LLM thật
+## Chatbot hỏi warehouse: pipeline RAG trên LangGraph (M0–M14)
 
-`lvda/llm.py` đã có client tương thích OpenAI (OpenRouter, Ollama, vLLM). Bật bằng các biến:
-- `LVDA_LLM_PROVIDER=openai`
-- `LVDA_LLM_BASE_URL`
-- `LVDA_LLM_API_KEY`
-- `LVDA_LLM_MODEL`
+Câu hỏi ở tab Hỏi & kiểm đi qua `lvda/rag/` (chi tiết trong [ARCHITECTURE.md](ARCHITECTURE.md)):
+- **Metric-first:** câu khớp chỉ số đã chứng nhận được dựng SQL tất định từ định nghĩa, **không gọi LLM**.
+- **M0** hiểu câu có dấu hoặc không dấu: từ điển Aho-Corasick, ngữ pháp thời gian tiếng Việt (quý trước, cùng kỳ năm ngoái,
+  30 ngày qua, đầu năm đến nay…), bắt giá trị bằng MinHash LSH, câu nối tiếp (“còn ở RJ thì sao”).
+- **M1** cache 2 tầng (chính xác + ngữ nghĩa có so chữ ký tham số), tự hết hạn khi chỉ số, catalog hay dữ liệu đồng bộ đổi.
+- Câu **ad-hoc** đi đường RAG: truy xuất lai 5 chỉ mục (FTS + trigram + pgvector, RRF, rerank ONNX), cắt schema, lập đường
+  join (bắt bẫy fan-out/chasm), liên kết giá trị, ví dụ mẫu → LLM viết SQL → bộ kiểm 12 luật, sửa tối đa 2 vòng
+  (theo luật, truy xuất sửa, hoặc model mạnh hơn) → cổng EXPLAIN → chạy → Numeric Guard.
+- Trace từng bước hiện trong tab Trace của câu trả lời.
 
-Structured output (thử lại một lần khi sai lược đồ), cache và tính chi phí vẫn dùng chung.
-
-Client này **chưa được thử với endpoint thật**. Để chạy tốt với một model thật vẫn cần thêm việc:
-- viết prompt riêng cho từng việc (`generate_sql`, `fix_sql`, `generate_adhoc_sql`, `compose_answer`, `judge`);
-- tách vài chỗ trong `agent/pipeline.py` đang gọi thẳng vào `mock_llm`;
-- thêm thử lại và timeout cho lời gọi API, và lấy số token thật từ API thay cho ước lượng.
+Cài đặt một lần:
+1. `make models`: tải BGE-M3 và bge-reranker-v2-m3 bản ONNX INT8 (~1,1 GB) vào `backend/models/`.
+2. Đặt `GROQ_API_KEY` và/hoặc `DEEPSEEK_API_KEY` trong `.env` (xem `.env.example`). Thiếu khóa thì đường chỉ số chuẩn vẫn
+   chạy đầy đủ; câu ad-hoc chỉ trả lời được loại có ngưỡng (“người bán có trên 10 đơn”), còn lại báo cần LLM.
+3. Postgres cần pgvector: `docker compose build db && docker compose up -d db` (image alpine cũ + pgvector, giữ volume).
+4. Chỉ mục RAG tự dựng ở câu hỏi đầu tiên, hoặc chạy `make rag-index`.
 
 Ý tưởng bộ phân tích SQL và đồ thị lineage bắt nguồn từ dự án nhóm P-116 Lineage AI (VinUni AI20K); LVDA viết lại từ đầu.

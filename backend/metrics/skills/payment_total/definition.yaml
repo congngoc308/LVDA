@@ -1,0 +1,25 @@
+id: payment_total
+unit: BRL
+format: currency
+grain: payment
+entity_key: mart.fct_payments.order_id
+time_column: mart.fct_orders.purchased_at
+canonical_sql: 'SELECT SUM(p.payment_value) AS payment_total
+
+  FROM mart.fct_payments AS p
+
+  JOIN mart.fct_orders AS o ON o.order_id = p.order_id
+
+  WHERE o.order_status NOT IN (''canceled'', ''unavailable'')
+
+  '
+required_filters:
+- op: not in
+  value:
+  - canceled
+  - unavailable
+  column: mart.fct_orders.order_status
+allowed_dimensions:
+- customer_state
+- payment_type
+- month

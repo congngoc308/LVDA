@@ -1,0 +1,8 @@
+examples:
+- question: Số người bán có đơn năm 2017
+  params:
+    time: năm 2017
+- question: Số người bán có đơn theo tháng năm 2018
+  params:
+    time: năm 2018
+    dimension: month

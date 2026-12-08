@@ -153,10 +153,6 @@ class MockModel:
     def complete(self, task: str, payload: dict) -> str:
         if task == "generate_sql":
             return self._generate(payload)
-        if task == "plan_dashboard":
-            from lvda.dashboard import mock_plan
-
-            return mock_plan(payload)
         if task == "generate_adhoc_sql":
             from lvda.agent import mock_llm
 

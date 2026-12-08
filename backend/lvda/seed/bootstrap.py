@@ -76,10 +76,7 @@ ALTER TABLE app.metrics ADD COLUMN IF NOT EXISTS fingerprint_hash text;
 ALTER TABLE app.metrics ADD COLUMN IF NOT EXISTS stale_reason text;
 ALTER TABLE app.verified_queries ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true;
 ALTER TABLE app.verified_queries ADD COLUMN IF NOT EXISTS inactive_reason text;
-CREATE TABLE IF NOT EXISTS app.dashboards (
-  database_id int REFERENCES app.databases(id) ON DELETE CASCADE, key text NOT NULL, layout jsonb NOT NULL,
-  cards jsonb NOT NULL DEFAULT '[]'::jsonb, tray jsonb NOT NULL DEFAULT '[]'::jsonb, updated_by int,
-  updated_at timestamptz DEFAULT now(), PRIMARY KEY (database_id, key));
+DROP TABLE IF EXISTS app.dashboards;
 CREATE TABLE IF NOT EXISTS app.catalog_snapshots (
   database_id int PRIMARY KEY REFERENCES app.databases(id) ON DELETE CASCADE, data jsonb NOT NULL,
   built_at timestamptz DEFAULT now());

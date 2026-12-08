@@ -5,6 +5,22 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+
+def _load_dotenv() -> None:
+    """Đọc .env ở gốc repo và ở backend/ (không ghi đè biến đã có trong môi trường)."""
+    for path in (BASE_DIR.parent / ".env", BASE_DIR / ".env"):
+        if not path.exists():
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_load_dotenv()
+
 OWNER_DSN = os.getenv("LVDA_OWNER_DSN", "postgresql://lvda:lvda@localhost:5460/lvda")
 READER_DSN = os.getenv("LVDA_READER_DSN", "postgresql://lvda_reader:lvda_reader@localhost:5460/lvda")
 JWT_SECRET = os.getenv("LVDA_JWT_SECRET", "dev-only-change-me")
@@ -39,3 +55,23 @@ EVAL_DIR = BASE_DIR / "eval"
 def mart_files() -> list[Path]:
     """File .sql của lớp mart theo thứ tự tạo: staging (stg_*) trước, rồi fct/dim."""
     return sorted(MART_DIR.glob("*.sql"), key=lambda p: (not p.stem.startswith("stg_"), p.stem))
+
+
+# ---- Pipeline RAG (LangGraph, M0–M14) ----
+# graph = pipeline mới cho câu hỏi; legacy = luồng mock cũ (bộ đánh giá vẫn dùng luồng cũ để so sánh)
+ASK_ENGINE = os.getenv("LVDA_ASK_ENGINE", "graph")
+MODELS_DIR = Path(os.getenv("LVDA_MODELS_DIR", str(BASE_DIR / "models")))
+EMBED_ADAPTER = os.getenv("LVDA_EMBED_ADAPTER", "onnx")  # onnx | none (chỉ FTS + trigram + Aho-Corasick)
+ONNX_THREADS = int(os.getenv("LVDA_ONNX_THREADS", "4"))
+# Chuỗi nhà cung cấp theo vai trò: "provider:model,provider:model" — thử lần lượt, hết hạn mức/lỗi thì sang cái sau
+LLM_FAST_CHAIN = os.getenv("LVDA_LLM_FAST", "groq:llama-3.3-70b-versatile,deepseek:deepseek-v4-flash")
+LLM_STRONG_CHAIN = os.getenv("LVDA_LLM_STRONG", "deepseek:deepseek-v4-pro,groq:llama-3.3-70b-versatile")
+# Ngưỡng ba vùng của DecisionPort
+TAU_HIGH = float(os.getenv("LVDA_TAU_HIGH", "0.80"))
+TAU_LOW = float(os.getenv("LVDA_TAU_LOW", "0.45"))
+SEMANTIC_CACHE_SIM = float(os.getenv("LVDA_SEMANTIC_CACHE_SIM", "0.94"))
+CACHE_TTL_HOURS = int(os.getenv("LVDA_CACHE_TTL_HOURS", "24"))
+# M12.1 cổng EXPLAIN
+EXPLAIN_MAX_COST = float(os.getenv("LVDA_EXPLAIN_MAX_COST", "5e7"))
+EXPLAIN_FACT_ROWS = float(os.getenv("LVDA_EXPLAIN_FACT_ROWS", "1e5"))
+EXPLAIN_BLOCK_ROWS = float(os.getenv("LVDA_EXPLAIN_BLOCK_ROWS", "5e6"))

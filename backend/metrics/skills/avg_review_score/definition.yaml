@@ -1,0 +1,21 @@
+id: avg_review_score
+unit: điểm
+format: score
+grain: order
+entity_key: mart.fct_reviews.order_id
+time_column: mart.fct_reviews.created_at
+canonical_sql: 'SELECT AVG(r.review_score) AS avg_review_score
+
+  FROM mart.fct_reviews AS r
+
+  WHERE r.is_latest = TRUE
+
+  '
+required_filters:
+- op: '='
+  value: true
+  column: mart.fct_reviews.is_latest
+allowed_dimensions:
+- customer_state
+- payment_type
+- month

@@ -1,0 +1,17 @@
+id: cancel_rate
+unit: '%'
+format: percent
+grain: order
+entity_key: mart.fct_orders.order_id
+time_column: mart.fct_orders.purchased_at
+canonical_sql: 'SELECT AVG(CASE WHEN o.order_status = ''canceled'' THEN 1.0 ELSE 0.0
+  END) AS cancel_rate
+
+  FROM mart.fct_orders AS o
+
+  '
+required_filters: []
+allowed_dimensions:
+- customer_state
+- payment_type
+- month

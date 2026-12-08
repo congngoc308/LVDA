@@ -113,6 +113,7 @@ def answer_question(database_id: int, user_id: int | None, question: str, *, sim
                     use_verifier: bool = True, allow_fix: bool = True, use_retrieval: bool = True,
                     request_id: str | None = None, settings: dict | None = None, model: str | None = None,
                     llm: LLM | None = None, log_agent: bool = True) -> dict:
+    use_graph = config.ASK_ENGINE == "graph" and persist and llm is None and model is None
     trace = Trace(request_id)
     cat = get_catalog()
     metrics = list_metrics(database_id)
@@ -159,7 +160,12 @@ def answer_question(database_id: int, user_id: int | None, question: str, *, sim
             run["status"] = "checked"
         return finish()
 
-    # ---- Chế độ hỏi ----
+    # ---- Chế độ hỏi: pipeline RAG trên LangGraph (M0–M14). Bộ đánh giá (persist=False / model mock) dùng luồng cũ.
+    if use_graph:
+        from lvda.rag.graph import ask
+
+        return ask(database_id, user_id, question, context_run_id=context_run_id, metric_id=metric_id,
+                   request_id=trace.request_id)
     run["input_kind"] = "question"
     t = time.perf_counter()
     interp = interpret(question, metrics, context_from_run(context_run_id, database_id), metric_id)

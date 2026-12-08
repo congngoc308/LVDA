@@ -9,7 +9,7 @@ const ACTIONS: Record<string, string> = {
   "metric.save": "Lưu phiên bản chỉ số", "metric.certify": "Chứng nhận chỉ số", "metric.deprecate": "Ngừng dùng chỉ số", "metric.import": "Nhập chỉ số",
   "review.approve": "Duyệt câu trả lời", "review.edit_approve": "Sửa SQL rồi duyệt", "review.reject": "Từ chối câu trả lời",
   "settings.rules": "Đổi mức độ luật", "settings.llm": "Đổi cấu hình LLM", "mart.reload": "Nạp lại warehouse",
-  "description.edit": "Sửa mô tả", "description.approve": "Duyệt mô tả", "dashboard.save": "Lưu dashboard", "dashboard.draft": "Agent soạn dashboard",
+  "description.edit": "Sửa mô tả", "description.approve": "Duyệt mô tả",
   "source.create": "Kết nối nguồn", "source.sync": "Đồng bộ nguồn", "source.settings": "Đổi cài đặt đồng bộ", "source.tables": "Đổi bảng đồng bộ",
   "source.credentials": "Cập nhật mật khẩu nguồn", "source.pause": "Tạm dừng lịch đồng bộ", "source.resume": "Tiếp tục lịch đồng bộ", "source.disconnect": "Ngắt kết nối nguồn",
 };
@@ -41,7 +41,6 @@ function detailText(e: AuditEvent, names: Map<number, string>) {
     case "description.approve": return `${e.target}: ${d.count} mô tả`;
     case "source.sync": return e.target === "full" ? "làm mới toàn bộ" : "tăng dần";
     case "settings.rules": return "luật kiểm định";
-    case "dashboard.save": case "dashboard.draft": return "dashboard của tab Đánh giá";
     default: return (d.question as string) ?? e.target;
   }
 }

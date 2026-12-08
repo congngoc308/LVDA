@@ -12,3 +12,7 @@ dist/
 .env
 backend/eval/results/*.json
 !backend/eval/results/.gitkeep
+backend/models/
+
+# warehouse mẫu: file SQL sinh ra (chứa mật khẩu role lvda_ro)
+demo-warehouse/out/

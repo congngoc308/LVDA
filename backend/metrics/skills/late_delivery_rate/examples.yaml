@@ -1,0 +1,8 @@
+examples:
+- question: Tỉ lệ giao trễ năm 2017
+  params:
+    time: năm 2017
+- question: Tỉ lệ giao trễ theo tháng năm 2018
+  params:
+    time: năm 2018
+    dimension: month

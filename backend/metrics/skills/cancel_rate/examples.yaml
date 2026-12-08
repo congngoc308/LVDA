@@ -1,0 +1,8 @@
+examples:
+- question: Tỉ lệ hủy năm 2017
+  params:
+    time: năm 2017
+- question: Tỉ lệ hủy theo tháng năm 2018
+  params:
+    time: năm 2018
+    dimension: month

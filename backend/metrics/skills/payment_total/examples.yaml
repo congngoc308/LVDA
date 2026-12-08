@@ -1,0 +1,8 @@
+examples:
+- question: Tổng tiền thanh toán năm 2017
+  params:
+    time: năm 2017
+- question: Tổng tiền thanh toán theo tháng năm 2018
+  params:
+    time: năm 2018
+    dimension: month

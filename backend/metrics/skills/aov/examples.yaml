@@ -1,0 +1,8 @@
+examples:
+- question: Giá trị đơn trung bình năm 2017
+  params:
+    time: năm 2017
+- question: Giá trị đơn trung bình theo tháng năm 2018
+  params:
+    time: năm 2018
+    dimension: month

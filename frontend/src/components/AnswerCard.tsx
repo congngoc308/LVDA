@@ -28,9 +28,19 @@ function stepDetail(s: TraceStep): string {
   if (s.verdict) parts.push(`phán quyết ${VERDICT_VI[s.verdict] ?? s.verdict}${s.rules?.length ? ` (${s.rules.join(", ")})` : ""}`);
   if (s.rows !== undefined) parts.push(`${s.rows} dòng`);
   if (s.status) parts.push(`đối chiếu: ${RECON_VI[s.status] ?? s.status}${typeof s.max_diff_pct === "number" ? `, lệch ${s.max_diff_pct.toLocaleString("vi-VN")}%` : ""}`);
-  if (s.tokens !== undefined) parts.push(`~${s.tokens} token${s.input ? ", bấm để xem vào/ra" : ""}`);
+  if (s.tokens !== undefined && (s.kind === "llm" || s.tokens)) parts.push(`~${s.tokens} token${s.input ? ", bấm để xem vào/ra" : ""}`);
+  // bước của pipeline LangGraph (M0–M14): tóm tắt vài trường quan trọng
+  const x = s as unknown as Record<string, unknown>;
+  const short = (v: unknown) => (Array.isArray(v) ? v.slice(0, 3).map((e) => (Array.isArray(e) ? e[0] : String(e))).join(", ") : String(v));
+  for (const [k, label] of [["intent", "ý định"], ["route", "đường"], ["metric", "chỉ số"], ["tier", "cache"], ["adapter", "bộ quyết định"],
+    ["keep", "bảng"], ["edges", "join"], ["links", "giá trị"], ["provider", "nhà cung cấp"], ["followup", "nối tiếp"], ["time", "kỳ"]] as const) {
+    const v = x[k];
+    if (v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && !v.length) && v !== "none") parts.push(`${label}: ${short(v)}`);
+  }
   return parts.join(" · ");
 }
+const EXTRA_SKIP = new Set(["step", "ms", "kind", "input", "output"]);
+const hasExtra = (s: TraceStep) => Object.keys(s).some((k) => !EXTRA_SKIP.has(k));
 
 function TraceView({ run }: { run: Run }) {
   const [open, setOpen] = useState<number | null>(null);
@@ -48,8 +58,8 @@ function TraceView({ run }: { run: Run }) {
         const detail = stepDetail(s);
         return (
           <Fragment key={i}>
-            <div onClick={() => s.input && setOpen(open === i ? null : i)}
-              className={cx("grid grid-cols-[24px_minmax(0,1fr)_70px] gap-3 border-b border-line-soft py-[9px] text-[13px]", s.input && "cursor-pointer hover:bg-hover/50")}>
+            <div onClick={() => (s.input || hasExtra(s)) && setOpen(open === i ? null : i)}
+              className={cx("grid grid-cols-[24px_minmax(0,1fr)_70px] gap-3 border-b border-line-soft py-[9px] text-[13px]", (s.input || hasExtra(s)) && "cursor-pointer hover:bg-hover/50")}>
               <span className="font-mono text-[11.5px] text-dim">{i}</span>
               <span className="text-ink-2">
                 {STEP_LABEL[s.step] ?? s.step}{s.attempt !== undefined ? ` (lần ${s.attempt})` : ""}
@@ -58,7 +68,12 @@ function TraceView({ run }: { run: Run }) {
               </span>
               <span className="num text-right text-[12px] text-faint">{s.ms.toLocaleString("vi-VN")} ms</span>
             </div>
-            {open === i && (
+            {open === i && !s.input && (
+              <pre className="scroll-thin max-h-60 overflow-auto whitespace-pre-wrap border-b border-line-soft bg-paper p-2 font-mono text-[11px]">
+                {JSON.stringify(Object.fromEntries(Object.entries(s).filter(([k]) => !EXTRA_SKIP.has(k))), null, 2)}
+              </pre>
+            )}
+            {open === i && s.input && (
               <div className="grid gap-2 border-b border-line-soft py-2 md:grid-cols-2">
                 <pre className="scroll-thin max-h-48 overflow-auto whitespace-pre-wrap rounded border border-line bg-paper p-2 font-mono text-[11px]">{s.input}</pre>
                 <pre className="scroll-thin max-h-48 overflow-auto whitespace-pre-wrap rounded border border-line bg-paper p-2 font-mono text-[11px]">{s.output}</pre>

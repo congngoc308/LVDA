@@ -28,9 +28,6 @@ CLI `lvda verify` ────────────────────�
                       │                     pg_views and kept as a snapshot           │
                       │ explorer.py         Data tab: domains, ranked search, capped  │
                       │                     lineage neighbourhood, trust, impact      │
-                      │ dashboard.py        Evaluation dashboard: locked system cards, │
-                      │                     metric cards as parameters (no SQL),      │
-                      │                     dashboard agent streamed as NDJSON steps  │
                       │ sources.py          external Postgres/MySQL (read-only role), │
                       │                     incremental sync by cursor column into    │
                       │                     src_<id>, run history, scheduler thread   │
@@ -44,13 +41,57 @@ CLI `lvda verify` ────────────────────�
 Postgres 16:  raw  (Olist schema, 9 tables; synthetic or loaded from the Kaggle CSVs)
               mart (stg_* views → fct/dim views, backend/warehouse/mart/*.sql)
               ent_raw / ent_stg / ent_mart (500-table synthetic warehouse, catalog only)
-              app  (users, members, links, audit, metrics, runs, agent logs, evaluations, catalog snapshots, dashboards,
+              app  (users, members, links, audit, metrics, runs, agent logs, evaluations, catalog snapshots,
                     sources, source_tables, sync_runs)
               src_<id> (copies of connected sources, one schema per synced database)
 Role lvda_reader: SELECT on the warehouse schemas only, 10 s statement timeout, read-only transactions.
 ```
 
-## Life of a question
+## Life of a question (RAG pipeline on LangGraph, `lvda/rag/`)
+
+`POST /ask` runs `rag.graph.ask` (set `LVDA_ASK_ENGINE=legacy` for the old mock flow; the evaluation harness always
+uses the old flow so its numbers stay comparable). Design: `LVDA_Kien_truc_RAG_Data_Warehouse_v2` (M0–M14).
+
+```
+M0 normalize/parse ─▶ M1 cache ──hit──▶ M14
+                         │miss
+                         ▼
+                       M2 route ──out_of_scope/definition──▶ M14
+                         ▼
+                       M3 metric ──compile (0 LLM)──────────────────────────▶ M11
+                         │rag / ad-hoc
+          Send ×10 ┌─────┴──────┐
+         M5 index×mode        M9a examples
+                   └─────┬──────┘
+                    M5 merge (RRF + rerank) ─▶ M6 slice ─┬─▶ M7 joins ─┐
+                                                         ├─▶ M8 values ─┼─▶ M10 SQL ─▶ M11 verify
+                                                         └─▶ M9b MMR  ─┘       ▲          │
+                                         M11.4 corrective retrieval (V01) ─▶ M6 │  logic ──┘ (fast → strong)
+                                                                     rule fix (metric path) ─▶ M11
+                    M11 green/yellow ─▶ M12 EXPLAIN gate + run + reconcile ─▶ M13 answer ─▶ M14 outbox
+                    M11 red after 2 rounds ─▶ held (review queue)
+```
+
+| Module | File | What runs |
+|---|---|---|
+| M0 | `rag/m0.py` | NFC/ASCII dual stream (equal length), Aho-Corasick longest-span scan over metric aliases, dimensions, closed values; Vietnamese temporal grammar (grain + offset + to-date + YoY/PoP, anchored at the warehouse's latest data date); MinHash-LSH value spotter + PII regex; follow-up resolver (slot-delta, or LLM standalone rewrite); canonical form for the cache key |
+| M1 | `rag/m1_cache.py` | exact tier on sha256(canonical, db, metric_ver, catalog_ver, sync_mark, perm group); semantic tier on pgvector HNSW ≥ 0.94 with parameter-signature check before DecisionPort; negative cache 5 min; jittered TTL; red/held never cached |
+| M2/M3 | `rag/m2_m3.py` | rules first, DecisionPort for unclear intent; top-5 metrics (lexicon + hybrid search on skill tier 1) → cross-encoder choose with a "none" option and three zones; tier-2 load, allowlisted dimensions/filters, deterministic compile. Skills exported to `metrics/skills/<id>/` |
+| M4 | `rag/index.py` | `app.rag_cards`: table, column (enriched with approved descriptions + lineage), metric, join, value, example cards; tsvector + trigram + BGE-M3 vector; re-embeds only cards whose signature changed |
+| M5/M6/M9 | `rag/retrieve.py` | permission trimming in SQL, domain pick, keyword+vector per index in parallel, RRF + static trust, 1-hop expansion, ONNX rerank; keep/backup tables, 8–12 columns, token budget; verified examples + nearest metric definitions, AST skeleton + MMR |
+| M7/M8 | `rag/plan.py` | context-weighted Steiner tree (networkx), fan-out and chasm trap detection with CTE template; value → column linking with DecisionPort for ambiguous columns, PII → `:pN` params |
+| M10/M11 | `rag/generate.py`, `graph.py` | prefix-cache friendly prompt, Pydantic JSON, invented-table and param checks; 12-rule verifier, repair ladder |
+| M12/M13 | `rag/execute.py` | EXPLAIN (FORMAT JSON) 3 criteria, driver-side binding, main + reference in parallel, YoY/PoP comparison query, numeric guard, freshness |
+| M14 | `rag/feedback.py` | `app.rag_outbox` processed by a background thread: cache writes, metric-skill drafts for yellow/red ad-hoc answers (`app.rag_suggestions`, engineer review) |
+| Ports | `rag/gateway.py`, `rag/decision.py`, `rag/onnx_models.py` | ModelGateway (Groq → DeepSeek → …, key rotation, RPM/RPD, backoff, schema retry); DecisionPort (ONNX cross-encoder for closed-list choices, fast LLM for calibrated classification — JEV replaced, see below); EmbeddingPort (BGE-M3 ONNX INT8, adapter "none" falls back to FTS + trigram) |
+
+Checkpoints: `langgraph-checkpoint-postgres` tables in the public schema, keyed by `thread_id` (stored in
+`qa_runs.interpretation.thread_id`); the previous turn's `turn_memory` drives M0.5.
+Not implemented from the design: JEV (no access; its role is taken by the fast LLM with a confidence field, falling back
+to the cross-encoder), LangSmith tracing (trace steps are stored on each run instead), blocking `interrupt()` (clarifying
+questions are returned as a refused answer and resolved by the next turn on the same thread).
+
+## Life of a question (legacy mock flow)
 
 1. **Understand** (`nlu.interpret`): match a metric by name or synonym (diacritics-insensitive), period, breakdown,
    top N. When a phrase matches several metrics ("doanh thu") it returns `alternatives` the user can switch to.
@@ -88,8 +129,6 @@ Role lvda_reader: SELECT on the warehouse schemas only, 10 s statement timeout, 
 | Sync re-reads `cursor >= watermark − lookback` and upserts by key, skipping unchanged rows | Late-committing transactions are not lost, re-reads are idempotent, and "updated" counts only real changes |
 | Deletes detected by row-count comparison, fixed by full refresh | Incremental sync cannot see deletes; the UI says so instead of silently drifting |
 | Connection strings encrypted (Fernet), write-capable roles rejected | A leaked metadata DB does not leak source credentials; LVDA can never modify a source |
-| Dashboard cards store metric parameters, never SQL; rendered via canonical SQL + verifier | A card cannot drift from the certified definition, and a metric that goes stale shows a warning instead of a silently wrong number |
-| Dashboard agent output goes to a tray, saved only on Save | The user decides what lands on the shared board; every agent step (and every dropped card) is visible and traceable by request_id |
 | Usage and trust come from the agent's own history (`qa_runs`, first attempts) | No warehouse query log needed, and it answers the question users actually have: can I trust numbers built on this table? |
 | Catalog snapshot per database, re-crawled on "Reload" | Parsing 300 views takes 1.4 s; reading the snapshot is instant |
 
