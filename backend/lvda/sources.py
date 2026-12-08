@@ -561,7 +561,7 @@ def check_steps(kind: Kind, dsn: str, schema: str | None):
                    user=p["user"], database=p["database"])
         if problems:
             yield from fail("readonly", SourceError(f"User {p['user']} {_human_problems(problems)}, nên LVDA không dùng để đồng bộ.", "user"),
-                            "Tạo user chỉ đọc bằng đoạn SQL bên dưới, chạy trên database, rồi bấm “Đã chạy xong”.", problems)
+                            "Tạo user chỉ đọc bằng đoạn SQL bên dưới, chạy trên database, rồi bấm “Kiểm tra lại”.", problems)
             return
         yield upd("readonly", status="ok", detail="User chỉ có quyền đọc dữ liệu.")
         yield upd("schema", status="running")

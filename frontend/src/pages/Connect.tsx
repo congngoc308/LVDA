@@ -340,7 +340,7 @@ export default function ConnectPage() {
                       <ol className="flex list-decimal flex-col gap-1 pl-5 text-ink-2">
                         <li>Chép đoạn SQL dưới đây. Nó tạo user chỉ đọc <span className="font-mono">lvda_ro</span> với mật khẩu ngẫu nhiên đã điền sẵn.</li>
                         <li>Chạy nó trên database bằng chính user <span className="font-mono">{f.user}</span>: SQL Editor trên web (Neon, Supabase…) hoặc psql.</li>
-                        <li>Bấm <b>Đã chạy xong</b>: LVDA tự chuyển sang <span className="font-mono">lvda_ro</span> và kiểm tra lại, không cần sửa chuỗi kết nối.</li>
+                        <li>Bấm <b>Kiểm tra lại</b>: LVDA tự chuyển sang <span className="font-mono">lvda_ro</span> và kiểm tra lại, không cần sửa chuỗi kết nối.</li>
                       </ol>
                       <pre className="scroll-thin max-h-56 overflow-auto rounded border border-line bg-paper px-3 py-2 font-mono text-[12px] text-ink">{readOnlyRoleSql(f.kind, result.database ?? f.database, schemaName, rolePw)}</pre>
                       <span className="flex flex-wrap gap-1.5">
@@ -348,7 +348,7 @@ export default function ConnectPage() {
                           <Copy size={13} /> {copied ? "Đã chép" : "Chép SQL"}
                         </Button>
                         <Button size="sm" variant="primary" onClick={() => { const next = { ...f, user: "lvda_ro", password: rolePw }; setF(next); void runCheck(next); }}>
-                          Đã chạy xong · kiểm tra bằng lvda_ro
+                          Kiểm tra lại
                         </Button>
                         <Button size="sm" variant="ghost" onClick={() => setStep(1)}>Tự nhập user khác</Button>
                       </span>
