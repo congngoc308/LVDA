@@ -7,19 +7,15 @@ import { TablePicker } from "../components/TablePicker";
 import { Button, cx, ErrorNote } from "../components/ui";
 import { useSession } from "../session";
 import {
-  attention, buildDsn, type CheckResult, type ConnFields, DEFAULT_PORT, defaultPicks, ENV_LABEL, type Environment, guessEnv, KIND_LABEL, num,
+  attention, buildDsn, type CheckResult, cleanConnection, randomPassword, readOnlyRoleSql, type ConnFields, DEFAULT_PORT, defaultPicks, ENV_LABEL, type Environment, guessEnv, KIND_LABEL, num,
   parseConnection, type Picks, SCHEDULES, type SourceKind, useSource,
 } from "../sources";
 
 const EMPTY: ConnFields = { kind: "postgres", host: "", port: DEFAULT_PORT.postgres, database: "", user: "", password: "", schema: "", params: "" };
 type Step = 1 | 2 | 3 | 4;
 
-function readOnlySql(f: ConnFields, schema: string) {
-  const db = f.database || "tên_db";
-  return f.kind === "postgres"
-    ? `CREATE ROLE lvda_ro LOGIN PASSWORD 'đặt_mật_khẩu';\nGRANT CONNECT ON DATABASE ${db} TO lvda_ro;\nGRANT USAGE ON SCHEMA ${schema} TO lvda_ro;\nGRANT SELECT ON ALL TABLES IN SCHEMA ${schema} TO lvda_ro;\nALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} GRANT SELECT ON TABLES TO lvda_ro;`
-    : `CREATE USER 'lvda_ro'@'%' IDENTIFIED BY 'đặt_mật_khẩu';\nGRANT SELECT, SHOW VIEW ON ${db}.* TO 'lvda_ro'@'%';`;
-}
+/** Bỏ khoảng trắng và dấu < > (chỗ cần thay trong hướng dẫn) lỡ dán vào các ô. */
+const tidy = (v: string) => v.trim().replace(/^<(.*)>$/, "$1").trim();
 
 /** Ô nhập có nhãn; lỗi nằm ngoài label để không bị đọc gộp vào tên ô. */
 function Field({ label, error, children, className }: { label: string; error?: string | null; children: React.ReactNode; className?: string }) {
@@ -75,7 +71,8 @@ export default function ConnectPage() {
   const [reached, setReached] = useState<Step>(1);
   const [f, setF] = useState<ConnFields>(EMPTY);
   const [paste, setPaste] = useState("");
-  const [pasted, setPasted] = useState<string | null>(null);
+  const [pasted, setPasted] = useState<{ text: string; bad: boolean } | null>(null);
+  const [rolePw, setRolePw] = useState(randomPassword);
   const [showPw, setShowPw] = useState(false);
   const [demos, setDemos] = useState<{ label: string; kind: SourceKind; dsn: string }[]>([]);
   const [result, setResult] = useState<CheckResult | null>(null);
@@ -105,7 +102,9 @@ export default function ConnectPage() {
   };
   const ready = !!(f.host.trim() && f.database.trim() && f.user.trim());
 
-  const runCheck = async (fields: ConnFields) => {
+  const runCheck = async (raw: ConnFields) => {
+    const fields = { ...raw, host: tidy(raw.host), user: tidy(raw.user), password: tidy(raw.password), database: tidy(raw.database), schema: tidy(raw.schema) };
+    if (JSON.stringify(fields) !== JSON.stringify(raw)) setF(fields);
     const my = ++seq.current;
     go(2);
     setChecking(true); setResult(null);
@@ -113,6 +112,9 @@ export default function ConnectPage() {
       const r = await api<CheckResult>("/sources/test", { body: { kind: fields.kind, dsn: buildDsn(fields), schema_name: fields.kind === "postgres" ? fields.schema.trim() || null : null } });
       if (my !== seq.current) return;
       setResult(r);
+      // để trống ô Schema thì LVDA tự chọn: ghi lại schema đã chọn để bước tạo nguồn dùng đúng schema đó
+      if (r.schema && !fields.schema && fields.kind === "postgres") setF((cur) => ({ ...cur, schema: r.schema! }));
+      if (r.checks.some((c) => c.id === "readonly" && c.status === "fail")) setRolePw(randomPassword());
       if (r.ok && r.tables) {
         const tables = r.tables;
         // kiểm tra lại (đổi user, mật khẩu...) thì giữ những gì đã tuỳ chỉnh cho bảng còn tồn tại
@@ -129,11 +131,14 @@ export default function ConnectPage() {
     } finally { if (my === seq.current) setChecking(false); }
   };
   const fill = (text: string) => {
-    const p = parseConnection(text);
-    if (!p) { setPasted("Không nhận ra chuỗi này. Dạng hợp lệ: postgresql://…, mysql://… hoặc jdbc:…"); return; }
+    const c = cleanConnection(text);
+    if (c.error) { setPasted({ text: c.error, bad: true }); return; }
+    const p = parseConnection(c.text);
+    if (!p) { setPasted({ text: "Không nhận ra chuỗi này. Dạng hợp lệ: postgresql://…, mysql://… hoặc jdbc:…", bad: true }); return; }
     const next = { ...EMPTY, ...p, port: p.port || DEFAULT_PORT[p.kind ?? "postgres"] } as ConnFields;
     setF(next); setPaste(""); setReached(1);
-    setPasted(`Đã điền từ chuỗi kết nối ${KIND_LABEL[next.kind]}${p.params ? ` (giữ tham số ${p.params})` : ""}.`);
+    setPasted({ text: `Đã điền từ chuỗi kết nối ${KIND_LABEL[next.kind]}${p.params ? ` (giữ tham số ${p.params})` : ""}`
+      + (c.notes.length ? `; ${c.notes.join("; ")}` : "") + ".", bad: false });
     if (next.host && next.database && next.user) void runCheck(next); // dán đủ thông tin thì kiểm tra luôn
   };
 
@@ -205,7 +210,8 @@ export default function ConnectPage() {
                       className="h-10 w-full rounded-md border border-dashed border-line-strong bg-surface pl-8 pr-2.5 font-mono text-[13px] focus:border-solid" />
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted">
-                    {pasted ? <span>{pasted}</span> : <span>Dán đủ user, mật khẩu và database thì LVDA kiểm tra luôn.</span>}
+                    {pasted ? <span role={pasted.bad ? "alert" : undefined} className={cx(pasted.bad && "text-bad")}>{pasted.text}</span>
+                      : <span>Dán nguyên chuỗi lấy từ trang quản trị database, kể cả chuỗi của user quản trị: LVDA sẽ hướng dẫn tạo user chỉ đọc.</span>}
                     {demos.length > 0 && <>
                       <span className="ml-auto">Thử nhanh:</span>
                       {demos.map((d) => (
@@ -238,7 +244,7 @@ export default function ConnectPage() {
                     </Field>
                     {f.kind === "postgres" && (
                       <Field label="Schema" error={fieldError("schema")}>
-                        <input className={cx(inputCls(!!fieldError("schema")), "font-mono")} value={f.schema} onChange={(e) => set({ schema: e.target.value })} placeholder="public" spellCheck={false} />
+                        <input className={cx(inputCls(!!fieldError("schema")), "font-mono")} value={f.schema} onChange={(e) => set({ schema: e.target.value })} placeholder="tự chọn" spellCheck={false} />
                       </Field>
                     )}
                   </div>
@@ -277,17 +283,36 @@ export default function ConnectPage() {
                     </li>
                   ))}
                 </ul>
+                {!checking && result?.schemas && result.schemas.some((x) => x.tables) && (
+                  <label className="flex flex-wrap items-center gap-2 text-[13px]">
+                    <span className="font-medium">Schema</span>
+                    <select className="h-8 rounded-md border border-line bg-surface px-2 font-mono text-[13px]" value={result.schema ?? ""}
+                      onChange={(e) => { const next = { ...f, schema: e.target.value }; setF(next); void runCheck(next); }}>
+                      {result.schemas.filter((x) => x.tables || x.name === result.schema).map((x) => (
+                        <option key={x.name} value={x.name}>{x.name} · {x.tables} bảng</option>
+                      ))}
+                    </select>
+                    <span className="text-[12px] text-muted">LVDA tự chọn schema có bảng đọc được; đổi ở đây nếu cần.</span>
+                  </label>
+                )}
                 {!checking && result && !result.ok && (
                   readonlyFailed ? (
-                    <div className="flex flex-col gap-2 rounded-md border border-bad/30 bg-bad-soft px-3 py-2.5 text-[13px] text-bad">
-                      <span>User <b className="font-mono">{f.user}</b> có quyền ghi nên LVDA không dùng. Chạy đoạn SQL này trên nguồn (bằng tài khoản quản trị), rồi đổi user thành <span className="font-mono">lvda_ro</span>:</span>
-                      <pre className="overflow-x-auto rounded bg-surface px-3 py-2 font-mono text-[12px] text-ink">{readOnlySql(f, schemaName)}</pre>
+                    <div className="flex flex-col gap-2.5 rounded-lg border border-warn/40 bg-surface px-4 py-3 text-[13px]">
+                      <span className="font-medium">User <b className="font-mono">{f.user}</b> có quyền ghi, nên LVDA sẽ không dùng nó để đồng bộ.</span>
+                      <ol className="flex list-decimal flex-col gap-1 pl-5 text-ink-2">
+                        <li>Chép đoạn SQL dưới đây. Nó tạo user chỉ đọc <span className="font-mono">lvda_ro</span> với mật khẩu ngẫu nhiên đã điền sẵn.</li>
+                        <li>Chạy nó trên database bằng chính user <span className="font-mono">{f.user}</span>: SQL Editor trên web (Neon, Supabase…) hoặc psql.</li>
+                        <li>Bấm <b>Đã chạy xong</b>: LVDA tự chuyển sang <span className="font-mono">lvda_ro</span> và kiểm tra lại, không cần sửa chuỗi kết nối.</li>
+                      </ol>
+                      <pre className="scroll-thin max-h-56 overflow-auto rounded border border-line bg-paper px-3 py-2 font-mono text-[12px] text-ink">{readOnlyRoleSql(f.kind, result.database ?? f.database, schemaName, rolePw)}</pre>
                       <span className="flex flex-wrap gap-1.5">
-                        <Button size="sm" onClick={() => { void navigator.clipboard?.writeText(readOnlySql(f, schemaName)); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>
+                        <Button size="sm" onClick={() => { void navigator.clipboard?.writeText(readOnlyRoleSql(f.kind, result.database ?? f.database, schemaName, rolePw)); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>
                           <Copy size={13} /> {copied ? "Đã chép" : "Chép SQL"}
                         </Button>
-                        <Button size="sm" onClick={() => setStep(1)}>Đổi user</Button>
-                        <Button size="sm" onClick={() => runCheck(f)}><RotateCw size={13} /> Kiểm tra lại</Button>
+                        <Button size="sm" variant="primary" onClick={() => { const next = { ...f, user: "lvda_ro", password: rolePw }; setF(next); void runCheck(next); }}>
+                          Đã chạy xong · kiểm tra bằng lvda_ro
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setStep(1)}>Tự nhập user khác</Button>
                       </span>
                     </div>
                   ) : (

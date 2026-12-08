@@ -13,7 +13,11 @@ export type Picks = Record<string, { on: boolean; cursor: string | null }>;
 
 /** Kết quả kiểm tra 4 bước. `error.field`: ô nhập gây lỗi. Có `tables`... khi đã đăng nhập được. */
 export interface CheckStep { id: "network" | "auth" | "readonly" | "schema"; label: string; status: "ok" | "fail" | "skip"; detail: string | null }
-export interface CheckResult extends Partial<Inspect> { ok: boolean; checks: CheckStep[]; error: { message: string; field: string | null } | null }
+export interface SchemaInfo { name: string; tables: number; total: number }
+export interface CheckResult extends Partial<Inspect> {
+  ok: boolean; checks: CheckStep[]; error: { message: string; field: string | null } | null;
+  /** các schema role vào được kèm số bảng đọc được (Postgres) */ schemas?: SchemaInfo[] | null; user?: string; database?: string;
+}
 
 export type Environment = "prod" | "staging" | "dev";
 export const ENV_LABEL: Record<Environment | "builtin", string> = { prod: "Prod", staging: "Staging", dev: "Dev", builtin: "Có sẵn trong LVDA" };
@@ -62,6 +66,58 @@ export function progressOf(run: SyncRun) {
 /** Các ô của form kết nối. `params`: phần sau "?" của chuỗi dán vào (ví dụ sslmode=require), giữ nguyên khi ghép lại. */
 export interface ConnFields { kind: SourceKind; host: string; port: string; database: string; user: string; password: string; schema: string; params: string }
 export const DEFAULT_PORT: Record<SourceKind, string> = { postgres: "5432", mysql: "3306" };
+
+/** Làm sạch chuỗi dán vào trước khi đọc: bỏ khoảng trắng/xuống dòng, ngoặc kép, dấu < > của chỗ cần thay;
+ * Neon: host "-pooler" (pgbouncer không nhận tham số phiên chỉ đọc) đổi sang host trực tiếp.
+ * Trả `error` khi chuỗi chắc chắn sai (host còn là chữ mẫu, hai cặp user:mật khẩu lồng nhau). */
+export function cleanConnection(text: string): { text: string; notes: string[]; error: string | null } {
+  const notes: string[] = [];
+  let t = text.replace(/\s+/g, "").replace(/^["'`]+|["'`]+$/g, "");
+  if (/[<>]/.test(t)) { t = t.replace(/[<>]/g, ""); notes.push("đã bỏ dấu < >"); }
+  const authority = (t.split("://")[1] ?? "").split(/[/?]/)[0];
+  if ((authority.match(/@/g) ?? []).length > 1 && /:[^@]*@[^@]*:[^@]*@/.test(authority)) {
+    return { text: t, notes, error: "Chuỗi có hai cặp user:mật khẩu lồng nhau (…@…@host). Chỉ giữ một cặp: thay user và mật khẩu cũ, đừng thêm vào trước." };
+  }
+  const host = authority.split("@").pop()?.split(":")[0] ?? "";
+  if (/^(ep-)?x{3,}|^host$|^your[-_]?host|^tên_host|^example\./i.test(host)) {
+    return { text: t, notes, error: `“${host}” là host mẫu. Lấy host thật ở trang quản trị database (với Neon: nút Connect).` };
+  }
+  if (/-pooler\./i.test(host) && /neon\.tech$/i.test(host)) {
+    t = t.replace(host, host.replace(/-pooler\./i, "."));
+    notes.push("đã đổi host -pooler của Neon sang host trực tiếp");
+  }
+  return { text: t, notes, error: null };
+}
+
+/** Mật khẩu ngẫu nhiên đủ mạnh cho role chỉ đọc (Neon đòi mật khẩu đủ entropy). Chỉ chữ và số để khỏi phải escape. */
+export function randomPassword(len = 24) {
+  const abc = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+  const buf = new Uint32Array(len);
+  crypto.getRandomValues(buf);
+  return "Lvda_" + Array.from(buf, (n) => abc[n % abc.length]).join("");
+}
+
+/** SQL tạo (hoặc đặt lại mật khẩu) role chỉ đọc lvda_ro, cấp SELECT trên schema đã chọn. */
+export function readOnlyRoleSql(kind: SourceKind, database: string, schema: string, password: string) {
+  if (kind === "mysql") {
+    return `CREATE USER IF NOT EXISTS 'lvda_ro'@'%' IDENTIFIED BY '${password}';
+ALTER USER 'lvda_ro'@'%' IDENTIFIED BY '${password}';
+GRANT SELECT, SHOW VIEW ON \`${database}\`.* TO 'lvda_ro'@'%';`;
+  }
+  const q = (s: string) => '"' + s.replace(/"/g, '""') + '"';
+  return `DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'lvda_ro') THEN
+    ALTER ROLE lvda_ro LOGIN PASSWORD '${password}';
+  ELSE
+    CREATE ROLE lvda_ro LOGIN PASSWORD '${password}';
+  END IF;
+END $$;
+GRANT CONNECT ON DATABASE ${q(database)} TO lvda_ro;
+GRANT USAGE ON SCHEMA ${q(schema)} TO lvda_ro;
+GRANT SELECT ON ALL TABLES IN SCHEMA ${q(schema)} TO lvda_ro;
+ALTER DEFAULT PRIVILEGES IN SCHEMA ${q(schema)} GRANT SELECT ON TABLES TO lvda_ro;`;
+}
 
 /** Đọc chuỗi kết nối dán vào: postgres(ql)://, mysql://, kèm driver (postgresql+psycopg://) hoặc dạng JDBC
  *  (jdbc:postgresql://host/db?user=..&password=..). Trả null nếu không nhận ra. */

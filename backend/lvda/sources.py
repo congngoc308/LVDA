@@ -278,16 +278,29 @@ class PgSource(Source):
     kind: Kind = "postgres"
 
     def __init__(self, dsn: str, schema: str | None):
-        self.schema = schema or "public"
         try:
             # phiên read-only ở phía server: kể cả role lỡ có quyền ghi thì câu ghi cũng bị từ chối
             self.conn = psycopg.connect(dsn, connect_timeout=5, autocommit=True,
                                         options="-c default_transaction_read_only=on -c statement_timeout=120000")
         except psycopg.Error as e:
             raise _conn_error(e, dsn) from e
+        # các schema role vào được, kèm số bảng đọc được: để tự chọn schema và cho người dùng đổi bằng danh sách
+        self.schemas = [{"name": n, "tables": int(r), "total": int(t)} for n, r, t in self._rows(
+            r"""SELECT n.nspname, count(c.oid) FILTER (WHERE has_table_privilege(c.oid, 'SELECT')), count(c.oid)
+                FROM pg_namespace n LEFT JOIN pg_class c ON c.relnamespace = n.oid AND c.relkind IN ('r', 'p')
+                WHERE n.nspname NOT IN ('information_schema') AND n.nspname NOT LIKE 'pg\_%%'
+                  AND has_schema_privilege(n.oid, 'USAGE')
+                GROUP BY n.nspname ORDER BY 2 DESC, 1""", [])]
+        if schema:
+            self.schema = schema
+        else:  # không ghi schema: public nếu có bảng đọc được, không thì schema có nhiều bảng đọc được nhất
+            readable = [s["name"] for s in self.schemas if s["tables"]]
+            self.schema = "public" if "public" in readable or not readable else readable[0]
         if not self._rows("SELECT 1 FROM pg_namespace WHERE nspname = %s", [self.schema]):
+            others = [s["name"] for s in self.schemas if s["tables"]]
             self.close()
-            raise SourceError(f"Database nguồn không có schema “{self.schema}”.", "schema")
+            raise SourceError(f"Database nguồn không có schema “{self.schema}”."
+                              + (f" Các schema có bảng đọc được: {', '.join(others)}." if others else ""), "schema")
 
     def q(self, name: str) -> str:
         return '"' + name.replace('"', '""') + '"'
@@ -503,7 +516,8 @@ def check(kind: Kind, dsn: str, schema: str | None) -> dict[str, Any]:
         problems = src.write_privileges()
         tables = src.tables()
         out.update(server=src.server(), schema=src.schema, read_only=not problems, problems=problems,
-                   tables=[t.public() for t in tables], masked=mask(kind, dsn))
+                   tables=[t.public() for t in tables], masked=mask(kind, dsn), schemas=getattr(src, "schemas", None),
+                   user=p["user"], database=p["database"])
         if problems:
             steps["readonly"].update(status="fail", detail="có quyền ghi: " + "; ".join(problems))
             out["error"] = {"message": "Role này có quyền ghi nên LVDA không dùng.", "field": "user"}
@@ -511,7 +525,10 @@ def check(kind: Kind, dsn: str, schema: str | None) -> dict[str, Any]:
         steps["readonly"].update(status="ok", detail="chỉ có quyền đọc")
         readable = [t for t in tables if t.readable]
         if not readable:
-            return fail("schema", SourceError(f"Schema {src.schema} không có bảng nào role đọc được.", "schema"))
+            others = [f"{s['name']} ({s['tables']} bảng)" for s in getattr(src, "schemas", []) if s["tables"] and s["name"] != src.schema]
+            return fail("schema", SourceError(f"Schema {src.schema} không có bảng nào role đọc được."
+                                              + (f" Chọn schema khác: {', '.join(others)}." if others else
+                                                 " Role cần GRANT USAGE trên schema và GRANT SELECT trên bảng."), "schema"))
         rows = sum(t.rows_estimate or 0 for t in readable)
         steps["schema"].update(status="ok", detail=f"{len(readable)} bảng trong {src.schema} · khoảng {rows:,} dòng".replace(",", "."))
         out["ok"] = True
