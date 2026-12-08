@@ -1001,6 +1001,30 @@ def _sync_table(conn: psycopg.Connection[Any], src: Source, s: dict[str, Any], p
     return res
 
 
+def _domains_by_prefix(schema: str, names: list[str], infos: dict[str, TableInfo]) -> dict[str, Any]:
+    """Nguồn nhiều bảng: nhóm theo tiền tố tên bảng (sales_…, hr_…) khi tiền tố đó có từ 3 bảng; còn lại vào nhóm chung.
+    Nhãn nhóm lấy từ comment bảng dạng “[Bán hàng] …” nếu có, không thì dùng chính tiền tố."""
+    groups: dict[str, list[str]] = {}
+    for t in names:
+        groups.setdefault(t.split("_", 1)[0] if "_" in t else "", []).append(t)
+    out: dict[str, Any] = {}
+    rest: list[str] = []
+    for prefix, ts in sorted(groups.items()):
+        if prefix and len(ts) >= 3 and len(names) > 15:
+            label = prefix
+            for t in ts:
+                c = (infos.get(t).comment if infos.get(t) else None) or ""
+                if c.startswith("[") and "]" in c:
+                    label = c[1:c.index("]")]
+                    break
+            out[prefix] = {"label": label, "tables": [f"{schema}.{t}" for t in ts]}
+        else:
+            rest += ts
+    if rest:
+        out["src"] = {"label": "Bảng đồng bộ" if not out else "Khác", "tables": [f"{schema}.{t}" for t in rest]}
+    return out
+
+
 def _refresh_catalog(database_id: int, schema: str, names: list[str], infos: dict[str, TableInfo], fks: list[ForeignKey]) -> None:
     """Cập nhật metadata (khóa, quan hệ, mô tả từ comment ở nguồn) rồi crawl lại catalog để tab Dữ liệu thấy ngay."""
     from lvda import explorer
@@ -1014,7 +1038,7 @@ def _refresh_catalog(database_id: int, schema: str, names: list[str], infos: dic
         "relationships": [{"child": f"{schema}.{f.child}", "parent": f"{schema}.{f.parent}",
                            "keys": [f"{schema}.{f.child}.{f.child_col}", f"{schema}.{f.parent}.{f.parent_col}"]}
                           for f in fks if f.child in synced and f.parent in synced],
-        "domains": {"src": {"label": "Bảng đồng bộ", "tables": [f"{schema}.{t}" for t in sorted(synced)]}},
+        "domains": _domains_by_prefix(schema, sorted(synced), infos),
     }
     spec = {"schemas": [schema], "source_schemas": [schema], "catalog_only": True, "meta": meta}
     db.execute("UPDATE app.databases SET settings = jsonb_set(settings, '{warehouse}', %s) WHERE id = %s", (db.jsonb(spec), database_id))
