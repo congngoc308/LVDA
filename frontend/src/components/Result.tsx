@@ -52,6 +52,9 @@ function MonthBars({ rows, measure }: { rows: unknown[][]; measure: ResultColumn
 
 export function ResultView({ run, limit = 12 }: { run: Run; limit?: number }) {
   const [all, setAll] = useState(false);
+  // đã có biểu đồ thì bảng là bản chi tiết của cùng số liệu: gập lại, bấm mới mở, để câu trả lời không lặp một ý hai lần
+  const charted = !!run.answer?.charts?.length || !!run.answer?.charts_pending;
+  const [open, setOpen] = useState(!charted);
   const res = run.result;
   if (!res) return null;
   const cols = columnsOf(run);
@@ -59,10 +62,22 @@ export function ResultView({ run, limit = 12 }: { run: Run; limit?: number }) {
   if (!hasDim && res.rows.length === 1 && run.input_kind === "question") return null; // một số → đã hiện ở headline
   const measure = cols.find((c) => c.kind === "measure") ?? cols[cols.length - 1];
   const mIdx = cols.indexOf(measure);
-  const nums = res.rows.map((r) => (typeof r[mIdx] === "number" ? (r[mIdx] as number) : 0));
-  const max = Math.max(...nums.map(Math.abs), 0) || 1;
-  const rows = all ? res.rows : res.rows.slice(0, limit);
-  const isMonth = cols[0]?.key === "month";
+  // biểu đồ cột ngang xếp từ cao xuống thấp: bảng xếp cùng thứ tự để đọc đối chiếu được
+  const ranked = run.answer?.charts?.[0]?.kind === "hbar" && cols.filter((c) => c.kind === "measure").length === 1;
+  const sorted = ranked ? [...res.rows].sort((a, b) => (Number(b[mIdx]) || 0) - (Number(a[mIdx]) || 0)) : res.rows;
+  const rows = all ? sorted : sorted.slice(0, limit);
+  const nums = rows.map((r) => (typeof r[mIdx] === "number" ? (r[mIdx] as number) : 0));
+  const max = Math.max(...sorted.map((r) => Math.abs(typeof r[mIdx] === "number" ? (r[mIdx] as number) : 0)), 0) || 1;
+  // lượt mới có biểu đồ do backend chọn (vẽ ở AnswerCard); lượt cũ chưa có thì giữ biểu đồ cột theo tháng như trước
+  const legacy = run.answer?.charts === undefined;
+  const isMonth = legacy && cols[0]?.key === "month";
+  const inlineBars = hasDim && (legacy || !run.answer?.charts?.length);
+
+  if (charted && !open) {
+    return (
+      <button className="w-fit text-[12.5px] text-accent hover:text-accent-2" onClick={() => setOpen(true)}>Xem bảng</button>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-3">
@@ -72,7 +87,7 @@ export function ResultView({ run, limit = 12 }: { run: Run; limit?: number }) {
           <thead className="text-left font-sans text-[12px] text-dim">
             <tr className="border-b border-line">
               {cols.map((c, j) => <th key={c.key} className={cx("whitespace-nowrap py-2.5 pr-4 font-normal", c.kind === "measure" && "text-right", j === 0 && cols.length <= 2 && "w-full")}>{c.label}</th>)}
-              {hasDim && <th className="hidden py-2.5 sm:table-cell" aria-hidden />}
+              {inlineBars && <th className="hidden py-2.5 sm:table-cell" aria-hidden />}
             </tr>
           </thead>
           <tbody>
@@ -83,7 +98,7 @@ export function ResultView({ run, limit = 12 }: { run: Run; limit?: number }) {
                     {c.kind === "measure" ? formatValue(r[cols.indexOf(c)], c.format, c.unit) : formatDim(r[cols.indexOf(c)])}
                   </td>
                 ))}
-                {hasDim && (
+                {inlineBars && (
                   <td className="hidden w-[160px] min-w-20 py-3 sm:table-cell" aria-hidden>
                     <span className="flex h-1 overflow-hidden rounded-sm bg-line">
                       <span className="rounded-sm bg-accent" style={{ width: `${(Math.abs(nums[i]) / max) * 100}%` }} />
@@ -95,11 +110,16 @@ export function ResultView({ run, limit = 12 }: { run: Run; limit?: number }) {
           </tbody>
         </table>
       </div>
-      {res.rows.length > limit && (
-        <button className="w-fit text-[12.5px] text-accent hover:text-accent-2" onClick={() => setAll(!all)}>
-          {all ? "Thu gọn" : `Xem đủ ${res.rows.length} dòng${res.truncated ? " (đã cắt ở 1.000)" : ""}`}
-        </button>
-      )}
+      <div className="flex gap-4">
+        {res.rows.length > limit && (
+          <button className="w-fit text-[12.5px] text-accent hover:text-accent-2" onClick={() => setAll(!all)}>
+            {all ? "Thu gọn" : `Xem đủ ${res.rows.length} dòng${res.truncated ? " (đã cắt ở 1.000)" : ""}`}
+          </button>
+        )}
+        {charted && (
+          <button className="w-fit text-[12.5px] text-faint hover:text-ink-2" onClick={() => setOpen(false)}>Ẩn bảng</button>
+        )}
+      </div>
     </div>
   );
 }

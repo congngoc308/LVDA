@@ -1,7 +1,6 @@
-"""LLM giả lập: dựng SQL từ định nghĩa chỉ số, có thể cố tình mắc các lỗi điển hình của text-to-SQL.
-
-Bộ kiểm định và vòng tự sửa là thật; chỉ phần "viết SQL" ở đây là mock.
-Khi gắn LLM thật, thay generate()/fix() bằng lời gọi model, giữ nguyên đầu vào/đầu ra.
+"""Bộ dựng SQL tất định từ định nghĩa chỉ số đã chứng nhận (0 gọi LLM): kỳ thời gian, chiều chia, top N, bộ lọc thêm,
+SQL đối chiếu, sửa bằng luật. WRONG_BASE / WRONG_TIME là các lỗi gài sẵn để đánh giá bộ kiểm định (dữ liệu kiểm thử,
+không dùng khi trả lời câu hỏi).
 """
 
 from __future__ import annotations
@@ -52,9 +51,17 @@ WRONG_BASE = {
 WRONG_TIME = {"late_delivery_rate", "avg_delivery_days"}  # hay chia tháng theo ngày giao thay vì ngày đặt
 
 
-def _short_time(metric: dict, wrong: bool) -> str:
+def _short_time(metric: dict, wrong: bool, tree: exp.Expression | None = None) -> str:
     table, _, col = metric["time_column"].rpartition(".")
-    alias = ALIAS.get(table, "o")
+    alias = ALIAS.get(table)
+    if alias is None and tree is not None:
+        # chỉ số của warehouse khác: lấy alias của chính bảng chứa cột thời gian trong SQL chuẩn
+        for t in tree.find_all(exp.Table):
+            full = ".".join(p for p in (t.db, t.name) if p)
+            if full == table or (not t.db and t.name == table.rpartition(".")[2]):
+                alias = t.alias_or_name
+                break
+    alias = alias or "o"
     if wrong:
         return f"{alias}.delivered_at"
     return f"{alias}.{col}"
@@ -102,7 +109,7 @@ def build(metric: dict, interp: dict, *, wrong: bool = False, wrong_base: bool |
         q.join(table, on=on, dialect="postgres", copy=False)
         present.add(alias)
 
-    time_expr = _short_time(metric, wrong_time)
+    time_expr = _short_time(metric, wrong_time, q)
     if time_expr.startswith("o.") and "o" not in present:
         ensure("o")
     t = interp.get("time")
@@ -140,30 +147,6 @@ def needs_unique_payment(sql: str) -> bool:
         return False
     return any(isinstance(a, (exp.Sum, exp.Avg, exp.Count)) and not isinstance(a.this, exp.Distinct)
                for a in tree.find_all(exp.AggFunc))
-
-
-def adhoc_sql(interp: dict) -> str | None:
-    """KB-4: SQL ngoài định nghĩa chuẩn cho câu "số người bán / khách hàng có trên N đơn"."""
-    entity, th = interp.get("entity"), interp["threshold"]
-    time, state = interp.get("time"), interp.get("state")
-    if entity == "seller":
-        key, frm = "i.seller_id", "mart.fct_order_items AS i"
-        joins = ["JOIN mart.dim_sellers AS s ON s.seller_id = i.seller_id"] if state else []
-        if time:
-            joins.append("JOIN mart.fct_orders AS o ON o.order_id = i.order_id")
-        where = [f"s.state = '{state}'"] if state else []
-        count = "COUNT(DISTINCT i.order_id)"
-    elif entity == "customer":
-        key, frm, joins = "o.customer_unique_id", "mart.fct_orders AS o", []
-        where = [f"o.customer_state = '{state}'"] if state else []
-        count = "COUNT(DISTINCT o.order_id)"
-    else:
-        return None
-    if time:
-        where += [f"o.purchased_at >= DATE '{time['start']}'", f"o.purchased_at < DATE '{time['end']}'"]
-    inner = "\n    ".join([f"SELECT {key}", f"FROM {frm}", *joins, *(["WHERE " + "\n      AND ".join(where)] if where else []),
-                            f"GROUP BY {key}", f"HAVING {count} {th['op']} {th['n']}"])
-    return f"SELECT COUNT(*) AS {entity}_count\nFROM (\n    {inner}\n) AS t"
 
 
 def reference_sql(metric: dict, interp: dict) -> str:

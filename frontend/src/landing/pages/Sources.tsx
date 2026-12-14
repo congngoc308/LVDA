@@ -51,7 +51,7 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO lvda_ro;`}</Code>} />
               ))}
             </div>
             <div className="mt-5 border-t border-line pt-4 font-mono text-[12.5px] leading-[1.8] text-ink-2">
-              cursor: updated_at · lookback 5 phút<br />watermark: 10:00:12 → 11:00:07
+              cursor: updated_at, lookback 5 phút<br />watermark: 10:00:12 → 11:00:07
             </div>
             <p className="mt-3 text-[12.5px] text-faint">Số minh họa; số thật ở Lịch sử đồng bộ.</p>
           </div>} />

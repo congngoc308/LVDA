@@ -7,14 +7,15 @@ M3: top-5 ứng viên (Aho-Corasick + reranker trên tầng 1 của skill) → D
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from lvda import config
-from lvda.agent import mock_llm
-from lvda.agent.nlu import DIMENSIONS, out_of_scope_reason
+from lvda.agent import metric_sql
+from lvda.agent.nlu import DIMENSIONS
 from lvda.rag import decision
 
 INTENTS = {
@@ -22,8 +23,12 @@ INTENTS = {
     "adhoc": "hỏi số liệu cần điều kiện hoặc cách tính chưa có trong định nghĩa chỉ số (ngưỡng, lọc đặc biệt, kết hợp nhiều bảng)",
     "definition": "hỏi định nghĩa, cách tính, nguồn gốc, bảng/cột nào chứa dữ liệu (metadata)",
     "sql": "dán một câu SQL để kiểm",
-    "out_of_scope": "hỏi điều warehouse không có dữ liệu (dự báo, lợi nhuận, chi phí marketing, thời tiết…) hoặc không liên quan dữ liệu",
+    # "ngoài phạm vi" chỉ là câu không hỏi về dữ liệu. Bước này không thấy schema nên không đoán được warehouse có dữ liệu
+    # gì (liệt kê “chi phí, lợi nhuận” ở đây từng làm “chi phí vận chuyển” bị từ chối dù có cột freight_value): câu hỏi về
+    # dữ liệu mà warehouse không có do M10 kết luận trên schema thật (luật 11, nói rõ thiếu gì)
+    "out_of_scope": "không phải câu hỏi về dữ liệu (chào hỏi, kiến thức chung, nhờ làm việc khác)",
 }
+INTENTS_CUSTOM = INTENTS
 # Cột lọc được phép cho đường chỉ số chuẩn → biểu thức trong SQL chuẩn (alias o/i/p/s của bộ biên dịch)
 FILTER_ALLOWLIST = {
     "mart.fct_orders.customer_state": "o.customer_state", "mart.dim_customers.state": "o.customer_state",
@@ -32,16 +37,43 @@ FILTER_ALLOWLIST = {
     "mart.fct_order_items.category": "i.category",
 }
 COND = __import__("re").compile(r"(?<![a-z])(tren|duoi|nhieu hon|it hon|it nhat|toi thieu|toi da|lon hon|nho hon|>=|<=|>|<)\s*\d+"
-                                r"(?!\s*(?:ngay|tuan|thang|quy|nam))")
+                                r"(?!\s*(?:ngay|tuan|thang|quy|nam)\b)")
 SKILLS_DIR = config.BASE_DIR / "metrics" / "skills"
 
 
 # ------------------------------------------------------------------ M2
+def is_custom(st: dict[str, Any]) -> bool:
+    """Warehouse không phải Olist mẫu: không dùng từ điển, khoảng năm và bộ biên dịch chiều riêng của Olist."""
+    from lvda.catalog import is_catalog_only
+
+    dbid = (st.get("ctx") or {}).get("database_id")
+    return dbid is not None and is_catalog_only(dbid)
+
+
+def _years_outside_data(st: dict[str, Any]) -> str | None:
+    """Năm nêu trong câu nằm ngoài khoảng dữ liệu thật (đọc từ warehouse, không viết cứng): lý do từ chối, không thì None."""
+    from lvda.profile import data_range, range_label
+
+    dbid = (st.get("ctx") or {}).get("database_id")
+    years = {int(y) for y in re.findall(r"\b((?:19|20)\d\d)\b", st.get("question_ascii") or "")}
+    if dbid is None or not years:
+        return None
+    r = data_range(dbid)
+    if not r:
+        return None
+    out = sorted(y for y in years if y < r["start"].year or y > r["end"].year)
+    return f"Dữ liệu chỉ có từ {range_label(r)}, không có năm {', '.join(map(str, out))}." if out else None
+
+
 def route(st: dict[str, Any]) -> dict[str, Any]:
     a, hits = st["question_ascii"], st["lexicon_hits"]
     types = {h["type"] for h in hits}
     metric_hits = [h for h in hits if h["type"] == "metric"]
-    reason = out_of_scope_reason(a)
+    custom = is_custom(st)
+    # Không còn danh sách chủ đề cấm (“chi phí”, “lợi nhuận”…): nó chặn cả “chi phí vận chuyển” là dữ liệu có thật. Chủ đề
+    # không có dữ liệu do M10 kết luận trên schema thật (luật 11: answerable=false, nói rõ thiếu gì). Chỉ còn kiểm năm hỏi có
+    # nằm ngoài khoảng dữ liệu thật của warehouse không
+    reason = _years_outside_data(st)
     rule: str | None = None
     if reason:
         rule = "out_of_scope"
@@ -55,12 +87,12 @@ def route(st: dict[str, Any]) -> dict[str, Any]:
         return {"intent": rule, "p": 1.0, "zone": "high", "adapter": "rules", "reason": reason}
     # luật chưa đủ rõ: DecisionPort phân loại
     hint = ", ".join(sorted(types)) or "không có thuật ngữ nào khớp từ điển"
-    d = decision.classify(st["rewritten_question"], INTENTS, hint)
+    d = decision.classify(st["rewritten_question"], INTENTS_CUSTOM if custom else INTENTS, hint)
     intent = d.choice or "out_of_scope"
     if d.zone == "low" and intent != "out_of_scope":
         intent = "adhoc"  # không chắc: cho đi đường RAG, bộ kiểm M11 vẫn chặn
     return {"intent": intent, "p": d.p, "zone": d.zone, "adapter": d.adapter, "tokens": d.tokens, "cost_usd": d.cost_usd,
-            "reason": None if intent != "out_of_scope" else "Câu hỏi nằm ngoài dữ liệu của warehouse."}
+            "reason": None if intent != "out_of_scope" else ("Câu này không phải câu hỏi về dữ liệu." if custom else "Câu hỏi nằm ngoài dữ liệu của warehouse.")}
 
 
 # ------------------------------------------------------------------ M3.5 Metric Skills
@@ -69,7 +101,7 @@ def skill_tier1(m: dict[str, Any]) -> str:
 
 
 def skill_tier2(m: dict[str, Any]) -> dict[str, Any]:
-    dims = [d for d in DIMENSIONS if mock_llm.supports(m, d)]
+    dims = [d for d in DIMENSIONS if metric_sql.supports(m, d)]
     body = ""
     md = SKILLS_DIR / m["id"] / "METRIC.md"
     if md.exists():
@@ -96,7 +128,7 @@ def export_skills(metrics: list[dict[str, Any]], out: Path = SKILLS_DIR) -> int:
                                      + f"# {m['name_vi']}\n\n{m.get('description', '')}\n\n"
                                      + "".join(f"- {a}\n" for a in m.get("assumptions", [])), encoding="utf-8")
         definition = {k: m.get(k) for k in ("id", "unit", "format", "grain", "entity_key", "time_column", "canonical_sql", "required_filters")}
-        definition["allowed_dimensions"] = [x for x in DIMENSIONS if mock_llm.supports(m, x)]
+        definition["allowed_dimensions"] = [x for x in DIMENSIONS if metric_sql.supports(m, x)]
         (d / "definition.yaml").write_text(yaml.safe_dump(definition, allow_unicode=True, sort_keys=False), encoding="utf-8")
         if not (d / "examples.yaml").exists():
             ex = {"examples": [{"question": f"{m['name_vi']} năm 2017", "params": {"time": "năm 2017"}},
@@ -107,8 +139,13 @@ def export_skills(metrics: list[dict[str, Any]], out: Path = SKILLS_DIR) -> int:
 
 
 # ------------------------------------------------------------------ M3
-def resolve_metric(st: dict[str, Any], metrics: list[dict[str, Any]], forced_id: str | None = None) -> dict[str, Any]:
+def resolve_metric(st: dict[str, Any], metrics: list[dict[str, Any]], forced_id: str | None = None,
+                   reading: dict[str, Any] | None = None) -> dict[str, Any]:
+    from lvda.rag import understand
+
     by_id = {m["id"]: m for m in metrics if m.get("status") != "deprecated"}
+    jm = understand.val(reading, "metric")
+    jm = jm if jm in by_id else None
     hits = st["lexicon_hits"]
     entity_spans = {h["start"] for h in hits if h["type"] == "entity"}
     lex = [h for h in hits if h["type"] == "metric" and h["id"] in by_id]
@@ -122,10 +159,19 @@ def resolve_metric(st: dict[str, Any], metrics: list[dict[str, Any]], forced_id:
         chosen, p, zone, adapter, ranked = forced_id, 1.0, "high", "user", []
     elif not strong and inherit.get("metric_id") in by_id:
         chosen, p, zone, adapter, ranked = inherit["metric_id"], 1.0, "high", "turn_memory", []
+    elif jm and (not strong or jm in prior):
+        # phiếu hiểu đã chọn chỉ số (JEV đọc cả sổ chỉ số) và từ điển không nói khác: dùng luôn, khỏi rerank + hỏi JEV lần hai
+        # phiếu hiểu (JEV, đọc cả sổ chỉ số) chắc chắn chỉ số nào: khỏi rerank trên top-5
+        f = reading["fields"]["metric"]  # type: ignore[index]
+        chosen, p, zone, adapter, ranked = jm, f["p"], "high", "jev-reading", f["ranked"]
+    elif not strong and understand.is_none(reading, "metric"):
+        return {"metric_id": None, "p": reading["fields"]["metric"]["p"], "zone": "low", "adapter": "jev-reading",  # type: ignore[index]
+                "ranked": [], "alternatives": [], "route": "rag", "why": "phiếu hiểu: không chỉ số nào khớp"}
     else:
         # M3.1 top-5: ứng viên từ điển (Aho-Corasick) + tìm lai trên thẻ chỉ số (tầng 1), rồi mới rerank
         top5 = list(dict.fromkeys([h["id"] for h in strong] + _metric_search(st, set(by_id))))[:5]
-        options = {i: skill_tier1(by_id[i]) for i in top5} or {m["id"]: skill_tier1(m) for m in by_id.values()}
+        # thẻ chỉ số cắt ngắn trước khi rerank: cross-encoder trên CPU tốn theo độ dài (thẻ đủ dài mất 3–9 s)
+        options = {i: skill_tier1(by_id[i])[:220] for i in top5} or {m["id"]: skill_tier1(m)[:220] for m in by_id.values()}
         d = decision.choose(st["rewritten_question"], options, allow_none=True, prior=prior)
         chosen, p, zone, adapter, ranked = d.choice, d.p, d.zone, d.adapter, d.ranked
         if strong and chosen not in prior:
@@ -140,25 +186,89 @@ def resolve_metric(st: dict[str, Any], metrics: list[dict[str, Any]], forced_id:
     if chosen is None or zone == "low":
         return out | {"route": "rag", "why": "không có chỉ số đủ gần"}
     m = by_id[chosen]
+    meas = understand.val(reading, "measure")
+    if not fits_measure(meas, m.get("format")):
+        # “chi phí vận chuyển” (tiền) mà chỉ số gần nhất là “tỉ lệ phí vận chuyển” (%): khác loại đo, trả chỉ số đó là trả lời
+        # câu khác. Để M10 viết SQL trên cột thật (freight_value)
+        return out | {"route": "rag", "why": f"chỉ số gần nhất ({m['name_vi']}) đo khác loại với câu hỏi"}
     if zone == "mid" and not prior.get(chosen):
-        return out | {"route": "clarify", "why": "chưa chắc chỉ số nào",
-                      "options": [by_id[i]["name_vi"] for i, _ in ranked[:3] if i in by_id]}
+        opts = [by_id[i]["name_vi"] for i, _ in ranked[:3] if i in by_id and fits_measure(meas, by_id[i].get("format"))]
+        if len(opts) < 2:
+            return out | {"route": "rag", "why": "chưa chắc chỉ số nào và không đủ chỉ số cùng loại đo để hỏi lại"}
+        return out | {"route": "clarify", "why": "chưa chắc chỉ số nào", "options": opts}
     tier2 = skill_tier2(m)
     # điền tham số: kỳ từ M0.3, chiều và bộ lọc phải nằm trong allowlist
-    dim = next((h["id"] for h in hits if h["type"] == "dimension"), None) or inherit.get("dimension")
+    # chiều chia: JEV đọc (đủ chắc, kể cả “không chia”); không chắc thì từ điển cụm chữ (“theo bang”) làm dự phòng
+    jf = ((reading or {}).get("fields") or {}).get("dimension")
+    if jf and jf["p"] >= config.TAU_HIGH and (jf["value"] == understand.NONE or jf["value"] in tier2["allowed_dimensions"]):
+        said = None if jf["value"] == understand.NONE else jf["value"]
+    else:
+        said = next((h["id"] for h in hits if h["type"] == "dimension"), None)
+    dim = said or inherit.get("dimension") \
+        or ("month" if (st["time_ctx"].get("main") or {}).get("split") == "month" else None)  # "3 tháng gần nhất, từng tháng"
+    dim_note = None
+    if not dim:
+        # từ điển không thấy chiều nào ("tháng nào nhiều nhất", "theo từng miền") nhưng phiếu hiểu nói câu hỏi cần chia nhóm:
+        # lấy chiều theo phiếu; không có chiều hợp thì để M10 viết SQL, không trả một con số tổng cho câu hỏi chia nhóm
+        dim, dim_note, why = dim_from_reading(reading, tier2["allowed_dimensions"])
+        if why:
+            return out | {"route": "rag", "why": why}
+    if dim and dim != "month" and is_custom(st):
+        return out | {"route": "rag", "why": "chia theo chiều trên warehouse này cần viết SQL riêng"}
     if dim and dim not in tier2["allowed_dimensions"]:
         return out | {"route": "rag", "why": f"chiều {dim} không thuộc allowlist của chỉ số"}
     time_main = st["time_ctx"].get("main") or inherit.get("time")
     top = None
-    agg = [h["id"] for h in hits if h["type"] == "agg"]
+    from lvda.rag import cues
+
+    ask = cues.get(st.get("question_raw") or "", "ask")  # xếp cao hay thấp nhất: JEV; không chắc thì từ điển (“top”, “ít nhất”)
+    if ask is not None:
+        agg = ["top"] if ask == "top" else ["bottom"] if ask == "bottom" else []
+    else:
+        agg = [h["id"] for h in hits if h["type"] == "agg"]
     if dim and dim != "month" and ("top" in agg or "bottom" in agg):
         import re
 
-        n = re.search(r"top\s*(\d{1,2})", st["question_ascii"])
+        n = re.search(r"top\s*(\d{1,2})", st["question_ascii"])  # số N là tách số, không phải hiểu nghĩa
         top = {"n": int(n.group(1)) if n else 5, "order": "asc" if "bottom" in agg else "desc"}
-    return out | {"route": "compile", "metric": m, "tier2": tier2,
+    return out | {"route": "compile", "metric": m, "tier2": tier2, "dim_note": dim_note,
                   "slots": {"metric_id": chosen, "time": time_main, "compare": st["time_ctx"].get("compare"), "dimension": dim,
                             "top": top}}
+
+
+MEASURE_FORMATS = {"money": {"currency", "number"}, "count": {"integer", "number"}, "quantity": {"integer", "number"}}
+
+
+def fits_measure(measure: str | None, fmt: str | None) -> bool:
+    """Câu hỏi đo tiền/số đếm (phiếu hiểu đủ chắc) mà chỉ số là tỉ lệ, điểm, số ngày thì không khớp. Không rõ thì coi là khớp."""
+    allowed = MEASURE_FORMATS.get(measure or "")
+    return allowed is None or not fmt or fmt in allowed
+
+
+GROUP_SHAPES = ("rank", "breakdown", "trend")
+ENTITY_DIMS = {"region": "customer_state"}  # khu vực của doanh số: nơi khách mua (bang người bán chỉ khi câu nói rõ)
+ENTITY_VI = {"region": "khu vực", "product": "sản phẩm", "customer": "khách hàng", "seller": "người bán"}
+
+
+def dim_from_reading(reading: dict[str, Any] | None, allowed: list[str]) -> tuple[str | None, str | None, str | None]:
+    """(chiều, giả định cần nói, lý do chuyển M10). Phiếu nói câu hỏi xếp hạng/chia nhóm/diễn biến:
+    - không theo đối tượng nào ("tháng nào cao nhất") → theo tháng;
+    - theo khu vực → bang của khách;
+    - theo đối tượng chỉ số không có chiều tương ứng (sản phẩm: danh mục là mức khác) → M10 viết SQL."""
+    from lvda.rag import understand
+
+    shape = understand.val(reading, "shape", 0.6)
+    if shape not in GROUP_SHAPES:
+        return None, None, None
+    ent = understand.val(reading, "entity", 0.6) or "none"
+    if ent == "none":
+        if shape in ("rank", "trend") and "month" in allowed:
+            return "month", None, None
+        return None, None, "câu hỏi cần chia nhóm mà phiếu hiểu không nói theo gì"
+    d = ENTITY_DIMS.get(ent)
+    if d and d in allowed:
+        return d, "Khu vực được hiểu là bang của khách hàng", None
+    return None, None, f"câu hỏi chia theo {ENTITY_VI.get(ent, ent)}, chỉ số chưa có chiều này"
 
 
 def _metric_search(st: dict[str, Any], ids: set[str]) -> list[str]:
@@ -181,5 +291,5 @@ def compile_sql(metric: dict[str, Any], slots: dict[str, Any], filters: list[dic
             extra.append(f"{expr} = '{str(f['value']).replace(chr(39), chr(39) * 2)}'")
     interp = {"time": time_override if time_override is not None else slots.get("time"), "dimension": slots.get("dimension"),
               "top": slots.get("top")}
-    sql, _ = mock_llm.build(metric, interp, wrong=False, extra_filters=extra)
+    sql, _ = metric_sql.build(metric, interp, wrong=False, extra_filters=extra)
     return sql, extra

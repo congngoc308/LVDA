@@ -36,7 +36,7 @@ const input = "h-9 w-full rounded-md border border-line-strong bg-paper px-2.5 t
 function Field({ label, hint, children, className }: { label: string; hint?: string; children: ReactNode; className?: string }) {
   return (
     <label className={cx("flex min-w-0 flex-col gap-1.5", className)}>
-      <span className="text-[12.5px] font-medium text-ink-2">{label}{hint && <span className="font-normal text-faint"> · {hint}</span>}</span>
+      <span className="text-[12.5px] font-medium text-ink-2">{label}{hint && <span className="font-normal text-faint"> ({hint})</span>}</span>
       {children}
     </label>
   );
@@ -133,25 +133,25 @@ export function MetricForm({ open, onClose, onSaved, onYaml, existing, timeColum
         <Group title="Cách tính">
           <Field label="SQL chuẩn" hint="một câu SELECT trả một cột số">
             <textarea value={sql} onChange={(e) => { setSql(e.target.value); touch(); }} spellCheck={false} rows={6}
-              placeholder={"SELECT SUM(i.price) AS product_revenue\nFROM mart.fct_order_items AS i\nJOIN mart.fct_orders AS o ON o.order_id = i.order_id\nWHERE o.order_status = 'delivered'"}
+              placeholder={"SELECT SUM(o.amount) AS revenue\nFROM schema.orders AS o\nWHERE o.status = 'completed'"}
               className="scroll-thin min-h-[132px] w-full resize-y rounded-md border border-line-strong bg-paper p-2.5 font-mono text-[12.5px] leading-[1.6] outline-none placeholder:text-dim focus:border-accent" />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Cột thời gian">
-              <input className={cx(input, "font-mono")} list="lvda-time-cols" value={time} onChange={(e) => { setTime(e.target.value); touch(); }} placeholder="mart.fct_orders.purchased_at" />
+              <input className={cx(input, "font-mono")} list="lvda-time-cols" value={time} onChange={(e) => { setTime(e.target.value); touch(); }} placeholder="schema.orders.created_at" />
               <datalist id="lvda-time-cols">{timeColumns.map((c) => <option key={c} value={c} />)}</datalist>
             </Field>
             <Field label="Khóa đếm" hint="không bắt buộc">
-              <input className={cx(input, "font-mono")} value={entity} onChange={(e) => { setEntity(e.target.value); touch(); }} placeholder="mart.fct_orders.order_id" />
+              <input className={cx(input, "font-mono")} value={entity} onChange={(e) => { setEntity(e.target.value); touch(); }} placeholder="schema.orders.id" />
             </Field>
           </div>
           <div className="flex flex-col gap-1.5">
-            <span className="text-[12.5px] font-medium text-ink-2">Bộ lọc bắt buộc <span className="font-normal text-faint">· câu SQL nào thiếu sẽ bị bắt lỗi V03</span></span>
+            <span className="text-[12.5px] font-medium text-ink-2">Bộ lọc bắt buộc <span className="font-normal text-faint">(câu SQL nào thiếu sẽ bị bắt lỗi V03)</span></span>
             {filters.length > 0 && (
               <div className="flex flex-col gap-1.5">
                 {filters.map((f, i) => (
                   <div key={i} className="grid grid-cols-[minmax(0,1.6fr)_96px_minmax(0,1fr)_28px] items-center gap-1.5">
-                    <input className={cx(input, "font-mono")} aria-label="Cột" value={f.column} onChange={(e) => setFilter(i, { column: e.target.value })} placeholder="mart.fct_orders.order_status" />
+                    <input className={cx(input, "font-mono")} aria-label="Cột" value={f.column} onChange={(e) => setFilter(i, { column: e.target.value })} placeholder="schema.orders.status" />
                     <select className={cx(input, "font-mono")} aria-label="Phép so" value={f.op} onChange={(e) => setFilter(i, { op: e.target.value as Filter["op"] })}>
                       {OPS.map((o) => <option key={o} value={o}>{o}</option>)}
                     </select>

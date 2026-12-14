@@ -6,6 +6,7 @@ import { api, ApiError, apiText } from "../api";
 import { SqlView } from "../components/Sql";
 import { Button, cx, Drawer, ErrorNote, fmtDate, Modal, shortCol } from "../components/ui";
 import { describeFilter } from "../format";
+import { clearMetricDraft, decideHint, takeMetricDraft } from "../metricDraft";
 import { useSession } from "../session";
 import type { Fingerprint } from "../types";
 import { MetricForm } from "./MetricForm";
@@ -100,7 +101,7 @@ function metricGraph(d: MetricDetail): Graph | null {
     measures: fp.measure_columns.map((c) => ({ column: c, raw: raw(c) })), measure_sql: fp.measures.map((m) => m.sql),
     filters: fp.filters.map((f) => ({ ...f, raw: raw(f.column) })), joins: fp.joins,
     group_by: fp.group_by.map((g) => ({ ...g, raw: g.columns.flatMap(raw) })), tables: fp.tables, time_columns: fp.time_columns,
-  }, [], d.name_vi, `chỉ số · v${d.version}`);
+  }, [], d.name_vi, `chỉ số v${d.version}`);
 }
 
 function VersionDiff({ versions }: { versions: MetricDetail["versions"] }) {
@@ -187,8 +188,15 @@ export default function MetricsPage() {
   const eng = db?.role === "engineer";
   // /metrics?new=1 (từ trình sửa card của tab Đánh giá): mở sẵn màn hình thêm chỉ số
   const [params, setParams] = useSearchParams();
+  // /metrics?draft=1 (từ gợi ý "Lưu thành chỉ số"): mở trình sửa YAML với chỉ số nháp dựng từ câu trả lời
+  const [draftShape, setDraftShape] = useState<string | null>(null);
   useEffect(() => {
     if (eng && params.has("new")) { setCreating(true); setParams({}, { replace: true }); }
+    if (eng && params.has("draft")) {
+      const d = takeMetricDraft();
+      if (d) { setEditor(d.yaml); setDraftShape(d.shape); }
+      setParams({}, { replace: true });
+    }
   }, [eng, params, setParams]);
 
   const load = useCallback(() => { if (db) api<Metric[]>(`/db/${db.id}/metrics`).then(setList).catch((e) => setError(e.message)); }, [db]);
@@ -247,10 +255,10 @@ export default function MetricsPage() {
               className="min-w-0 flex-1 bg-transparent text-[13px] outline-none focus-visible:outline-none" />
           </label>
           <div className="flex gap-0.5 rounded-md border border-line-strong p-0.5" role="group" aria-label="Lọc theo trạng thái">
-            {filters.map(([k, label, n]) => (
+            {filters.map(([k, label]) => (
               <button key={k} onClick={() => setFilter(k)} aria-pressed={filter === k}
                 className={cx("flex h-[26px] items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-[12.5px]", filter === k ? "bg-raised text-ink" : "text-muted hover:text-ink")}>
-                {label}<span className="font-mono text-[11px] text-dim">{n}</span>
+                {label}
               </button>
             ))}
           </div>
@@ -268,7 +276,7 @@ export default function MetricsPage() {
                   className={cx(grid, "w-full items-center border-b border-line-soft px-4 py-[11px] text-left last:border-b-0 hover:bg-hover-soft", metricId === m.id && "bg-hover")}>
                   <span className="flex min-w-0 flex-col gap-0.5">
                     <span className="text-[13px] text-ink">{m.name_vi}</span>
-                    <span className="font-mono text-[11.5px] text-faint">{m.id} · v{m.version}</span>
+                    <span className="font-mono text-[11.5px] text-faint">{m.id} v{m.version}</span>
                   </span>
                   <span className={cx("break-words font-mono text-[12px] leading-normal", filters ? "text-ink-2" : "text-dim")}>{filters || "không có"}</span>
                   <span className="break-words font-mono text-[12px] text-muted">{shortCol(m.time_column)}</span>
@@ -282,12 +290,12 @@ export default function MetricsPage() {
       </div>
 
       <Drawer open={!!detail} onClose={() => nav("/metrics")} width={780}
-        title={detail && <span className="flex items-center gap-2">{detail.name_vi} <span className="font-mono text-[12px] font-normal text-muted">{detail.id} · v{detail.version}</span></span>}>
+        title={detail && <span className="flex items-center gap-2">{detail.name_vi} <span className="font-mono text-[12px] font-normal text-muted">{detail.id} v{detail.version}</span></span>}>
         {detail && (
           <>
             <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-3">
               <StatusPill status={detail.status} />
-              {detail.meta.certified_by_name && <span className="text-[12px] text-muted">bởi {detail.meta.certified_by_name} · {fmtDate(detail.meta.certified_at)}</span>}
+              {detail.meta.certified_by_name && <span className="text-[12px] text-muted">bởi {detail.meta.certified_by_name}, {fmtDate(detail.meta.certified_at)}</span>}
               <div className="ml-auto flex gap-2">
                 {eng && <Button size="sm" onClick={() => setEditor(detail.versions[0]?.yaml ?? "")}><PencilLine size={14} /> Sửa</Button>}
                 {db?.can_certify && (detail.status === "certified" || detail.status === "stale") && <Button size="sm" variant="ghost" onClick={() => act("deprecate")}>Ngừng dùng</Button>}
@@ -316,7 +324,7 @@ export default function MetricsPage() {
             {detail.assumptions.length > 0 && <Section title="Giả định"><ul className="list-disc pl-5 text-ink-2">{detail.assumptions.map((a) => <li key={a}>{a}</li>)}</ul></Section>}
             <Section title="Lịch sử phiên bản">
               <ul className="mb-3 flex flex-col gap-1 text-[13px]">
-                {detail.versions.map((v) => <li key={v.version} className="flex gap-3"><span className="num w-8">v{v.version}</span><span className="text-muted">{fmtDate(v.created_at)} · {v.created_by}</span></li>)}
+                {detail.versions.map((v) => <li key={v.version} className="flex gap-3"><span className="num w-8">v{v.version}</span><span className="text-muted">{fmtDate(v.created_at)}, {v.created_by}</span></li>)}
               </ul>
               <VersionDiff versions={detail.versions} />
             </Section>
@@ -329,8 +337,11 @@ export default function MetricsPage() {
         onYaml={(y) => { setCreating(false); setEditor(y); }}
         onSaved={(id) => { setCreating(false); load(); nav(`/metrics/${id}`); }} />
       <ImportModal open={importing} onClose={() => setImporting(false)} onDone={load} />
-      <YamlEditor open={editor !== null} initial={editor ?? ""} onClose={() => setEditor(null)}
-        onSaved={(id) => { setEditor(null); load(); nav(`/metrics/${id}`); api<MetricDetail>(`/db/${db!.id}/metrics/${id}`).then(setDetail); }} />
+      <YamlEditor open={editor !== null} initial={editor ?? ""} onClose={() => { setEditor(null); setDraftShape(null); clearMetricDraft(); }}
+        onSaved={(id) => {
+          if (draftShape && db) decideHint(db.id, draftShape, "saved").catch(() => {});
+          setDraftShape(null); clearMetricDraft();
+          setEditor(null); load(); nav(`/metrics/${id}`); api<MetricDetail>(`/db/${db!.id}/metrics/${id}`).then(setDetail); }} />
     </div>
   );
 }

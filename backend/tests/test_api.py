@@ -36,7 +36,6 @@ def guest():
 
 ENGINEER_ONLY = [
     ("get", "/api/db/1/eval", None),
-    ("get", "/api/db/1/reviews", None),
     ("get", "/api/db/1/members", None),
     ("get", "/api/db/1/audit", None),
     ("get", "/api/db/1/settings", None),
@@ -66,8 +65,8 @@ def test_no_membership_403(guest):
 def test_link_engineer_cannot_escalate(eng, guest):
     link = client.post("/api/db/1/share-links", headers=eng, json={"role": "engineer", "expires_in_days": 1}).json()
     assert client.post("/api/share-links/accept", headers=guest, json={"token": link["token"]}).status_code == 200
-    # link engineer: duyệt được, nhưng không chứng nhận, không quản lý thành viên, không tạo link
-    assert client.get("/api/db/1/reviews", headers=guest).status_code == 200
+    # link engineer: xem thống kê được, nhưng không chứng nhận, không quản lý thành viên, không tạo link
+    assert client.get("/api/db/1/stats", headers=guest).status_code == 200
     assert client.post("/api/db/1/metrics/freight_ratio/certify", headers=guest, json={}).status_code == 403
     assert client.post("/api/db/1/share-links", headers=guest, json={"role": "viewer"}).status_code == 403
     assert client.patch("/api/db/1/members/1", headers=guest, json={"role": "viewer"}).status_code == 403

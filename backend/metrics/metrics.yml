@@ -234,7 +234,7 @@
   description: Tổng phí vận chuyển chia tổng giá hàng, đơn đã giao.
   unit: "%"
   format: percent
-  synonyms: [tỉ lệ phí vận chuyển, tỷ lệ phí ship, phí vận chuyển, phí ship, freight]
+  synonyms: [tỉ lệ phí vận chuyển, tỷ lệ phí vận chuyển, tỷ lệ phí ship, tỉ lệ phí ship, freight ratio]
   owner: engineer@lvda.dev
   status: draft
   grain: order

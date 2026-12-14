@@ -40,16 +40,36 @@ export const VERDICT_META: Record<string, { label: string; long: string; cls: st
   unchecked: { label: "Chưa kiểm", long: "Chưa kiểm", cls: "text-muted border-line-strong", soft: "bg-raised text-muted", Icon: AlertTriangle },
 };
 
-/** Con dấu kiểm định: thành phần nhận diện của LVDA. Luôn có chữ + biểu tượng, không chỉ màu. */
+// Đèn ba nấc: chấm sáng ở vị trí theo mức kiểm (chặn/đỏ → 1, vàng → 2, xanh → 3), mang màu trạng thái
+const LAMP: Record<string, { lit: number; tone: string }> = {
+  green: { lit: 2, tone: "text-good" }, yellow: { lit: 1, tone: "text-warn" }, red: { lit: 0, tone: "text-bad" },
+  blocked: { lit: 0, tone: "text-bad" }, held: { lit: 0, tone: "text-held" }, unchecked: { lit: -1, tone: "text-muted" },
+};
+
+/** Con dấu kiểm định: thành phần nhận diện của LVDA. Luôn có chữ, không chỉ màu (cỡ md: đèn ba nấc + chữ). */
 export function VerdictStamp({ verdict, held = false, size = "md" }: { verdict: Verdict | null; held?: boolean; size?: "sm" | "md" }) {
   if (!verdict) return null;
-  const meta = VERDICT_META[held ? "held" : verdict] ?? VERDICT_META.unchecked;
+  const key = held ? "held" : verdict;
+  const meta = VERDICT_META[key] ?? VERDICT_META.unchecked;
   const { Icon } = meta;
+  if (size === "md") {
+    const lamp = LAMP[key] ?? LAMP.unchecked;
+    return (
+      <span title={meta.long} aria-label={`Đã kiểm: ${meta.label}`}
+        className="inline-flex h-[26px] shrink-0 items-center gap-2 whitespace-nowrap rounded-md border border-line-strong px-2.5 text-[12px]">
+        <span className="flex gap-[3px]" aria-hidden>
+          {[0, 1, 2].map((i) => (
+            <span key={i} className={cx("size-1.5 rounded-full", i === lamp.lit ? cx(lamp.tone, "bg-current shadow-[0_0_6px_currentColor]") : "bg-line-strong")} />
+          ))}
+        </span>
+        <span className={cx("font-semibold", lamp.tone)}>{meta.label}</span>
+      </span>
+    );
+  }
   return (
-    <span className={cx("inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-medium",
-      size === "sm" ? "h-5 rounded-[5px] px-1.5 text-[11.5px]" : "h-[26px] rounded-md border border-current/25 px-2.5 text-[12px] font-semibold", meta.soft)}>
-      {verdict === "green" && !held ? <Check size={size === "sm" ? 10 : 11} strokeWidth={2.8} aria-hidden /> : <Icon size={size === "sm" ? 11 : 12} strokeWidth={2.2} aria-hidden />}
-      {size === "md" ? `Đã kiểm · ${meta.label}` : meta.label}
+    <span className={cx("inline-flex h-5 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[5px] px-1.5 text-[11.5px] font-medium", meta.soft)}>
+      {verdict === "green" && !held ? <Check size={10} strokeWidth={2.8} aria-hidden /> : <Icon size={11} strokeWidth={2.2} aria-hidden />}
+      {meta.label}
     </span>
   );
 }
@@ -181,7 +201,7 @@ export function Segmented<T extends string | number>({ value, onChange, options,
   return (
     <div role="radiogroup" aria-label={label} className={cx("inline-flex gap-[2px] border border-line bg-paper", size === "sm" ? "rounded-md p-[2px]" : "rounded-lg p-[3px]")}>
       {options.map(([v, l]) => (
-        <button key={String(v)} role="radio" aria-checked={value === v} onClick={() => onChange(v)}
+        <button key={String(v)} type="button" role="radio" aria-checked={value === v} onClick={() => onChange(v)}
           className={cx("whitespace-nowrap", size === "sm" ? "h-6 rounded px-[9px] text-[11.5px]" : "h-7 rounded-md px-3 text-[12.5px]", mono && "font-mono",
             value === v ? "bg-line text-ink" : size === "sm" ? "text-dim hover:text-ink" : "text-faint hover:text-ink")}>{l}</button>
       ))}

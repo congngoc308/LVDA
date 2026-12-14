@@ -16,7 +16,7 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
-from lvda import db
+from lvda import config, db
 from lvda.agent.nlu import strip_accents
 from lvda.rag import decision, onnx_models
 from lvda.rag.m0 import STOPWORDS
@@ -81,6 +81,46 @@ def fuse(results: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     return by_kind
 
 
+RERANK_TOP = 6
+_rr_pool = None
+_rr_cache: dict[str, float] = {}
+
+
+def _rerank(question: str, head: list[dict[str, Any]]) -> list[float] | None:
+    """Điểm cross-encoder cho các bảng đầu, trong ngân sách thời gian (config.RERANK_BUDGET_S). Chạy trên MỘT luồng riêng:
+    hết giờ thì trả None để dùng điểm truy xuất, lượt chấm dở vẫn chạy xong ở nền và lưu cache, không chồng nhiều lượt
+    chấm lên CPU cùng lúc. Không có model thì None."""
+    import concurrent.futures as cf
+    import hashlib
+
+    global _rr_pool
+    if not head or "rerank" in onnx_models._failed or not onnx_models._available("bge-reranker-v2-m3-ONNX"):
+        return None
+    bodies = [t["body"][:240] for t in head]
+    keys = [hashlib.sha1(f"{question}{b}".encode()).hexdigest() for b in bodies]
+    if all(k in _rr_cache for k in keys):
+        return [_rr_cache[k] for k in keys]
+
+    def work() -> list[float]:
+        rr = onnx_models.reranker()  # nạp lần đầu (6–11 s) cũng nằm trong luồng nền, không chặn câu hỏi
+        if rr is None:
+            return []
+        out = rr.score(question, bodies)
+        if len(_rr_cache) > 4096:
+            _rr_cache.clear()
+        _rr_cache.update(zip(keys, out, strict=True))
+        return out
+
+    if _rr_pool is None:
+        _rr_pool = cf.ThreadPoolExecutor(1, thread_name_prefix="rerank")
+    fut = _rr_pool.submit(work)
+    try:
+        return fut.result(timeout=config.RERANK_BUDGET_S) or None
+    except cf.TimeoutError:
+        return None
+
+
+
 def expand_and_rerank(cands: dict[str, list[dict[str, Any]]], question: str, cat) -> dict[str, Any]:
     tables: dict[str, dict[str, Any]] = {c["key"]: {"table": c["key"], "score": c["fused"], "body": c["body"], "via": "search"}
                                          for c in cands.get("table", [])}
@@ -100,11 +140,18 @@ def expand_and_rerank(cands: dict[str, list[dict[str, Any]]], question: str, cat
                     tables[b] = {"table": b, "score": t["score"] * 0.25, "body": f"Bảng {b}", "via": "1-hop"}
     ranked = sorted(tables.values(), key=lambda x: -x["score"])[:15]
     reranked = False
-    if len(ranked) > 1 and onnx_models.reranker() is not None:
-        scores = onnx_models.reranker().score(question, [t["body"] for t in ranked])
-        for t, s in zip(ranked, scores, strict=True):
+    scores = _rerank(question, ranked[:RERANK_TOP]) if len(ranked) > 3 else None
+    if scores is not None:
+        # cross-encoder ~568M tham số trên CPU: 8 cặp mất 7–13 s trên máy dev. Chỉ chấm vài bảng đầu (vùng quyết định bảng
+        # nào vào schema), mô tả cắt ngắn; các bảng sau giữ điểm truy xuất
+        head = ranked[:len(scores)]
+        top_score = max(ranked[0]["score"], 1e-9)
+        for t in ranked[len(head):]:
+            t["rerank"] = None
+            t["final"] = round(0.35 * t["score"] / top_score, 4)  # không được chấm lại: chỉ còn phần điểm truy xuất
+        for t, s in zip(head, scores, strict=True):
             t["rerank"] = round(s, 4)
-            t["final"] = round(0.65 * s + 0.35 * t["score"] / max(ranked[0]["score"], 1e-9), 4)
+            t["final"] = round(0.65 * s + 0.35 * t["score"] / top_score, 4)
         ranked.sort(key=lambda x: -x["final"])
         reranked = True
     else:
@@ -114,6 +161,55 @@ def expand_and_rerank(cands: dict[str, list[dict[str, Any]]], question: str, cat
 
 
 # ------------------------------------------------------------------ M6
+DIM_TABLE = re.compile(r"(^|[._])(dim|ref|lookup|master)(_|$)|_dim_", re.I)
+
+
+FACT_TABLE = re.compile(r"(^|[._])(fct|fact|agg)_|_(fct|fact|agg)$", re.I)
+VERSIONED = re.compile(r"_v\d+$")
+
+
+def versioned_base(cat, table: str) -> str | None:
+    """Bảng gốc của một bản có hậu tố phiên bản (X_v1 → X) nếu bảng gốc tồn tại."""
+    m = VERSIONED.search(table)
+    base = table[:m.start()] if m else None
+    return base if base and base in cat.columns and base not in cat.deprecated else None
+
+
+AGG_NAME = re.compile(r"_agg_(.+?)(_(?:daily|weekly|monthly|quarterly|yearly|day|week|month|quarter|year))?$")
+
+
+def source_facts(cat, kept: list[str], limit: int = 2) -> list[str]:
+    """Bảng chi tiết gốc của các bảng tổng hợp đã chọn, theo quy ước tên: sales_agg_order_monthly → sales_fct_order."""
+    out: list[str] = []
+    for t in kept:
+        m = AGG_NAME.search(t)
+        if not m:
+            continue
+        fact = t[:m.start()] + "_fct_" + m.group(1)
+        if fact in cat.columns and fact not in kept and fact not in out and fact not in cat.deprecated:
+            out.append(fact)
+    return out[:limit]
+
+
+def referenced_dims(cat, kept: list[str], candidates: list[str], limit: int = 2) -> list[str]:
+    """Bảng danh mục trong `candidates` được một bảng đã chọn trỏ khóa ngoại tới."""
+    out: list[str] = []
+    for r in cat.relationships:
+        if r["child"] in kept and r["parent"] in candidates and r["parent"] not in out and DIM_TABLE.search(r["parent"]):
+            out.append(r["parent"])
+    return out[:limit]
+
+
+def parent_dims(cat, kept: list[str], limit: int = 4) -> list[str]:
+    """Danh mục cấp trên của các bảng danh mục đã chọn (khóa ngoại dim → dim) mà chưa có trong danh sách, có cột tên (text)."""
+    out: list[str] = []
+    for r in cat.relationships:
+        child, parent = r["child"], r["parent"]
+        if child in kept and parent not in kept and parent not in out and parent not in cat.deprecated                 and DIM_TABLE.search(child) and DIM_TABLE.search(parent)                 and any("text" in str(typ) or "char" in str(typ) for typ in (cat.columns.get(parent) or {}).values()):
+            out.append(parent)
+    return out[:limit]
+
+
 def link_schema(retrieved: dict[str, Any], cands: dict[str, list[dict[str, Any]]], cat, perm: dict[str, Any],
                 value_tables: set[str], metric_tables: set[str], budget_tokens: int = 2500) -> dict[str, Any]:
     tables = retrieved["tables"]
@@ -128,6 +224,40 @@ def link_schema(retrieved: dict[str, Any], cands: dict[str, list[dict[str, Any]]
             keep.append(t["table"])
         elif rel >= 0.25 and len(backup) < 4:
             backup.append(t["table"])
+    if not any(FACT_TABLE.search(t) for t in keep):
+        # câu số liệu cần ít nhất một bảng sự kiện/tổng hợp; điểm sát ngưỡng (0,52 so với 0,55) thì lúc có lúc không, câu
+        # trả lời lúc ra số lúc từ chối. Lấy bảng sự kiện điểm cao nhất trong các ứng viên
+        fact = next((t["table"] for t in tables if FACT_TABLE.search(t["table"]) and t["table"] not in cat.deprecated), None)
+        if fact:
+            keep.append(fact)
+            if fact in backup:
+                backup.remove(fact)
+    for i, t in enumerate(list(keep)):
+        base = versioned_base(cat, t)
+        if base:
+            # “sales_fct_order_v1” bên cạnh “sales_fct_order”: bản _vN là bản sao cũ (ở warehouse mẫu chỉ 500/10.000 dòng); dùng
+            # bảng gốc, giữ bản cũ ở dự phòng
+            keep[i] = base if base not in keep else None
+            if t not in backup:
+                backup.append(t)
+    keep[:] = [t for t in keep if t]
+    for fact in source_facts(cat, keep):
+        # bảng tổng hợp theo tháng/ngày thường cộng sẵn mọi trạng thái (cả đơn hủy, trả hàng): nạp bảng chi tiết gốc để SQL
+        # lọc được trạng thái khi tính tiền
+        keep.append(fact)
+        if fact in backup:
+            backup.remove(fact)
+    for dim in referenced_dims(cat, keep, backup):
+        # bảng danh mục đã được truy xuất (nằm ở dự phòng) mà bảng sự kiện đã chọn có khóa trỏ tới: đưa lên để SQL lấy được
+        # tên (kênh bán, cửa hàng…) thay vì chia theo mã
+        keep.append(dim)
+        backup.remove(dim)
+    for parent in parent_dims(cat, keep):
+        # bảng danh mục chi tiết trỏ lên một danh mục cấp trên (kênh bán chi tiết → kênh bán): nạp cấp trên để câu “theo từng
+        # kênh” chia được theo tên kênh đọc được, không theo 20 mã chi tiết
+        keep.append(parent)
+        if parent in backup:
+            backup.remove(parent)
     col_score: dict[str, float] = {c["key"]: c["fused"] for c in cands.get("column", [])}
     out_tables = []
     used = 0
@@ -154,10 +284,146 @@ def link_schema(retrieved: dict[str, Any], cands: dict[str, list[dict[str, Any]]
     return {"tables": out_tables, "backup_tables": backup, "enough": bool(out_tables), "slice_tokens": used}
 
 
-def add_backup(slice_: dict[str, Any], cat, perm: dict[str, Any], missing: list[str]) -> dict[str, Any]:
-    """M11.4 truy xuất sửa: nạp bảng dự phòng (và bảng chứa cột còn thiếu) vào schema_slice."""
+def target_tables(cat, present: set[str], pattern: str) -> list[str]:
+    """Bảng của đối tượng câu hỏi hỏi (tên khớp `pattern`, ví dụ product|categor) và bảng cầu nối tới bảng đang giữ.
+    Ưu tiên bảng nối trực tiếp được với bảng đang giữ, rồi bảng không phải raw/stg."""
+    rx = re.compile(pattern)
+    ok = [t for t in cat.columns if rx.search(t.split(".", 1)[-1].lower()) and t not in present and t not in cat.deprecated
+          and t.split(".")[0] in cat.allowed_schemas]
+    nbr: dict[str, set[str]] = {}
+    for r in cat.relationships:
+        nbr.setdefault(r["child"], set()).add(r["parent"])
+        nbr.setdefault(r["parent"], set()).add(r["child"])
+
+    def toks(t: str) -> set[str]:
+        return set(t.split(".", 1)[-1].lower().split("_"))
+
+    def aux(t: str) -> int:
+        short = t.split(".", 1)[-1]
+        return int(short.startswith(("stg_", "raw_")) or t.startswith("raw.") or "agg" in toks(t))
+
+    # bảng chính của đối tượng: bảng dim (danh mục) trước bảng fact tình cờ nối được với bảng đang giữ
+    have = [t for t in present if rx.search(t.split(".", 1)[-1].lower())]
+    picked = [] if have else sorted(ok, key=lambda t: (aux(t), "dim" not in toks(t), len(t.split(".", 1)[-1]), t))[:1]
+    others = present - set(have)
+    near = set().union(*(toks(p) for p in others)) if others else set()
+    # bảng cầu: nối được cả bảng đối tượng lẫn bảng đang giữ; ưu tiên tên gần bảng đang giữ (sales_fct_order → sales_fct_order_line)
+    cands = {b for t in have + picked if not nbr.get(t, set()) & others for b in nbr.get(t, set())
+             if nbr.get(b, set()) & others and b not in present and b not in cat.deprecated}
+    bridges = sorted(cands, key=lambda b: (aux(b), -len(toks(b) & near), b))[:1]
+    return picked + bridges
+
+
+def add_tables(slice_: dict[str, Any], cat, perm: dict[str, Any], names: list[str]) -> list[str]:
+    """Nạp bảng vào schema_slice (cùng định dạng M6), bỏ qua bảng đã có / không có trong catalog."""
     present = {t["table"] for t in slice_["tables"]}
-    want = list(slice_.get("backup_tables", []))
+    added = []
+    # bản sao cũ (X_v1, JEV có khi chọn làm bảng nguồn) → bảng gốc X
+    for t in dict.fromkeys((versioned_base(cat, n) or n) if cat is not None else n for n in names):
+        if t in present or t not in cat.columns or t in cat.deprecated:
+            continue
+        cols = [{"name": c, "type": typ, "pii": f"{t}.{c}" in cat.pii} for c, typ in cat.columns[t].items()
+                if not (perm.get("hide_pii") and f"{t}.{c}" in cat.pii)][:16]
+        slice_["tables"].append({"table": t, "grain": cat.meta.get("grains", {}).get(t, []), "columns": cols, "dropped_columns": 0})
+        added.append(t)
+    return added
+
+
+AGG_TOKENS = {"agg", "daily", "weekly", "monthly", "quarterly", "yearly", "summary", "snapshot"}
+_coverage: dict[str, tuple[float, Any]] = {}
+
+
+def is_agg(table: str) -> bool:
+    return bool(set(table.split(".", 1)[-1].lower().split("_")) & AGG_TOKENS)
+
+
+# cột thời gian kỹ thuật (lúc ETL ghi dòng): không nói dữ liệu nghiệp vụ phủ tới đâu
+TECH_TIME = re.compile(r"^(updated|modified|loaded|load|etl|ingested|synced|inserted|_)", re.I)
+
+
+def business_time_column(cat, table: str) -> str | None:
+    tcols = [c for c in cat.columns.get(table, {}) if cat.is_time(f"{table}.{c}")]
+    return next((c for c in tcols if not TECH_TIME.match(c)), None)
+
+
+def span(cat, table: str):
+    """(ngày nhỏ nhất, ngày lớn nhất) của cột thời gian nghiệp vụ (bỏ updated_at…), kiểu date; (None, None) nếu không có / lỗi.
+    Cache 5 phút."""
+    import time as _t
+    from datetime import date, datetime
+
+    from lvda.rag import execute
+
+    hit = _coverage.get(table)
+    if hit and _t.monotonic() - hit[0] < 300:
+        return hit[1]
+
+    def as_date(raw):
+        if isinstance(raw, datetime):
+            return raw.date()
+        if isinstance(raw, date):
+            return raw
+        if isinstance(raw, str):
+            try:
+                return date.fromisoformat(raw[:10])
+            except ValueError:
+                return None
+        return None
+
+    col = business_time_column(cat, table)
+    val = (None, None)
+    if col:
+        q = ".".join(f'"{p}"' for p in table.split("."))
+        res, err = execute.run(f'SELECT min("{col}"), max("{col}") FROM {q}')
+        row = res["rows"][0] if res and not err and res["rows"] else [None, None]
+        val = (as_date(row[0]), as_date(row[1]))
+    _coverage[table] = (_t.monotonic(), val)
+    return val
+
+
+def latest(cat, table: str):
+    """Ngày lớn nhất của cột thời gian nghiệp vụ; None nếu không có / lỗi."""
+    return span(cat, table)[1]
+
+
+def before_data(cat, tables: list[str], end: str) -> dict[str, Any]:
+    """{bảng: (ngày đầu, ngày cuối)} của các bảng mà kỳ được hỏi (kết thúc trước `end`, ISO, không gồm) nằm hẳn TRƯỚC ngày đầu
+    tiên có dữ liệu: hỏi năm 2023 khi đơn hàng bắt đầu từ 01/2024."""
+    out = {}
+    for t in tables:
+        if DIM_TABLE.search(t):
+            continue
+        first, last = span(cat, t)
+        if first is not None and first.isoformat() >= end[:10]:
+            out[t] = (first, last)
+    return out
+
+
+def gaps(cat, tables: list[str], start: str) -> dict[str, Any]:
+    """{bảng: ngày mới nhất} của các bảng chưa có dữ liệu tới kỳ bắt đầu `start` (ISO)."""
+    out = {}
+    for t in tables:
+        if DIM_TABLE.search(t):
+            continue  # bảng danh mục: cột thời gian là ngày tạo/sửa bản ghi, không phải khoảng dữ liệu của số liệu
+        d = latest(cat, t)
+        if d is not None and d.isoformat() < start:
+            out[t] = d
+    return out
+
+
+def stale_aggregates(slice_: dict[str, Any], cat, start: str) -> dict[str, Any]:
+    """Bảng tổng hợp trong slice chưa có dữ liệu tới kỳ được hỏi: bảng tổng hợp dựng theo lịch nên thường chậm hơn bảng
+    chi tiết; dùng nó cho kỳ chưa dựng thì SUM ra NULL."""
+    return gaps(cat, [x["table"] for x in slice_["tables"] if is_agg(x["table"])], start)
+
+
+def add_backup(slice_: dict[str, Any], cat, perm: dict[str, Any], missing: list[str], target: str | None = None) -> dict[str, Any]:
+    """M11.4 truy xuất sửa: nạp bảng dự phòng (và bảng chứa cột còn thiếu) vào schema_slice. `target`: mẫu tên bảng của
+    đối tượng câu hỏi hỏi (Q01 SQL nhóm lệch đối tượng) — nạp các bảng đó trước."""
+    present = {t["table"] for t in slice_["tables"]}
+    want = target_tables(cat, present, target) if target else []
+    if not want:  # có bảng đúng đối tượng thì chỉ nạp các bảng đó, không pha thêm bảng dự phòng chung chung
+        want = list(slice_.get("backup_tables", []))
     if not want:  # chưa có bảng dự phòng: lấy các bảng kề 1 bước của bảng đang giữ (theo đồ thị join)
         for r in cat.relationships:
             for a, b in ((r["child"], r["parent"]), (r["parent"], r["child"])):

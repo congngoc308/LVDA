@@ -1,7 +1,6 @@
-import { ArrowRight, Check, ChevronRight } from "lucide-react";
+import { ArrowRight, Check } from "lucide-react";
 import { Fragment, type ReactElement, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import type { RunLite } from "../../types";
 import { pct, type Latest } from "../EvalReport";
 import { cx, fmtDay, timeAgo } from "../ui";
 
@@ -21,8 +20,8 @@ export interface Stats {
   top_rules: { rule: string; title: string; runs: number }[];
 }
 export interface SystemData {
-  stats: Stats | null; latest: Latest | null; queue: RunLite[];
-  openQueue: (runId?: string) => void; openReport: () => void;
+  stats: Stats | null; latest: Latest | null; hints: HintRow[];
+  onSave: (h: HintRow) => void; onDismiss: (h: HintRow) => void; openReport: () => void;
 }
 
 const Skeleton = ({ h = 80 }: { h?: number }) => <div className="animate-pulse rounded-lg bg-sunk" style={{ height: h }} aria-busy="true" />;
@@ -50,77 +49,34 @@ function spark(vals: number[], W = 160, H = 36) {
   return { line: pts.join(" "), area: `M0,${H} L${pts.join(" L")} L${W},${H} Z` };
 }
 
-// ---------------------------------------------------------------- cần xử lý
-type Reason = { label: string; key: "held" | "flag" | "red" | "yellow"; tone: string };
-function reasonOf(r: RunLite): Reason {
-  if (r.status === "held") return { label: "Bị giữ lại", key: "held", tone: "bg-held-soft text-held" };
-  if (r.feedback && !r.feedback.correct) return { label: "Người dùng báo sai", key: "flag", tone: "bg-bad-soft text-bad" };
-  if (r.final_verdict === "red" || r.final_verdict === "blocked") return { label: "Đỏ", key: "red", tone: "bg-bad-soft text-bad" };
-  if (r.recon_status === "mismatch") return { label: "Lệch đối chiếu", key: "yellow", tone: "bg-warn-soft text-warn" };
-  if (r.recon_status === "no_definition") return { label: "Chưa có định nghĩa", key: "yellow", tone: "bg-warn-soft text-warn" };
-  return { label: "Vàng", key: "yellow", tone: "bg-warn-soft text-warn" };
+// ---------------------------------------------------------------- gợi ý chỉ số
+export interface HintRow {
+  shape: string; n: number; users: number; run_id: string; question: string; verdict: string | null; proposed: boolean | null; last_at: string;
 }
-const REASONS: [Reason["key"], string, string][] = [["held", "Bị giữ lại", C.held], ["red", "Đỏ", C.bad], ["flag", "Người dùng báo sai", C.bad], ["yellow", "Vàng / lệch", C.warn]];
 
-function Attention({ queue, openQueue }: SystemData) {
-  if (queue.length === 0) return (
+/** Phép tính được hỏi lặp lại mà chưa có chỉ số: lưu thành chỉ số để lần sau trả lời Xanh. */
+function MetricHints({ hints, onSave, onDismiss }: SystemData) {
+  if (hints.length === 0) return (
     <div className="flex items-center gap-3.5 py-[18px]">
       <span className="grid size-10 place-items-center rounded-full bg-good-soft text-good"><Check size={20} strokeWidth={2.2} /></span>
-      <div><div className="text-[15px] font-semibold">Không có gì cần xử lý</div><div className="mt-0.5 text-[13px] text-muted">Câu Vàng, Đỏ, lệch đối chiếu hoặc bị báo sai sẽ xuất hiện ở đây.</div></div>
+      <div><div className="text-[15px] font-semibold">Chưa có gợi ý nào</div><div className="mt-0.5 text-[13px] text-muted">Khi nhiều câu hỏi dùng cùng một phép tính chưa có chỉ số, phép tính đó sẽ hiện ở đây.</div></div>
     </div>
   );
-  // cùng một câu hỏi bị gửi duyệt nhiều lần thì gộp thành một dòng "×n" (mở lần gần nhất)
-  const grouped = Object.values(queue.reduce<Record<string, { run: RunLite; count: number }>>((acc, r) => {
-    const k = r.question.trim().toLowerCase();
-    acc[k] = acc[k] ? { ...acc[k], count: acc[k].count + 1 } : { run: r, count: 1 };
-    return acc;
-  }, {}));
-  const counts = Object.fromEntries(REASONS.map(([k]) => [k, 0])) as Record<Reason["key"], number>;
-  queue.forEach((r) => { counts[reasonOf(r).key]++; });
-  const segs = REASONS.filter(([k]) => counts[k] > 0);
   return (
-    <div className="@container">
-      <div className="grid items-start gap-6 @[540px]:grid-cols-[minmax(180px,220px)_minmax(0,1fr)]">
-        <div className="flex flex-col gap-3.5">
-          <div>
-            <div className="font-mono text-[44px] font-medium leading-none tracking-[-0.03em] text-warn">{queue.length}</div>
-            <div className="mt-1.5 text-[12.5px] text-muted">câu chờ duyệt{grouped.length !== queue.length ? ` · ${grouped.length} câu hỏi khác nhau` : ""}</div>
-          </div>
-          <div className="flex h-2 gap-[2px] overflow-hidden rounded-full">
-            {segs.map(([k, l, c]) => <span key={k} title={`${l}: ${counts[k]}`} className="h-full" style={{ width: `${(counts[k] / queue.length) * 100}%`, background: c }} />)}
-          </div>
-          <div className="flex flex-col gap-1.5">
-            {segs.map(([k, l, c]) => (
-              <div key={k} className="flex items-center gap-2 text-[12.5px]"><Swatch color={c} /><span className="flex-1 text-ink-2">{l}</span><span className="font-mono text-muted">{counts[k]}</span></div>
-            ))}
-          </div>
-          <button onClick={() => openQueue()} className="inline-flex h-[34px] items-center justify-center gap-1.5 rounded-lg bg-accent text-[13px] font-semibold text-on-accent hover:bg-accent-2">
-            Mở hàng đợi duyệt <ArrowRight size={14} strokeWidth={2.2} />
-          </button>
-        </div>
-        <ul className="flex flex-col">
-          {grouped.slice(0, 5).map(({ run: r, count }) => {
-            const why = reasonOf(r);
-            return (
-              <li key={r.id} className="border-b border-line">
-                <button onClick={() => openQueue(r.id)} className="-mx-2 grid w-[calc(100%+16px)] grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 py-[11px] text-left hover:bg-hover">
-                  <span className="min-w-0">
-                    <span className={cx("block truncate", r.input_kind === "sql" ? "font-mono text-[12.5px]" : "text-[13.5px]")}>{r.question.replace(/\s+/g, " ")}</span>
-                    <span className="mt-[3px] flex items-center gap-2 text-[11.5px] text-faint">
-                      <span className={cx("inline-flex h-[18px] shrink-0 items-center whitespace-nowrap rounded-full px-[7px] font-medium", why.tone)}>{why.label}</span>
-                      <span className="min-w-0 truncate">{r.user_name ?? "—"} · {timeAgo(r.created_at)}</span>
-                      {count > 1 && <span className="font-mono text-muted">×{count}</span>}
-                    </span>
-                  </span>
-                  <ChevronRight size={16} className="text-faint" />
-                </button>
-              </li>
-            );
-          })}
-          {grouped.length > 5 && <li className="pt-2.5 text-[12.5px] text-faint">và {grouped.length - 5} câu khác</li>}
-        </ul>
-      </div>
-    </div>
+    <ul className="flex flex-col">
+      {hints.slice(0, 6).map((h) => (
+        <li key={h.shape} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line py-[11px] last:border-b-0">
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13.5px]">{h.question}</span>
+            <span className="mt-[3px] block text-[11.5px] text-faint">
+              {h.proposed ? "Được đề xuất, " : ""}hỏi {h.n} lần{h.users > 1 ? ` bởi ${h.users} người` : ""}, gần nhất {timeAgo(h.last_at)}
+            </span>
+          </span>
+          <button onClick={() => onSave(h)} className="h-[28px] whitespace-nowrap rounded-md bg-accent px-2.5 text-[12.5px] font-semibold text-on-accent hover:bg-accent-2">Lưu thành chỉ số</button>
+          <button onClick={() => onDismiss(h)} className="h-[28px] whitespace-nowrap rounded-md px-2 text-[12.5px] text-muted hover:bg-hover hover:text-ink">Bỏ qua</button>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -198,7 +154,7 @@ function Kpis({ stats }: SystemData) {
       sp: fixLine, d: delta(pts(f1, f2), "điểm", true) },
     { l: "Người dùng báo sai", v: String(t.feedback_down), sub: `trên ${t.feedback_up + t.feedback_down} lượt phản hồi`, c: t.feedback_down ? C.bad : "var(--color-ink)",
       sp: days.map((d) => d.down), d: delta(d1 === null || d2 === null ? null : d2 - d1, "câu", false) },
-    { l: "Độ trễ trả lời p50", v: t.p50_ms ? `${Math.round(t.p50_ms)} ms` : "—", sub: `p95 ${t.p95_ms ? Math.round(t.p95_ms) : "—"} ms · ${Number(t.cost_usd).toFixed(4)} USD`, c: "var(--color-ink)",
+    { l: "Độ trễ trả lời p50", v: t.p50_ms ? `${Math.round(t.p50_ms)} ms` : "—", sub: `p95 ${t.p95_ms ? Math.round(t.p95_ms) : "—"} ms, ${Number(t.cost_usd).toFixed(4)} USD`, c: "var(--color-ink)",
       sp: days.map((d) => Number(d.p50_ms ?? 0)), d: delta(l1 === null || l2 === null ? null : l2 - l1, "ms", false) },
   ];
   return (
@@ -366,8 +322,8 @@ function Heatmap({ stats }: SystemData) {
               const v = m[k], share = v / Math.max(m.questions, 1);
               const strength = v ? Math.round((j === 0 ? share : Math.min(1, share * 3)) * 70 + 10) : 0;
               return (
-                <span key={k} title={`${m.name_vi ?? m.id} · ${l}: ${v}`} className={cx("grid h-[30px] place-items-center rounded-md font-mono", v ? "text-ink" : "text-faint")}
-                  style={{ background: v ? `color-mix(in oklch, ${c} ${strength}%, transparent)` : "transparent" }}>{v || "·"}</span>
+                <span key={k} title={`${m.name_vi ?? m.id}, ${l}: ${v}`} className={cx("grid h-[30px] place-items-center rounded-md font-mono", v ? "text-ink" : "text-faint")}
+                  style={{ background: v ? `color-mix(in oklch, ${c} ${strength}%, transparent)` : "transparent" }}>{v || ""}</span>
               );
             })}
             <span className="flex items-center justify-end font-mono text-muted">{m.questions}</span>
@@ -384,7 +340,7 @@ function Verifier({ latest, openReport }: SystemData) {
   const items = v ? [
     { l: "Bắt được lỗi", v: pct(v.recall), sub: `${v.broken_caught}/${v.broken_total} câu SQL lỗi`, w: v.recall, c: C.good },
     { l: "Báo nhầm câu đúng", v: pct(v.false_alarm_rate), sub: `${v.false_alarms}/${v.correct_total} câu SQL đúng`, w: Math.max(v.false_alarm_rate, 0.015), c: C.bad },
-    { l: "Thời gian kiểm mỗi câu", v: `${Math.round(v.latency_p50_ms)} ms`, sub: `p95 ${Math.round(v.latency_p95_ms)} ms · không gọi LLM`, w: Math.min(v.latency_p50_ms / 50, 1), c: C.accent },
+    { l: "Thời gian kiểm mỗi câu", v: `${Math.round(v.latency_p50_ms)} ms`, sub: `p95 ${Math.round(v.latency_p95_ms)} ms, không gọi LLM`, w: Math.min(v.latency_p50_ms / 50, 1), c: C.accent },
   ] : [];
   return (
     <div className="flex flex-wrap items-center gap-6">
@@ -411,6 +367,6 @@ function Verifier({ latest, openReport }: SystemData) {
 }
 
 export const SYSTEM_BODIES: Record<string, (d: SystemData) => ReactElement> = {
-  "sys:attention": Attention, "sys:mix": Mix, "sys:kpis": Kpis, "sys:trend": Trend, "sys:funnel": Funnel,
+  "sys:hints": MetricHints, "sys:mix": Mix, "sys:kpis": Kpis, "sys:trend": Trend, "sys:funnel": Funnel,
   "sys:rules": Rules, "sys:heatmap": Heatmap, "sys:verifier": Verifier,
 };

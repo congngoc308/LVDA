@@ -18,7 +18,6 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from lvda import db
 from lvda.agent.nlu import BR_STATES, DIMENSIONS, parse_threshold
 from lvda.rag.gateway import GatewayUnavailable, get_gateway, wrap_data
 from lvda.rag.index import Lexicon, lexicon, minhash
@@ -41,9 +40,21 @@ def normalize(question: str) -> tuple[str, str]:
     s = "".join(ch for ch in s if unicodedata.category(ch)[0] != "C" or ch in "\n\t")
     s = re.sub(r"(\d+(?:[.,]\d+)?)\s*(k|nghìn|nghin|tr|triệu|trieu|tỷ|tỉ|ty)\b", _money, s, flags=re.I)
     s = re.sub(r"([,;:!?()])", r" \1 ", s)
-    s = re.sub(r"\s+", " ", s).strip().lower()
+    s = re.sub(r"\s+", " ", s).strip()
+    # mã viết hoa ("SP", "RJ", "DT") thường là giá trị trong dữ liệu (mã bang, mã kho), không phải từ viết tắt khi chat:
+    # chỉ mở rộng khi người dùng không gõ toàn chữ hoa
+    s = SLANG_RE_CI.sub(lambda m: m.group(0) if len(m.group(0)) > 1 and m.group(0).isupper() else SLANG[m.group(0).lower()], s)
+    s = s.lower()
     ascii_ = "".join(_ascii_char(c) for c in s)
     return s, ascii_
+
+
+# viết tắt khi chat; chỉ thay cả từ đứng riêng (số tiền “10k” đã đổi ở trên nên “k” còn lại là “không”)
+SLANG = {"j": "gì", "k": "không", "ko": "không", "hok": "không", "hông": "không", "khum": "không",
+         "dc": "được", "đc": "được", "bn": "bao nhiêu", "bnh": "bao nhiêu", "ntn": "như thế nào", "sp": "sản phẩm",
+         "vs": "với", "nhiu": "nhiêu", "mn": "mọi người", "ng": "người", "nhìu": "nhiều", "dt": "doanh thu"}
+SLANG_RE = re.compile(r"(?<![\w.])(" + "|".join(sorted(map(re.escape, SLANG), key=len, reverse=True)) + r")(?![\w.])")
+SLANG_RE_CI = re.compile(SLANG_RE.pattern, re.I)
 
 
 def _ascii_char(c: str) -> str:
@@ -135,10 +146,16 @@ def _span(grain: str, s: date, e: date, kind: str = "calendar") -> dict[str, Any
 # Luật sinh (có trọng số): mỗi luật là (regex trên bản không dấu, hàm dựng, trọng số). Parser chọn cây có tổng trọng số
 # cao nhất trong các phân tích không chồng lấn — đủ cho ngữ pháp thời gian hữu hạn của tiếng Việt.
 NUM = r"(\d{1,2})"
+S = r"\s*"
 YEAR = r"(\d{4})"
 RULES: list[tuple[str, str, float]] = [
     (rf"tu {NUM}/{NUM}/{YEAR} den {NUM}/{NUM}/{YEAR}", "abs_range", 1.0),
+    # “từ đầu 2024 tới nay”, “từ tháng 3/2024 đến nay”, “từ 2024 đến 2025”, “từ quý 2/2024 đến hết 2025”
+    (rf"tu (?:dau )?(?:nam |thang |quy )?(?:{NUM}{S}(?:/|-|nam){S})?{YEAR} (?:den|toi|cho den)(?: het)? "
+     rf"(?:nay|hien tai|bay gio|(?:nam |thang |quy )?(?:{NUM}{S}(?:/|-|nam){S})?{YEAR})", "open_range", 1.0),
+    (rf"tu thang {NUM} (?:den|toi|-) thang {NUM}(?:{S}(?:/|-|nam){S}{YEAR})?", "month_range", 1.0),
     (rf"thang {NUM}\s*(?:/|-|nam)\s*{YEAR}", "month_year", 0.95),
+    (rf"(?:ngay )?{NUM}/{NUM}/{YEAR}", "day_abs", 0.92),
     (rf"quy {NUM}\s*(?:/|-|nam)\s*{YEAR}", "quarter_year", 0.95),
     (rf"(?:nua dau|6 thang dau) nam {YEAR}", "h1", 0.9),
     (rf"(?:nua cuoi|6 thang cuoi) nam {YEAR}", "h2", 0.9),
@@ -146,6 +163,9 @@ RULES: list[tuple[str, str, float]] = [
     (rf"(?<![\d/]){NUM}/{YEAR}", "month_year", 0.8),
     (r"dau (thang|quy|nam) (?:den nay|toi nay|den hien tai)", "todate", 0.9),
     (r"(\d{1,3}) (ngay|tuan|thang) (?:qua|gan nhat|gan day|vua qua|truoc)", "rolling", 0.9),
+    (r"(ngay|tuan|thang|quy|nam) truoc nua", "offset2", 0.9),
+    (r"nam kia", "year_offset2", 0.9),
+    (r"hom kia", "day_offset2", 0.9),
     (r"(ngay|tuan|thang|quy|nam) (nay|hien tai)", "offset0", 0.85),
     (r"(ngay|tuan|thang|quy|nam) (truoc|roi|vua roi|ngoai)", "offset1", 0.85),
     (r"hom nay", "today", 0.85),
@@ -159,6 +179,11 @@ COMPARE_RULES = [
     (r"so voi (?:ky )?lien truoc", "pop"),
 ]
 VAGUE = r"\b(gan day|dao nay|moi day|thoi gian qua|hoi truoc)\b"
+# hỏi mức thay đổi: cần kỳ liền trước để so, kể cả khi câu không nói "so với tháng trước"
+CHANGE_RE = re.compile(r"\b(tang|giam) (bao nhieu|bn|may|them bao nhieu|di bao nhieu|hay giam|hay tang|nhieu khong|it khong)\b"
+                       r"|\b(thay doi|chenh lech|bien dong|tang truong|suy giam) (bao nhieu|the nao|ra sao|nhu the nao|nhu nao|ntn)\b"
+                       r"|\b(tang|giam) (so voi|bao nhieu phan tram|may phan tram|bao nhieu %)"
+                       r"|\b(growth|change|increase|decrease|delta)\b")
 
 
 def parse_time(ascii_: str, anchor: date) -> dict[str, Any]:
@@ -179,6 +204,14 @@ def parse_time(ascii_: str, anchor: date) -> dict[str, Any]:
     if chosen:
         main = chosen[0][3]
         out.update(main=main, grain=main["grain"], spans=[(c[0], c[1]) for c in chosen])
+        if len(chosen) >= 2:
+            (_, e1, _, a1), (s2, _, _, a2) = chosen[0], chosen[1]
+            if a1["grain"] == a2["grain"] and a1["grain"] in ("year", "quarter", "month") and a1["start"] != a2["start"] \
+                    and re.fullmatch(r"\s*(va|voi|so voi|,|va so voi)\s*", ascii_[e1:s2]):
+                # “năm 2024 và năm 2025”: hai kỳ cùng loại đặt cạnh nhau → kỳ sau là kỳ chính, kỳ trước là kỳ so sánh
+                late, early = (a2, a1) if a2["start"] > a1["start"] else (a1, a2)
+                out.update(main=late, compare={**early, "compare_kind": "pair"})
+                return out
     for pattern, kind in COMPARE_RULES:
         m = re.search(pattern, ascii_)
         if m:
@@ -191,6 +224,35 @@ def parse_time(ascii_: str, anchor: date) -> dict[str, Any]:
     return out
 
 
+def _point(txt: str, end: bool) -> date | None:
+    """Một mốc trong khoảng: năm, tháng/năm, quý/năm. end=True: ngày ngay sau mốc (mốc được tính trọn)."""
+    m = re.search(r"(thang|quy)?\s*(?:(\d{1,2})\s*(?:/|-|nam)\s*)?(\d{4})", txt)
+    if not m:
+        return None
+    unit, n, y = m.group(1), m.group(2), int(m.group(3))
+    if n and unit == "quy" and 1 <= int(n) <= 4:
+        s = date(y, (int(n) - 1) * 3 + 1, 1)
+        return _add_months(s, 3) if end else s
+    if n and 1 <= int(n) <= 12:
+        s = date(y, int(n), 1)
+        return _add_months(s, 1) if end else s
+    return date(y + 1, 1, 1) if end else date(y, 1, 1)
+
+
+def _open_range(txt: str, anchor: date) -> dict[str, Any] | None:
+    left, right = re.split(r" (?:den|toi|cho den)(?: het)? ", txt, maxsplit=1)
+    s = _point(left, end=False)
+    if s is None:
+        return None
+    if re.fullmatch(r"(nay|hien tai|bay gio)", right.strip()):
+        e = anchor + timedelta(days=1)
+        sp = _span("range", s, e, "todate")
+        sp["label"] = f"từ {s.month}/{s.year} đến nay" if s.month != 1 else f"từ đầu {s.year} đến nay"
+        return sp
+    e = _point(right, end=True)
+    return _span("range", s, e) if e and e > s else None
+
+
 def _build(rule: str, m: re.Match, anchor: date) -> dict[str, Any] | None:
     g = m.groups()
     try:
@@ -198,6 +260,11 @@ def _build(rule: str, m: re.Match, anchor: date) -> dict[str, Any] | None:
             s = date(int(g[2]), int(g[1]), int(g[0]))
             e = date(int(g[5]), int(g[4]), int(g[3])) + timedelta(days=1)
             return _span("range", s, e) if e > s else None
+        if rule == "open_range":
+            return _open_range(m.group(0), anchor)
+        if rule == "day_abs":
+            d = date(int(g[2]), int(g[1]), int(g[0]))
+            return _span("day", d, d + timedelta(days=1))
         if rule == "month_year":
             mo, y = int(g[0]), int(g[1])
             return _span("month", *_period("month", date(y, mo, 1), 0)) if 1 <= mo <= 12 else None
@@ -222,6 +289,23 @@ def _build(rule: str, m: re.Match, anchor: date) -> dict[str, Any] | None:
             e = anchor + timedelta(days=1)
             s = e - timedelta(days=days) if days else _add_months(e, -n)
             return _span(grain, s, e, "rolling")
+        if rule == "month_range":
+            a, b = int(g[0]), int(g[1])
+            y = int(g[2]) if g[2] else (anchor.year if b <= anchor.month else anchor.year - 1)
+            if not (1 <= a <= b <= 12):
+                return None
+            sp = _span("range", date(y, a, 1), _add_months(date(y, b, 1), 1))
+            sp["label"] = f"tháng {a}–{b}/{y}"
+            if not g[2]:
+                sp["inferred_year"] = True
+            return sp
+        if rule == "offset2":
+            grain = GRAIN[g[0]]
+            return _span(grain, *_period(grain, anchor, -2))
+        if rule == "year_offset2":
+            return _span("year", *_period("year", anchor, -2))
+        if rule == "day_offset2":
+            return _span("day", *_period("day", anchor, -2))
         if rule in ("offset0", "offset1"):
             grain = GRAIN[g[0]]
             return _span(grain, *_period(grain, anchor, 0 if rule == "offset0" else -1))
@@ -306,6 +390,8 @@ def _tri(s: str) -> set[str]:
 
 
 # ------------------------------------------------------------------ M0.5
+SWAP = re.compile(r"\b(thi sao|the nao|thi the nao|ra sao|thi bao nhieu)\b|^(theo|vay|the|con|tinh theo|xep theo)\b"
+                  r"|\b(bang|danh muc|thang|nhom|loai|kenh|nguoi ban|khach|ky|nam) (do|nay|tren|vua roi)\b")
 FOLLOWUP_START = re.compile(r"^(con|the con|vay con|nhu tren|tuong tu|cung (?:cau|cai) (?:do|tren)|chia (?:nho )?theo|loc them|"
                             r"chi (?:tinh|xem|lay)|bo (?:cac|nhung)?|tru|ngoai tru|them|doi sang|chuyen sang|nhung)\b")
 COMPLEX = re.compile(r"\b(bo (?:cac|nhung|di)|ngoai tru|tru (?:cac|nhung)|khong tinh|chi xem nhom|loai bo|thay vi)\b")
@@ -318,20 +404,31 @@ class _Rewrite(BaseModel):
 
 def resolve_followup(st: dict[str, Any], memory: dict[str, Any] | None) -> dict[str, Any]:
     """Trả {mode: none|slot_delta|complex, rewritten, slots, flags}."""
-    a = st["question_ascii"]
+    # “quay lại câu đầu, theo số đơn thì sao”: cụm nhắc số lượt đã được bộ nhớ hội thoại dùng để chọn lượt; bỏ đi để phần còn
+    # lại được xét như một câu hỏi tiếp bình thường
+    a = re.sub(r"^\W*(?:quay lai|tro lai|ve lai|ve)?\s*(?:cau|luot)(?: hoi)? (?:dau tien|dau|cuoi|truoc|tren|vua roi|thu \d+|so \d+|\d+)"
+               r"\s*[,:.]?\s*", "", st["question_ascii"]).strip() or st["question_ascii"]
     hits = st["lexicon_hits"]
     has_metric = any(h["type"] == "metric" for h in hits)
     has_slot = bool(st["time_ctx"].get("main") or any(h["type"] in ("dimension", "value") for h in hits) or st["value_mentions"])
-    starts = bool(FOLLOWUP_START.match(a))
+    from lvda.rag import cues
+
+    rel = cues.get(st["question_raw"], "relation")  # JEV đọc câu với lượt trước; không chắc thì dùng luật từ nối
+    starts = rel in ("refine", "about_result", "correct") if rel else bool(FOLLOWUP_START.match(a))
     if not memory or not memory.get("metric_id") and not memory.get("question"):
         if starts and not has_metric:
             return {"mode": "none", "rewritten": st["question_norm"], "flags": ["followup_ambiguous"]}
         return {"mode": "none", "rewritten": st["question_norm"], "flags": []}
-    if has_metric and not starts:
+    # đổi chỉ số, giữ phần còn lại của lượt trước: “theo số đơn thì sao”, “vậy bang đó tỉ lệ hủy bao nhiêu”
+    swap = has_metric and not st["time_ctx"].get("main") and len(a.split()) <= 9 and \
+        (rel == "refine" if rel else bool(SWAP.search(a))) and \
+        bool(memory.get("time") or memory.get("dimension") or memory.get("filters"))
+    if has_metric and not starts and not swap:
         return {"mode": "none", "rewritten": st["question_norm"], "flags": []}
-    if not (starts or (has_slot and not has_metric)):
+    if not (starts or swap or (has_slot and not has_metric)):
         return {"mode": "none", "rewritten": st["question_norm"], "flags": []}
-    if COMPLEX.search(a) or (starts and not has_slot and not has_metric):
+    exclude = cues.flag(st["question_raw"], "exclude")
+    if (exclude if exclude is not None else COMPLEX.search(a)) or (starts and not has_slot and not has_metric):
         gw = get_gateway()
         if gw.available("fast"):
             prev = {k: memory.get(k) for k in ("question", "metric_name", "time_label", "dimension_label", "filters")}
@@ -346,7 +443,11 @@ def resolve_followup(st: dict[str, Any], memory: dict[str, Any] | None) -> dict[
             except GatewayUnavailable:
                 pass
     # Slot-Delta: kế thừa chỉ số / thực thể của lượt trước, ghi đè slot mới
-    parts = [memory.get("metric_name") or memory.get("question", "")]
+    new_metric = next((h for h in hits if h["type"] == "metric"), None) if swap else None
+    parts = [new_metric["span"] if new_metric else memory.get("metric_name") or memory.get("question", "")]
+    top = memory.get("top") or {}
+    if top.get("n"):  # “top 5 danh mục …” rồi “theo số đơn thì sao”: vẫn là top 5
+        parts.insert(0, f"top {top['n']}")
     tm = st["time_ctx"].get("main")
     parts.append(tm["label"] if tm else memory.get("time_label") or "")
     dim = next((h["id"] for h in hits if h["type"] == "dimension"), None) or memory.get("dimension")
@@ -356,7 +457,7 @@ def resolve_followup(st: dict[str, Any], memory: dict[str, Any] | None) -> dict[
     for v in {x["value"]: x for x in vals}.values():
         parts.append(f"ở {v['value']}")
     return {"mode": "slot_delta", "rewritten": " ".join(p for p in parts if p).strip(), "flags": [],
-            "inherit": {"metric_id": memory.get("metric_id"), "dimension": None if dim == memory.get("dimension") and
+            "inherit": {"metric_id": new_metric["id"] if new_metric else memory.get("metric_id"), "dimension": None if dim == memory.get("dimension") and
                         any(h["type"] == "dimension" for h in hits) else dim, "time": tm or memory.get("time"),
                         "filters": vals}}
 
@@ -395,13 +496,10 @@ def canonical(lx: Lexicon, text: str, anchor: date) -> str:
 # ------------------------------------------------------------------ điểm vào
 def anchor_now(database_id: int) -> date:
     """Mốc neo: ngày dữ liệu mới nhất của warehouse (dữ liệu mẫu dừng ở 2018), không phải đồng hồ hệ thống."""
-    try:
-        r = db.run_readonly("SELECT max(purchased_at)::date FROM mart.fct_orders")
-        if r["rows"] and r["rows"][0][0]:
-            return date.fromisoformat(str(r["rows"][0][0])[:10])
-    except Exception:  # noqa: BLE001
-        pass
-    return date.today()
+    from lvda.profile import data_range
+
+    r = data_range(database_id)
+    return r["end"] if r else date.today()
 
 
 def analyze(database_id: int, question: str, memory: dict[str, Any] | None) -> dict[str, Any]:
@@ -446,7 +544,11 @@ def analyze(database_id: int, question: str, memory: dict[str, Any] | None) -> d
                           "value_mentions": value_mentions, "threshold": parse_threshold(ascii_)}
     fu = resolve_followup(st, memory)
     flags = list(fu.get("flags", []))
-    if tctx["ambiguous"]:
+    from lvda.rag import cues
+
+    rel_time = cues.flag(question, "relative") if tctx["main"] is None else None
+    # “dạo này”, “thời gian qua”: mốc tính từ hiện tại mà không nói bao lâu. JEV đọc; không chắc thì luật từ mơ hồ
+    if rel_time if rel_time is not None else tctx["ambiguous"]:
         flags.append("time_ambiguous")
     if any(v["pii"] for v in value_mentions):
         flags.append("pii_candidate")

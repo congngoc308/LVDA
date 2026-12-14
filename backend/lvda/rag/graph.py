@@ -1,4 +1,7 @@
-"""LangGraph ask_graph (mục 3, 9): M0 → M1 → M2 → M3 → (chỉ số: thẳng tới M11 | ad-hoc: subgraph truy xuất) → M11 → M12 → M13 → M14.
+"""LangGraph ask_graph (mục 3, 9): T1 → M0 → M1 → M2 → M3 → (chỉ số: thẳng tới M11 | ad-hoc: subgraph truy xuất) → M11 → M12 → M13 → M14.
+
+- T1 (rag/turn.py) xếp loại lượt hội thoại: câu mẫu trên máy → JEV → LLM. Chỉ câu hỏi số liệu vào M0–M13; hỏi về kết quả
+  vừa có, hỏi nguyên nhân, trò chuyện và câu khác được trả lời bằng chữ rồi sang M14 (giữ ngữ cảnh lượt trước).
 
 - Giai đoạn 1 song song bằng Send: 5 index × 2 đường (FTS/trigram, vector) của M5 cùng M9a.
 - Giai đoạn 2 song song sau M6: M7, M8, M9b; M10 chờ cả ba.
@@ -15,19 +18,20 @@ import re
 import threading
 import time
 import uuid
+from datetime import date
 from typing import Annotated, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from lvda import config, db
-from lvda.agent import mock_llm
+from lvda.agent import chart, metric_sql
 from lvda.agent.nlu import DIMENSIONS
 from lvda.catalog import catalog_for
 from lvda.metrics import list_metrics
-from lvda.rag import execute, feedback, m0, m1_cache, onnx_models, plan, retrieve
+from lvda.rag import engineer, execute, feedback, m0, m1_cache, onnx_models, plan, replies, resultops, retrieve, timeparse, turn
 from lvda.rag.gateway import GatewayUnavailable
-from lvda.rag.generate import classify_findings, generate
+from lvda.rag.generate import classify_findings, generate, question_checks
 from lvda.rag.index import ensure_index
 from lvda.rag.m2_m3 import compile_sql, resolve_metric, route
 from lvda.settings import get_settings
@@ -45,6 +49,8 @@ def _acc(old: list | None, new: list | dict | None) -> list:
 
 class AskState(TypedDict, total=False):
     ctx: dict[str, Any]
+    turn: dict[str, Any]
+    reading: dict[str, Any] | None
     question_raw: str
     question_norm: str
     question_ascii: str
@@ -54,6 +60,7 @@ class AskState(TypedDict, total=False):
     followup: dict[str, Any]
     flags: list[str]
     time_ctx: dict[str, Any]
+    clarify_time: dict[str, Any] | None
     lexicon_hits: list[dict[str, Any]]
     value_mentions: list[dict[str, Any]]
     threshold: dict[str, Any] | None
@@ -74,6 +81,8 @@ class AskState(TypedDict, total=False):
     sql: str
     sql_source: str
     sql_notes: list[str]
+    col_labels: dict[str, str]
+    missing_retry: bool
     extra_filters: list[str]
     repair: dict[str, Any] | None
     rounds: int
@@ -94,18 +103,337 @@ def _metrics(st: AskState) -> dict[str, dict]:
     return {m["id"]: m for m in list_metrics(st["ctx"]["database_id"])}
 
 
+# ================================================================== T1 hiểu lượt hội thoại
+def n_turn(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    ctx = st["ctx"]
+    q, prev = st["question_raw"], ctx.get("prev")
+    reading = None
+    steps = []
+    from lvda.rag import guards
+
+    blocked = None if ctx.get("metric_id") else guards.check(ctx["database_id"], q, ctx["role"], prev)
+    if blocked:
+        # dữ liệu cá nhân, lệnh đổi cách làm việc, ép sửa số: trả lời ngay, không đi tiếp pipeline số liệu
+        r = {"label": "guard", "p": 1.0, "adapter": f"rules:{blocked['kind']}", "stage": "local", "guard": blocked}
+    elif not ctx.get("metric_id") and turn.has_prev(prev) and (op := resultops.detect(ctx["database_id"], q, prev)):
+        # “bang nào trên 10%”, “tháng nào tăng mạnh nhất”, “SP thì sao”: tính trên bảng vừa trả, không chạy lại truy vấn
+        r = {"label": "result_op", "p": 1.0, "adapter": f"rules:{op['op']}", "stage": "local", "op": op}
+    elif not ctx.get("metric_id") and engineer.is_def_question(ctx["database_id"], q, prev):
+        # “có gồm voucher không”, “payment_total khác gì”, “aov có bằng gmv chia số đơn không”: trả lời từ định nghĩa
+        r = {"label": "metric_def", "p": 1.0, "adapter": "rules:definition", "stage": "local"}
+    elif not ctx.get("metric_id") and (dep := engineer.deprecated_table(ctx["database_id"], q, prev)):
+        # bảng đã ngừng dùng: trả lời từ catalog (còn ai dùng, bảng nào thay), không chạy số liệu trên bảng cũ
+        r = {"label": "guard", "p": 1.0, "adapter": "rules:deprecated", "stage": "local",
+             "guard": {"status": "replied", "kind": "deprecated", "answer": dep}}
+    elif ctx.get("metric_id"):
+        r = {"label": "data", "p": 1.0, "adapter": "user", "stage": "user"}
+        reading = _read(st, need_label=False, kind="data", steps=steps)
+    elif (fixed := turn.correction(q, prev)) is not None:
+        # sửa ý câu trước: chạy lại pipeline số liệu trên câu đã ghép, không đọc lại câu trả lời cũ
+        r = {"label": "data", "p": 1.0, "adapter": "rules:correction", "stage": "local", "rewritten": fixed}
+        if (prev or {}).get("request_id"):
+            timeparse.forget(prev["request_id"])  # cách hiểu thời gian học ở lượt bị sửa có thể chính là chỗ sai
+        reading = _read(st, need_label=False, kind="data", steps=steps, text=fixed)
+    elif (cal_ans := replies.calendar_question(ctx["database_id"], q)) is not None:
+        # hỏi về chính một dịp ("trung thu có bao nhiêu ngày"): trả lời từ lịch, 0 LLM
+        r = {"label": "calendar", "p": 1.0, "adapter": "rules:calendar", "stage": "local", "answer": cal_ans}
+    elif turn.has_prev(prev) and replies.either(q):
+        # "đây là A hay B": hỏi kết quả vừa có là cách hiểu nào → trả lời thẳng một vế (không chạy lại số liệu)
+        r = {"label": "explain", "p": 1.0, "adapter": "rules:either", "stage": "local"}
+    else:
+        loc = turn.local(q, turn.has_prev(prev))
+        known = turn.settled(q, prev, ctx["database_id"], loc)
+        if loc.get("adapter") != "rules" and known not in ("chat", "explain", "why", "metric_def", "sql"):
+            # U: một lần JEV cho cả loại lượt (khi T1 chưa chắc) lẫn các trường bước sau cần
+            reading = _read(st, need_label=known is None, kind=known or loc.get("guess"), steps=steps)
+        r = turn.classify(q, prev, ctx["database_id"], loc=loc, reading=reading)
+        if r["label"] in ("schema", "lineage", "quality") and reading and "table" not in reading.get("asked", []):
+            # phiếu đầu chỉ hỏi trường số liệu (đoán là câu số liệu); hóa ra câu engineer → đọc thêm bảng/cột/hướng
+            more = _read(st, need_label=False, kind=r["label"], steps=steps)
+            if more:
+                reading = {**reading, "fields": {**reading["fields"], **more["fields"]}, "asked": reading["asked"] + more["asked"]}
+    from lvda.rag import cues
+
+    sig = cues.summary(q)
+    if sig:
+        steps.append(_step("U tín hiệu câu hỏi (JEV)", t0, kind="tool", adapter="jev", cues=sig))
+    detail = {k: r.get(k) for k in ("label", "p", "adapter", "stage", "ranked", "local", "sim", "margin", "rewritten")
+              if r.get(k) is not None}
+    if r["stage"] == "llm" and ":" in r["adapter"]:
+        detail["provider"] = r["adapter"].split(":", 1)[1]  # để chân thẻ đếm cả lượt gọi LLM ở bước phân loại
+    return {"turn": r, "reading": reading,
+            "trace": steps + [_step("T1 phân loại lượt hội thoại", t0, kind="llm" if r["stage"] == "llm" else "tool",
+                                    tokens=r.get("tokens", 0), cost_usd=r.get("cost_usd", 0), **detail)]}
+
+
+def _read(st: AskState, *, need_label: bool, kind: str | None, steps: list, text: str | None = None) -> dict | None:
+    from lvda.rag import understand
+
+    t0 = time.perf_counter()
+    ctx = st["ctx"]
+    try:
+        reading = understand.read(ctx["database_id"], text or st["question_raw"], ctx.get("prev"), need_label=need_label, kind=kind,
+                                  labels=turn.labels_for(ctx.get("prev")), perm=ctx["perm"])
+    except Exception:  # noqa: BLE001 - phiếu hiểu chỉ là tín hiệu thêm, lỗi thì chạy như không có JEV
+        log.exception("understand")
+        reading = None
+    if reading:
+        steps.append(_step("U phiếu hiểu (JEV, 1 lần gọi)", t0, kind="tool", adapter="jev", tokens=reading["tokens"],
+                           cost_usd=reading["cost_usd"], reading=understand.summary(reading)))
+    return reading
+
+
+TEXT_NODES = {"guard": "guard", "result_op": "result_op", "calendar": "calendar", "explain": "explain", "why": "why", "chat": "chat", "other": "reply", "metric_def": "metric_def",
+              "schema": "schema", "lineage": "lineage", "quality": "quality", "sql": "sql_turn"}
+
+
+CAUSAL = re.compile(r"\b(vi sao|tai sao|sao lai|do dau|nguyen nhan|ly do|vi dau|bat thuong|binh thuong|tot hay xau)\b")
+
+
+def after_turn(st: AskState) -> str:
+    from lvda.rag import cues
+
+    label = st["turn"]["label"]
+    kind = cues.get(st["question_raw"], "kind") if label == "why" else None  # hỏi nguyên nhân thật hay hỏi cơ cấu: JEV trước
+    causal = kind == "causal" if kind else bool(CAUSAL.search(st.get("question_ascii") or turn._ascii(st["question_raw"].lower())))
+    if label == "why" and not causal and not _has_metrics(st["ctx"]["database_id"]):
+        # “tỷ trọng các trạng thái trong mỗi kênh”, “cơ cấu doanh thu”: T1 xếp vào why (con số đến từ nhóm nào), nhưng nhánh why
+        # cần chỉ số chuẩn để tách nhỏ. Database chưa có chỉ số nào thì câu cơ cấu đi đường số liệu (chia nhóm + biểu đồ chồng)
+        return "m0"
+    return TEXT_NODES.get(label, "m0")
+
+
+def _has_metrics(database_id: int) -> bool:
+    from lvda.metrics import list_metrics
+
+    return any(m["status"] != "deprecated" for m in list_metrics(database_id))
+
+
+def after_engineer(st: AskState) -> str:
+    # quality/sql không trả lời được bằng bản soạn sẵn (cần SQL riêng) → pipeline số liệu như câu hỏi thường
+    return "m14" if st.get("outcome") else "m0"
+
+
+def _replied(answer: dict[str, Any]) -> dict[str, Any]:
+    # trả lời bằng chữ không đổi ngữ cảnh: câu hỏi tiếp theo vẫn nối với kết quả số liệu gần nhất
+    return {"status": "replied", "answer": answer, "keep_memory": True}
+
+
+def _text_step(name: str, t0: float, use: dict[str, Any], **detail) -> dict[str, Any]:
+    return _step(name + ("" if use else " (0 LLM)"), t0, kind="llm" if use else "tool", **use, **detail)
+
+
+def n_reply(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    ans, use = replies.reply(st["ctx"]["database_id"], st["question_raw"], st["ctx"].get("prev"))
+    return {"outcome": _replied(ans), "trace": [_text_step("Trả lời bằng chữ", t0, use)]}
+
+
+def n_guard(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    g = st["turn"]["guard"]
+    # từ chối không đổi ngữ cảnh: câu hỏi tiếp theo vẫn nối với kết quả số liệu gần nhất
+    return {"outcome": {"status": g["status"], "answer": g["answer"], "keep_memory": True},
+            "trace": [_step(f"Chặn đầu vào ({g['kind']})", t0, kind="tool")]}
+
+
+def n_result_op(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    prev = st["ctx"]["prev"]
+    op = st["turn"]["op"]
+    recon = op["op"] == "reconcile"
+    out = resultops.reconcile(st["ctx"]["database_id"], op, prev) if recon else resultops.run(op, prev)
+    cols = [dict(c) for c in ((prev.get("answer") or {}).get("columns") or [])]
+    if op["op"] == "change" and len(cols) == 2:
+        cols[1] = {**cols[1], "key": out["result"]["columns"][1], "label": f"Thay đổi so với kỳ trước ({cols[1].get('label', '')})"}
+    note = "Đối chiếu với số vừa tính" if recon else "Tính từ kết quả vừa có"
+    answer = {"text": out["text"], "headline": None, "points": out["points"], "columns": (cols or None) if out.get("result") else None,
+              "assumptions": ([f"{note}: “{out['based_on']}”"] if out.get("based_on") else []) + list(out.get("assumptions") or [])}
+    if out.get("evidence"):
+        answer["evidence"] = out["evidence"]
+    metric = _metrics(st).get(prev.get("metric_id") or "")
+    it = prev.get("interpretation") or {}
+    t = op.get("t")
+    # lượt trước cũng là phép lọc (Vàng): tra tiếp trên bảng gốc thì theo phán quyết của bảng gốc
+    base_verdict = it.get("base_verdict") or prev.get("final_verdict")
+    verdict = base_verdict
+    if op["op"] == "filter" and verdict == "green":
+        # ngưỡng do người dùng đặt không nằm trong định nghĩa chỉ số: như mọi điều kiện ad-hoc, cao nhất là Vàng
+        verdict = "yellow"
+        answer["assumptions"].append("Ngưỡng lọc do câu hỏi đặt, không có trong định nghĩa chỉ số, nên cao nhất là Vàng")
+    derived = {"verdict": verdict, "base_verdict": base_verdict, "metric": metric, "time": out.get("focus_time") or it.get("time"),
+               "dimension": it.get("dimension"), "based_on": out.get("based_on"),
+               "base_table": {"columns": t["cols"], "rows": t["rows"]} if t else None,
+               "base_time": it.get("base_time") or it.get("time"),
+               # so thứ hạng hai cách xếp: nhớ cả bảng xếp hạng kia để đối chiếu được từng thứ hạng
+               "compare_table": {"columns": op["e"]["cols"], "rows": op["e"]["rows"], "question": op["e"].get("question")}
+               if op["op"] == "rank_diff" else None,
+               # đối chiếu: nhớ cả chỉ số gần số người dùng nhất, để câu “khác do phí ship hay do lọc trạng thái” so được hai định nghĩa
+               "metric_ids": [x for x in [prev.get("metric_id"), *out.get("near_ids", [])] if x][:2]}
+    name = "Đối chiếu với số người dùng đưa (chạy các chỉ số cùng đơn vị)" if recon else "Tính trên kết quả vừa có (0 LLM, 0 SQL)"
+    hint = out.get("chart")
+    if hint and not recon and t:
+        # biểu đồ vẽ cả bảng gốc, đánh dấu các dòng câu trả lời nói tới (bảng đã lọc chỉ còn vài dòng thì mất ngữ cảnh)
+        hint = {**hint, "table": {"columns": t["cols"], "rows": t["rows"]},
+                "columns": [dict(c) for c in ((prev.get("answer") or {}).get("columns") or [])]}
+    return {"outcome": {"status": "answered", "answer": answer, "keep_memory": True, "derived": derived, "chart_hint": hint},
+            "result": out["result"], "trace": [_step(name, t0, kind="tool", op=op["op"])]}
+
+
+def n_calendar(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    return {"outcome": _replied(st["turn"]["answer"]), "trace": [_text_step("Tra lịch", t0, {})]}
+
+
+def n_explain(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    ans, use = replies.explain(st["ctx"]["database_id"], st["question_raw"], st["ctx"]["prev"])
+    return {"outcome": _replied(ans), "trace": [_text_step("Giải thích kết quả trước", t0, use, aspect=ans.get("aspect"))]}
+
+
+def n_why(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    ans, use = replies.why(st["ctx"]["database_id"], st["question_raw"], st["ctx"].get("prev"))
+    return {"outcome": _replied(ans), "trace": [_text_step("Tìm chỗ thay đổi (chạy chỉ số tách nhỏ)", t0, use,
+                                                           queries=len(ans.get("queries") or []))]}
+
+
+def n_chat(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    ans, use = replies.chat(st["ctx"]["database_id"], st["question_raw"])
+    return {"outcome": _replied(ans), "trace": [_text_step("Trò chuyện", t0, use)]}
+
+
+def n_metric_def(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    ans = engineer.metric_def(st["ctx"]["database_id"], st["question_raw"], st["ctx"].get("prev"), st["ctx"]["role"])
+    return {"outcome": _replied(ans), "trace": [_text_step("Đọc định nghĩa chỉ số", t0, {})]}
+
+
+def n_schema(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    ans = engineer.schema(st["ctx"]["database_id"], st["question_raw"], st["ctx"]["perm"], st.get("reading"))
+    return {"outcome": _replied(ans), "trace": [_text_step("Tra catalog", t0, {})]}
+
+
+def n_lineage(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    ans = engineer.lineage(st["ctx"]["database_id"], st["question_raw"], st["ctx"].get("prev"), st["ctx"]["perm"],
+                           st.get("reading"))
+    return {"outcome": _replied(ans), "trace": [_text_step("Truy lineage", t0, {})]}
+
+
+def n_quality(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    ans = engineer.quality(st["ctx"]["database_id"], st["question_raw"], st["ctx"]["perm"], st.get("reading"))
+    if ans is None:
+        return {"trace": [_step("Kiểm chất lượng: cần SQL riêng → pipeline số liệu", t0, kind="tool")]}
+    return {"outcome": _replied(ans), "trace": [_text_step("Kiểm chất lượng dữ liệu", t0, {})]}
+
+
+def n_sql_turn(st: AskState) -> dict:
+    t0 = time.perf_counter()
+    ans = engineer.sql(st["ctx"]["database_id"], st["question_raw"], st["ctx"].get("prev"))
+    if ans is None:
+        return {"trace": [_step("Nhờ viết SQL → pipeline số liệu", t0, kind="tool")]}
+    return {"outcome": _replied(ans), "trace": [_text_step("SQL câu trước", t0, {})]}
+
+
 # ================================================================== M0, M1
 def n_m0(st: AskState) -> dict:
     t0 = time.perf_counter()
-    a = m0.analyze(st["ctx"]["database_id"], st["question_raw"], st.get("turn_memory") or None)
+    # câu sửa ý ("tôi hỏi tăng bao nhiêu mà"): T1 đã ghép với câu trước, phân tích trên câu đã ghép
+    q = (st.get("turn") or {}).get("rewritten") or st["question_raw"]
+    a = m0.analyze(st["ctx"]["database_id"], q, st.get("turn_memory") or None)
+    a.pop("question_raw", None)  # giữ câu người dùng gõ cho lịch sử; câu đã ghép nằm trong rewritten_question
+    from lvda.rag import understand
+
+    new_t = understand.reshape_time(a["time_ctx"], st.get("reading"), date.fromisoformat(a["time_ctx"]["anchor"]))
+    if new_t:
+        # phiếu hiểu: "2 tháng gần nhất" là từng tháng để so, không phải cửa sổ 61 ngày. Khóa cache đổi theo để không
+        # trúng câu trả lời cũ đã hiểu sai
+        a["time_ctx"] = new_t
+        a["canonical"] += f" |{new_t['reshaped']}:{new_t['main']['label']}" + (f"|{new_t['compare']['label']}" if new_t.get("compare") else "")
+        a["flags"] = [*a["flags"], "time_reshaped"]
+    tc = a["time_ctx"]
+    # mốc thời gian luật không bắt được (Tết, gõ sai, tiếng Anh, từ chuyên ngành): dịp → cụm đã học → mô hình → hỏi lại
+    t1 = time.perf_counter()
+    fixed = (st.get("turn") or {}).get("rewritten")
+    info = timeparse.understand_time(st["ctx"]["database_id"], q, a["question_ascii"], tc.get("main"),
+                                     date.fromisoformat(tc["anchor"]), st.get("reading"), st["ctx"].get("request_id"),
+                                     prefer=turn.correction_core(st["question_raw"]) if fixed else None)
+    tsteps: list[dict[str, Any]] = []
+    a["clarify_time"] = None
+    if info:
+        use = info.get("usage") or {}
+        if info.get("main"):
+            tc["main"], tc["grain"] = info["main"], info["main"]["grain"]
+            tc["understood"] = {"source": info["source"], "phrase": info.get("phrase"), "label": info["main"]["label"]}
+            a["canonical"] += f" |t:{tc['main']['start']}..{tc['main']['end']}"
+            a["flags"] = [*a["flags"], f"time_{info['source']}"]
+        elif info.get("ask") or info.get("unsure"):
+            a["clarify_time"] = timeparse.ask_back(q, info)  # câu sửa ý: gợi ý dựng từ câu đã ghép, không từ "tôi hỏi … mà"
+        tsteps.append(_step("M0 hiểu mốc thời gian", t1, kind="llm" if use.get("provider") not in (None, "jev") else "tool",
+                            source=info["source"], phrase=info.get("phrase"), time=(info.get("main") or {}).get("label"),
+                            ir=info.get("ir"), why=info.get("why"), ask=bool(a["clarify_time"]),
+                            **{k: use[k] for k in ("provider", "model", "tokens", "cost_usd") if k in use}))
+    if not a["clarify_time"]:
+        a["clarify_time"] = _stale_relative(q, a)
+    from lvda.rag import cues
+
+    ask = cues.get(q, "ask")  # hỏi mức thay đổi: JEV đọc; không chắc thì luật “tăng bao nhiêu”, “biến động thế nào”
+    wants_change = ask == "change" if ask else bool(m0.CHANGE_RE.search(a["question_ascii"]))
+    if tc.get("main") and not tc.get("compare") and \
+            (wants_change or understand.val(st.get("reading"), "shape", 0.6) == "compare"):
+        # ngưỡng 0,6: thêm kỳ so sánh chỉ làm câu trả lời có thêm một con số, sai thì người đọc vẫn thấy số kỳ chính
+        # "doanh thu tháng vừa rồi tăng bao nhiêu": hỏi mức thay đổi → so với kỳ liền trước (luật, chạy cả khi không có JEV)
+        tc["compare"] = m0._shift(tc["main"], "pop")
+        a["canonical"] += f" |cmp:{tc['compare']['label']}"
+        a["flags"] = [*a["flags"], "compare_added"]
     qvec = onnx_models.embed_one(a["rewritten_question"])
     return {**a, "qvec": qvec,
-            "trace": [_step("M0 chuẩn hóa & phân tích", t0, kind="tool",
+            "trace": tsteps + [_step("M0 chuẩn hóa & phân tích", t0, kind="tool",
                             lexicon=[f"{h['type']}:{h.get('id') or h.get('value')}" for h in a["lexicon_hits"]][:12],
                             time=(a["time_ctx"].get("main") or {}).get("label"), compare=(a["time_ctx"].get("compare") or {}).get("label"),
                             values=[f"{v['span']}→{v.get('value')}" for v in a["value_mentions"]][:8],
                             followup=a["followup"]["mode"], rewritten=a["rewritten_question"], canonical=a["canonical"], flags=a["flags"],
                             embedded=qvec is not None, **({"llm": a["followup"]["llm"]} if a["followup"].get("llm") else {}))]}
+
+
+REL_ASCII = re.compile(r"\b(thang|quy|nam|tuan|ky) (truoc|nay|roi|qua|vua roi|vua qua)\b|\bhom (nay|qua)\b")
+REL_VI = re.compile(r"(tháng|quý|năm|tuần|kỳ)\s+(trước|này|nay|rồi|qua|vừa rồi|vừa qua)|hôm (nay|qua)", re.I)
+STALE_DAYS = 45
+
+
+def _stale_relative(q: str, a: dict[str, Any]) -> dict[str, Any] | None:
+    """“doanh thu tháng trước” khi dữ liệu đã dừng từ lâu (Olist dừng 08/2018): “tháng trước” theo lịch thật không có số, còn
+    hiểu theo ngày dữ liệu mới nhất là một giả định lớn. Hỏi lại bằng nút, kèm kỳ hiểu theo dữ liệu. Warehouse còn cập nhật
+    (dữ liệu mới trong 45 ngày) thì trả lời luôn như bình thường."""
+    from lvda.rag import cues
+
+    tc = a.get("time_ctx") or {}
+    tm = tc.get("main") or {}
+    if not tm.get("label") or not tc.get("anchor") or tm.get("window") == "rolling" or tc.get("reshaped"):
+        return None  # “N tháng gần đây” đã tính theo ngày dữ liệu mới nhất, có ghi giả định: không hỏi lại
+    rel = cues.flag(q, "relative")  # mốc tính từ hôm nay (JEV); không chắc thì luật “tháng trước”, “năm nay”
+    if not (rel if rel is not None else REL_ASCII.search(a.get("question_ascii") or "")):
+        return None
+    anchor, today = date.fromisoformat(tc["anchor"][:10]), date.today()
+    if (today - anchor).days <= STALE_DAYS:
+        return None
+    m = REL_VI.search(q)
+    phrase = m.group(0) if m else None
+    sugg = []
+    if phrase:
+        sugg.append(q.replace(phrase, tm["label"]))
+        own = f"tháng {anchor.month}/{anchor.year}"
+        if tm.get("grain") == "month" and own != tm["label"]:
+            sugg.append(q.replace(phrase, own))
+    text = (f"Dữ liệu chỉ có đến ngày {anchor.day}/{anchor.month}/{anchor.year}, nên “{phrase or 'kỳ này'}” tính theo hôm nay "
+            f"({today.day}/{today.month}/{today.year}) không có số liệu. Nếu tính từ ngày dữ liệu mới nhất thì là {tm['label']}. "
+            "Bạn muốn xem kỳ nào?")
+    return {"text": text, "suggestions": sugg}
 
 
 def n_m1(st: AskState) -> dict:
@@ -134,12 +462,55 @@ def n_m1(st: AskState) -> dict:
 
 
 def after_m1(st: AskState) -> str:
+    from lvda.rag import understand
+
+    if st.get("clarify_time"):
+        return "clarify_time"  # trước cache: khóa cache chưa có kỳ nên có thể trúng câu trả lời của kỳ khác
     if st["cache"].get("hit"):
         return "cached"
     if "followup_ambiguous" in st.get("flags", []) and st["followup"]["mode"] != "slot_delta" and \
             not any(h["type"] == "metric" for h in st["lexicon_hits"]):
         return "clarify_followup"
+    # chỉ số đã chọn (JEV đọc cả sổ chỉ số) tự định nghĩa cách đo; khớp chữ từ điển thì không đủ ("khách hàng" khớp
+    # chỉ số số khách hàng nhưng "khách hàng hay mua gì" không hỏi số khách)
+    # câu nối tiếp (có lượt trước làm ngữ cảnh) giữ cách đo của lượt trước: "phân bố cửa hàng" rồi "theo miền thì sao" vẫn là
+    # đếm cửa hàng, hỏi lại cách đo lúc này chỉ làm người dùng lạc hướng
+    opts = understand.ambiguous_measure(st.get("reading")) or []
+    # “số dòng dữ liệu” chỉ là cách hiểu có thật khi câu nói “hàng”, “dòng” (“bảng có bao nhiêu hàng”); câu hỏi kinh doanh
+    # thường thì đưa lựa chọn này ra chỉ làm người đọc khó hiểu
+    if "rows" in opts:
+        from lvda.rag import cues
+
+        task = cues.get(st.get("question_raw") or "", "task")  # câu kỹ thuật về bảng (JEV); không chắc thì luật “bao nhiêu hàng/dòng”
+        if not (task not in (None, "none") if task else re.search(r"\b(so|bao nhieu|may) (hang|dong|ban ghi)\b", st["question_ascii"])):
+            opts = []
+    if opts and understand.val(st.get("reading"), "metric") is None \
+            and not st["ctx"].get("metric_id") and not st["ctx"].get("prev") and st["followup"]["mode"] == "none" \
+            and not re.search(understand.MEASURE_RE, st["question_ascii"]):
+        return "clarify_measure"  # câu đã chọn cách đo (bấm nút hỏi lại) thì không hỏi nữa
     return "m2"
+
+
+def n_clarify_measure(st: AskState) -> dict:
+    """Câu xếp hạng hiểu được hai cách cho ra kết quả khác nhau ("hay mua": số lượng hay tiền): hỏi lại bằng nút."""
+    from lvda.rag import understand
+
+    opts = understand.ambiguous_measure(st.get("reading")) or []
+    q = st["question_raw"].rstrip(" ?.")
+    # nút: nhãn ngắn để chọn, câu gửi đi là câu gốc kèm cách đo trong ngoặc (không ghép chuỗi thành câu vô nghĩa)
+    options = [{"label": understand.MEASURE_VI[o].removeprefix("theo ").capitalize(), "question": f"{q} (tính {understand.MEASURE_VI[o]})"}
+               for o in opts]
+    return {"outcome": {"status": "refused", "clarify": True, "answer": {
+        "text": f"Câu này đo theo hai cách sẽ ra con số khác nhau: {understand.MEASURE_VI[opts[0]].removeprefix('theo ')} hay "
+                f"{understand.MEASURE_VI[opts[1]].removeprefix('theo ')}?", "headline": None, "options": options}},
+        "trace": [_step("Hỏi lại: câu xếp hạng mơ hồ", time.perf_counter(), kind="tool", options=opts)]}
+
+
+def n_clarify_time(st: AskState) -> dict:
+    c = st["clarify_time"] or {}
+    return {"outcome": {"status": "refused", "clarify": True, "answer": {"text": c.get("text"), "headline": None,
+                                                                           "suggestions": c.get("suggestions") or []}},
+            "trace": [_step("Hỏi lại: chưa rõ mốc thời gian", time.perf_counter(), kind="tool")]}
 
 
 def n_cached(st: AskState) -> dict:
@@ -175,8 +546,11 @@ def after_m2(st: AskState) -> str:
 def n_refuse(st: AskState) -> dict:
     ms = [m["name_vi"] for m in _metrics(st).values() if m["status"] == "certified"][:3]
     lead = st["intent"].get("reason") or "Mình chưa tìm thấy chỉ số hay bảng nào khớp với câu hỏi."
+    tail = f" Thử hỏi về: {', '.join(ms)}." if ms else " Hãy hỏi một con số có trong dữ liệu, ví dụ đếm hoặc tính tổng trên một bảng."
+    # người xem không cần biết chuyện SQL: nói bằng lời nghiệp vụ; kỹ sư thì nói rõ là agent không tự viết SQL
+    why = " Mình không viết SQL để tránh đoán sai." if st["ctx"].get("role") == "engineer" else " Mình không đoán số khi không có dữ liệu."
     return {"outcome": {"status": "refused", "negative_cache": True,
-                        "answer": {"text": f"{lead} Mình không viết SQL để tránh đoán sai. Thử hỏi về: {', '.join(ms)}.", "headline": None}}}
+                        "answer": {"text": f"{lead}{why}{tail}", "headline": None}}}
 
 
 def n_definition(st: AskState) -> dict:
@@ -193,25 +567,15 @@ def n_definition(st: AskState) -> dict:
                               "notes": ["Định nghĩa chuẩn của chỉ số"], "latency_ms": v["elapsed_ms"]}],
                 "outcome": {"status": "definition", "answer": {"text": f"{m['name_vi']}: {m['description']}", "headline": None}},
                 "trace": [_step("M3 định nghĩa chỉ số", t0, kind="tool", metric=hit)]}
-    res = []
-    for kind in ("table", "column"):
-        for mode in ("keyword", "vector"):
-            res += retrieve.search_index(ctx["database_id"], kind, mode, st["question_ascii"], st.get("qvec"),
-                                         ctx["perm"], None, k=6)
-    fused = retrieve.fuse(res)
-    tables = [c for c in fused.get("table", [])][:3]
-    cols = [c for c in fused.get("column", [])][:5]
-    lines = [f"• {t['key']}: {t['body'][:160]}" for t in tables] + [f"• {c['key']}: {c['body'][:140]}" for c in cols]
-    text = ("Các bảng/cột liên quan nhất trong warehouse:\n" + "\n".join(lines)) if lines else "Không tìm thấy bảng hay cột nào liên quan."
-    return {"outcome": {"status": "definition", "answer": {"text": text, "headline": None}},
-            "trace": [_step("M5 tra metadata", t0, kind="tool", tables=[t["key"] for t in tables], columns=[c["key"] for c in cols])]}
+    ans = engineer.schema(ctx["database_id"], st["question_raw"], ctx["perm"], st.get("reading"))
+    return {"outcome": {"status": "definition", "answer": ans}, "trace": [_step("M5 tra catalog", t0, kind="tool")]}
 
 
 def n_m3(st: AskState) -> dict:
     t0 = time.perf_counter()
     ctx = st["ctx"]
     metrics = list_metrics(ctx["database_id"])
-    mm = resolve_metric(st, metrics, ctx.get("metric_id"))
+    mm = resolve_metric(st, metrics, ctx.get("metric_id"), st.get("reading"))
     detail = {"route": mm["route"], "metric": mm.get("metric_id"), "p": mm["p"], "zone": mm["zone"], "adapter": mm["adapter"],
               "ranked": mm.get("ranked", [])[:3], "why": mm.get("why")}
     out: dict[str, Any] = {"metric_match": mm}
@@ -279,7 +643,7 @@ def n_m5_branch(p: dict) -> dict:
     ctx = p["ctx"]
     rows = retrieve.search_index(ctx["database_id"], p["kind"], p["mode"], p["question_ascii"], p.get("qvec"), ctx["perm"],
                                  ctx.get("domains"))
-    return {"raw_hits": rows, "trace": [_step(f"M5 {p['kind']}·{p['mode']}", t0, kind="tool", hits=len(rows),
+    return {"raw_hits": rows, "trace": [_step(f"M5 {p['kind']}/{p['mode']}", t0, kind="tool", hits=len(rows),
                                               top=[r["key"] for r in rows[:3]])]}
 
 
@@ -309,7 +673,11 @@ def n_m6(st: AskState) -> dict:
     cat = catalog_for(ctx["database_id"])
     if st.get("repair") and st["repair"].get("kind") == "missing":
         sl = st["schema_slice"]
-        added = retrieve.add_backup(sl, cat, ctx["perm"], st["repair"].get("missing", []))
+        if st["repair"].get("quantity"):
+            # Q02: nạp bảng có cột số lượng (ưu tiên bảng chi tiết còn dữ liệu cho kỳ được hỏi)
+            added = {"added": retrieve.add_tables(sl, cat, ctx["perm"], _quantity_tables(cat, st))}
+        else:
+            added = retrieve.add_backup(sl, cat, ctx["perm"], st["repair"].get("missing", []), st["repair"].get("target"))
         return {"schema_slice": sl, "trace": [_step("M11.4 truy xuất sửa → M6", t0, kind="tool", added=added["added"])]}
     value_tables = {c.rsplit(".", 1)[0] for c in m1_filters(st)}
     mm = st.get("metric_match") or {}
@@ -323,9 +691,83 @@ def n_m6(st: AskState) -> dict:
         except Exception:  # noqa: BLE001
             pass
     sl = retrieve.link_schema(st["retrieved"], st["candidates"], cat, ctx["perm"], value_tables, metric_tables)
+    preload: list[str] = []
+    from lvda.rag import understand
+    from lvda.rag.generate import TARGET_BY_KEY
+
+    ent = understand.val(st.get("reading"), "entity", 0.6)
+    if ent in TARGET_BY_KEY and sl.get("tables") and \
+            retrieve.target_tables(cat, {t["table"] for t in sl["tables"]}, TARGET_BY_KEY[ent][2]):
+        # phiếu hiểu biết câu hỏi nhóm theo gì: nạp bảng của đối tượng (và bảng cầu) ngay, khỏi một vòng Đỏ Q01 rồi mới sửa
+        preload = retrieve.add_backup(sl, cat, ctx["perm"], [], TARGET_BY_KEY[ent][2])["added"]
+    src = understand.pick(st.get("reading"), "source") or understand.top(st.get("reading"), "source", 0.3)
+    if src:
+        # bảng nguồn JEV chọn (đọc cả danh sách bảng chính): M5 xếp theo chữ có thể chỉ đưa lên bảng tổng hợp
+        preload += retrieve.add_tables(sl, cat, ctx["perm"], [src])
+        sl["enough"] = sl.get("enough") or bool(sl["tables"])
+    from lvda.rag.generate import counts_people
+
+    if (st.get("time_ctx") or {}).get("main") and counts_people(st):
+        # "có bao nhiêu khách trong tháng Tết": khách có giao dịch trong kỳ → cần bảng giao dịch có mã khách và cột thời
+        # gian; M5 xếp theo chữ "khách hàng" chỉ đưa lên bảng danh mục khách (không có kỳ để lọc)
+        preload += retrieve.add_tables(sl, cat, ctx["perm"], _people_tables(cat))
+    parents = retrieve.parent_dims(cat, [t["table"] for t in sl.get("tables", [])])
+    if parents:
+        # bảng nạp thêm ở trên (bảng của đối tượng, bảng nguồn JEV) cũng cần danh mục cấp trên: cửa hàng → vùng (tên miền), kênh
+        # chi tiết → kênh; không có thì SQL chỉ chia được theo mã (region_id)
+        preload += retrieve.add_tables(sl, cat, ctx["perm"], parents)
+    dropped = _drop_stale(sl, cat, st)
     return {"schema_slice": sl, "trace": [_step("M6 liên kết schema & cắt gọn", t0, kind="tool",
                                                 keep=[t["table"] for t in sl["tables"]], backup=sl["backup_tables"],
-                                                slice_tokens=sl.get("slice_tokens"), enough=sl["enough"])]}
+                                                slice_tokens=sl.get("slice_tokens"), enough=sl["enough"],
+                                                **({"preload": preload} if preload else {}),
+                                                **({"entity": ent} if ent in TARGET_BY_KEY else {}),
+                                                **({"source": src} if src else {}),
+                                                **({"dropped_stale": dropped} if dropped else {}))]}
+
+
+def _people_tables(cat) -> list[str]:
+    """Bảng giao dịch chi tiết có cột mã khách và cột thời gian nghiệp vụ: đơn hàng trước."""
+    from lvda.rag.generate import CUSTOMER_COL
+    from lvda.rag.understand import AUX
+
+    cands = []
+    for t, cols in cat.columns.items():
+        words = set(t.split(".", 1)[-1].lower().split("_"))
+        if t in cat.deprecated or retrieve.is_agg(t) or words & (AUX | {"dim", "d"}) or t.startswith("raw."):
+            continue
+        if any(CUSTOMER_COL.search(c) for c in cols) and retrieve.business_time_column(cat, t):
+            cands.append(t)
+    key = {"order": 0, "orders": 0, "sales": 1, "txn": 1, "transaction": 1, "transactions": 1, "invoice": 2, "payment": 3, "payments": 3}
+    cands.sort(key=lambda t: (min((key.get(w, 9) for w in t.split(".", 1)[-1].lower().split("_")), default=9), len(t), t))
+    return cands[:1]
+
+
+def _quantity_tables(cat, st: AskState) -> list[str]:
+    """Bảng có cột số lượng: trong slice và bảng chính; bỏ bảng tổng hợp/trung gian; bảng nói về bán hàng/đơn trước."""
+    from lvda.rag.generate import QTY_COL
+    from lvda.rag.understand import AUX
+
+    present = {t["table"] for t in (st.get("schema_slice") or {}).get("tables", [])}
+    cands = [t for t, cols in cat.columns.items() if t not in cat.deprecated and not retrieve.is_agg(t)
+             and not set(t.split(".", 1)[-1].lower().split("_")) & AUX and any(re.fullmatch(QTY_COL, c.lower()) for c in cols)]
+    words = set(re.findall(r"[a-z]+", " ".join(present)))
+    cands.sort(key=lambda t: (t not in present, -len(set(t.split(".", 1)[-1].split("_")) & (words | {"order", "sales", "line"})), t))
+    return cands[:2]
+
+
+def _drop_stale(sl: dict, cat, st: AskState) -> dict[str, str]:
+    """Bỏ bảng tổng hợp chưa có dữ liệu tới kỳ được hỏi, khi slice còn bảng khác để tính. Ghi lại để M13 nói rõ."""
+    tm = (st.get("time_ctx") or {}).get("main")
+    if not tm or not sl.get("tables"):
+        return {}
+    stale = retrieve.stale_aggregates(sl, cat, tm["start"])
+    rest = [t for t in sl["tables"] if t["table"] not in stale]
+    if not stale or not rest:
+        return {}
+    sl["tables"] = rest
+    sl["stale"] = {t: d.strftime("%d/%m/%Y") for t, d in stale.items()}
+    return sl["stale"]
 
 
 def after_m6(st: AskState) -> list[str] | str:
@@ -347,9 +789,11 @@ def n_m7(st: AskState) -> dict:
     trust = {c["key"]: float(c["trust"]) for c in st["candidates"].get("table", [])}
     measures = {c["key"] for c in st["candidates"].get("column", []) if c["meta"].get("role") == "measure"}
     keep = {t["table"] for t in st["schema_slice"]["tables"]}
-    jp = plan.plan_joins(st["schema_slice"], cat, trust, {m for m in measures if m.rsplit(".", 1)[0] in keep})
+    jp = plan.plan_joins(st["schema_slice"], cat, trust, {m for m in measures if m.rsplit(".", 1)[0] in keep},
+                         st["rewritten_question"])
     return {"join_plan": jp, "trace": [_step("M7 join & grain", t0, kind="tool", edges=[e["on"] for e in jp["edges"]],
-                                             fanout=bool(jp["fanout"]), chasm=bool(jp["chasm"]), hints=jp["hints"][:3])]}
+                                             fanout=bool(jp["fanout"]), chasm=bool(jp["chasm"]), hints=jp["hints"][:3],
+                                             **({"picks": jp["picks"]} if jp.get("picks") else {}))]}
 
 
 def n_m8(st: AskState) -> dict:
@@ -378,41 +822,69 @@ def n_m9b(st: AskState) -> dict:
 def n_m10(st: AskState) -> dict:
     t0 = time.perf_counter()
     cat = catalog_for(st["ctx"]["database_id"])
-    repair = st.get("repair") if (st.get("repair") or {}).get("kind") in ("logic", "missing") else None
+    repair = st.get("repair") if (st.get("repair") or {}).get("kind") in ("logic", "missing", "widen") else None
     role = "strong" if repair and st.get("rounds", 0) >= 2 else "fast"
     try:
         g = generate(st, cat, role, repair={"sql": st["sql"], "findings": repair["findings"]} if repair else None)
     except GatewayUnavailable as e:
-        legacy = _legacy_adhoc(st)
-        if legacy:
-            return {"sql": legacy, "sql_source": "rules", "sql_notes": ["Chưa có LLM: viết SQL bằng luật cho câu có ngưỡng"],
-                    "repair": None, "trace": [_step("M10 sinh SQL", t0, kind="tool", fallback="rules", error=str(e)[:200])]}
         return {"sql": "", "sql_source": "none", "repair": None,
-                "outcome": {"status": "refused", "answer": {"text": "Câu hỏi này cần LLM để viết SQL nhưng chưa cấu hình được nhà cung cấp "
-                                                                    f"nào (Groq/DeepSeek). Chi tiết: {str(e)[:160]}", "headline": None}},
+                "outcome": {"status": "error", "answer": {"text": "Không gọi được LLM để viết SQL (sai khóa, hết hạn mức hoặc lỗi mạng). "
+                                                                  f"Chi tiết: {str(e)[:160]}", "headline": None}},
                 "trace": [_step("M10 sinh SQL", t0, kind="tool", error=str(e)[:300])]}
     u = g["usage"]
+    step = {**_step("M10 sinh SQL" + (" (sửa)" if repair else ""), t0, kind="llm", tokens=u["tokens"], cost_usd=u["cost_usd"],
+                    retries=u["retries"], provider=u["provider"], model=u["model"], input=u["prompt"], output=u["raw"],
+                    problems=g["problems"], missing_data=g.get("missing_data")), "role": role}
+    if g.get("missing_data") and (not repair or repair.get("kind") == "widen") and not st.get("missing_retry"):
+        # LLM kết luận thiếu dữ liệu chỉ dựa trên các bảng truy xuất được: tìm thêm bảng theo chính thứ nó nói là thiếu (“doanh
+        # thu”, “doanh số”…) rồi thử lại một lần. Bảng tìm thêm không có gì mới thì mới từ chối
+        sl2, added = _widen(st, g["missing_data"])
+        if added:
+            msg = (f"Lần trước kết luận thiếu “{g['missing_data']}”. Đã nạp thêm các bảng: {', '.join(added)}. Xem kỹ tên bảng, cột và "
+                   "mô tả (doanh thu, doanh số thường là tổng tiền của đơn hàng hay hóa đơn) rồi mới kết luận; chỉ đặt "
+                   "answerable=false khi thật sự không bảng hay cột nào đo được thứ câu hỏi hỏi.")
+            return {"schema_slice": sl2, "missing_retry": True, "sql": "",
+                    "repair": {"kind": "widen", "rules": ["M00"], "findings": [{"rule": "M00", "message": msg, "fix": None}]},
+                    "trace": [{**step, "widened": added}]}
+    if g.get("missing_data") or (repair and not (g.get("sql") or "").strip()):
+        # schema không có dữ liệu cho thứ được hỏi (CAC, lượt truy cập…): nói thẳng, không thay bằng một con số gần giống. Ở vòng
+        # sửa cũng vậy: trước đây kết luận này ở vòng sửa để lại SQL rỗng, bộ kiểm báo “Chỉ cho phép đúng một câu lệnh”
+        g["missing_data"] = g.get("missing_data") or "số liệu câu hỏi hỏi"
+        ms = [m["name_vi"] for m in _metrics(st).values() if m["status"] == "certified"][:3]
+        text = (f"Warehouse không có dữ liệu về {g['missing_data']}, nên mình không tính được con số này."
+                + (f" Bạn có thể hỏi các số liệu đang có, ví dụ: {', '.join(ms)}." if ms else ""))
+        return {"sql": "", "sql_source": "none", "repair": None,
+                "outcome": {"status": "refused", "answer": {"text": text, "headline": None, "missing_data": g["missing_data"],
+                                                            "suggestions": [f"{n} theo tháng" for n in ms[:2]]}},
+                "trace": [step]}
     return {"sql": g["sql"], "sql_source": "fix" if repair else "llm", "sql_notes": g["assumptions"] + g["problems"],
-            "repair": None,
-            "trace": [{**_step("M10 sinh SQL" + (" (sửa)" if repair else ""), t0, kind="llm", tokens=u["tokens"],
-                               cost_usd=u["cost_usd"], retries=u["retries"], provider=u["provider"], model=u["model"],
-                               input=u["prompt"], output=u["raw"], problems=g["problems"]), "role": role}]}
-
-
-def _legacy_adhoc(st: AskState) -> str | None:
-    th = st.get("threshold")
-    if not th:
-        return None
-    from lvda.agent.nlu import ENTITIES
-
-    a = st["question_ascii"]
-    entity = next((k for k, e in ENTITIES.items() if any(p in a for p in e["patterns"])), None)
-    state = next((v["value"] for v in st.get("value_mentions", []) if len(str(v.get("value"))) == 2), None)
-    return mock_llm.adhoc_sql({"entity": entity, "threshold": th, "state": state, "time": st["time_ctx"].get("main")})
+            "col_labels": g.get("column_labels") or {}, "repair": None, "trace": [step]}
 
 
 def after_m10(st: AskState) -> str:
-    return "m14" if st.get("outcome") else "m11"
+    if st.get("outcome"):
+        return "m14"
+    return "m10" if (st.get("repair") or {}).get("kind") == "widen" else "m11"
+
+
+def _widen(st: AskState, missing: str) -> tuple[dict[str, Any], list[str]]:
+    """Tìm thêm bảng (vector và từ khóa) theo câu hỏi và thứ LLM nói là thiếu, nạp vào schema slice."""
+    import copy
+
+    ctx = st["ctx"]
+    cat = catalog_for(ctx["database_id"])
+    sl = copy.deepcopy(st.get("schema_slice") or {"tables": []})
+    sl.setdefault("tables", [])
+    text = f"{st.get('rewritten_question') or st['question_raw']} {missing}"
+    qa = m0.normalize(text)[1]
+    vec = onnx_models.embed_one(text)
+    hits: list[str] = []
+    for mode in ("vector", "lexical"):
+        for r in retrieve.search_index(ctx["database_id"], "table", mode, qa, vec, ctx["perm"], None, k=8):
+            if r["key"] in cat.columns and r["key"] not in hits:
+                hits.append(r["key"])
+    added = retrieve.add_tables(sl, cat, ctx["perm"], hits[:6])
+    return sl, added
 
 
 def n_m11(st: AskState) -> dict:
@@ -422,6 +894,18 @@ def n_m11(st: AskState) -> dict:
     mm = st.get("metric_match") or {}
     metric = mm.get("metric") if st.get("sql_source") in ("metric", "rulefix") else None
     v = verify(st["sql"], cat, metric, ctx["settings"])
+    if metric is None and v["verdict"] not in ("blocked",) and v.get("findings") is not None:
+        # SQL do LLM viết: đối chiếu thêm với câu hỏi (nhóm đúng đối tượng, không lộ tên người khi không được hỏi)
+        from lvda.rag.generate import asks_threshold, counts_people
+
+        f = question_checks(m0.normalize(st["rewritten_question"])[1], st["sql"], v["findings"], st.get("reading"), cat=cat,
+                            time_main=(st.get("time_ctx") or {}).get("main"), people=counts_people(st),
+                            threshold=asks_threshold(st["question_raw"]))
+        if f != v["findings"]:
+            v = {**v, "findings": f, "verdict": "red" if any(x["severity"] == "high" for x in f) else v["verdict"]}
+        if not v.get("executable", True) and v["verdict"] == "yellow":
+            # LLM viết SQL không phân tích được (thường bị cụt): không đem chạy, cho vòng sửa viết lại
+            v = {**v, "verdict": "red"}
     rounds = st.get("rounds", 0)
     att = {"no": rounds, "sql": st["sql"], "source": {"metric": "metric", "rulefix": "fix"}.get(st.get("sql_source"), st.get("sql_source", "llm")),
            "verdict": v["verdict"], "verification": v, "notes": list(st.get("sql_notes") or []),
@@ -432,9 +916,11 @@ def n_m11(st: AskState) -> dict:
         cls = classify_findings(v["findings"])
         if metric is not None:
             cls["kind"] = "rule"
+        elif cls["kind"] == "rule":
+            cls["kind"] = "logic"  # sửa bằng luật chỉ dựng lại được SQL của chỉ số; câu tự viết thì nhờ model sửa
         out["repair"] = {**cls, "findings": findings}
         out["rounds"] = rounds + 1
-        att["fix_notes"] = mock_llm.fix_notes(v["findings"])
+        att["fix_notes"] = metric_sql.fix_notes(v["findings"])
     out["trace"] = [_step("M11 kiểm định 12 luật", t0, kind="tool", attempt=rounds, verdict=v["verdict"],
                           rules=[f["rule"] for f in v["findings"] if f["severity"] != "info"],
                           next=(out.get("repair") or {}).get("kind"))]
@@ -447,6 +933,8 @@ def after_m11(st: AskState) -> str:
         return "m12"
     if v == "red" and st.get("repair"):  # n_m11 chỉ đặt repair khi còn vòng sửa
         return {"rule": "rulefix", "missing": "m6", "logic": "m10"}[st["repair"]["kind"]]
+    if v == "red" and st["verdict"].get("executable"):
+        return "m12"  # hết vòng sửa vẫn Đỏ: vẫn chạy, câu trả lời mang cờ Đỏ và giao diện ẩn số sau lý do
     return "held"
 
 
@@ -455,10 +943,10 @@ def n_rulefix(st: AskState) -> dict:
     t0 = time.perf_counter()
     mm = st["metric_match"]
     v = st["verdict"]
-    add, notes = mock_llm.fix_filters(v["findings"])
+    add, notes = metric_sql.fix_filters(v["findings"])
     extra = list(dict.fromkeys((st.get("extra_filters") or []) + add))
     interp = {"time": mm["slots"].get("time"), "dimension": mm["slots"].get("dimension"), "top": mm["slots"].get("top")}
-    sql, _ = mock_llm.build(mm["metric"], interp, wrong=False, extra_filters=extra)
+    sql, _ = metric_sql.build(mm["metric"], interp, wrong=False, extra_filters=extra)
     return {"sql": sql, "sql_source": "rulefix", "extra_filters": extra, "sql_notes": notes, "repair": None,
             "trace": [_step("M11 sửa bằng luật AST", t0, kind="tool", added=add)]}
 
@@ -468,7 +956,7 @@ def n_held(st: AskState) -> dict:
     if v["verdict"] == "blocked":
         return {"outcome": {"status": "blocked", "answer": {"text": v.get("blocked_reason", "Câu SQL bị chặn."), "headline": None}}}
     return {"outcome": {"status": "held", "answer": {
-        "text": f"Câu trả lời bị giữ lại: sau {config.MAX_FIX_ROUNDS} lần sửa, câu SQL vẫn chưa qua kiểm định. Đã chuyển vào hàng đợi duyệt.",
+        "text": f"Không chạy câu SQL: sau {config.MAX_FIX_ROUNDS} lần sửa vẫn không phân tích được để kiểm. Bạn hỏi lại rõ hơn giúp mình.",
         "headline": None}}}
 
 
@@ -489,9 +977,9 @@ def n_m12(st: AskState) -> dict:
     mm = st.get("metric_match") or {}
     if metric_path and mm.get("metric"):
         interp = {"time": mm["slots"].get("time"), "dimension": mm["slots"].get("dimension"), "top": mm["slots"].get("top")}
-        ref_sql = mock_llm.reference_sql(mm["metric"], interp)
+        ref_sql = metric_sql.reference_sql(mm["metric"], interp)
         if st.get("extra_filters"):
-            ref_sql, _ = mock_llm.build(mm["metric"], interp, wrong=False, extra_filters=[f for f in st["extra_filters"]
+            ref_sql, _ = metric_sql.build(mm["metric"], interp, wrong=False, extra_filters=[f for f in st["extra_filters"]
                                                                                           if "payment_sequential" not in f and "is_latest" not in f])
         if re.sub(r"\s+", " ", ref_sql).strip().lower() == re.sub(r"\s+", " ", st["sql"]).strip().lower():
             ref_sql = None
@@ -523,11 +1011,146 @@ def n_m12(st: AskState) -> dict:
                                            reconcile=(recon or {}).get("status"), compare=bool(compare))]}
     if err:
         out["outcome"] = {"status": "error", "answer": {"text": err, "headline": None}}
+    elif result and st.get("sql_source") in ("llm", "fix") and GROUPED.search(st["sql"]) \
+            and st.get("rounds", 0) < config.MAX_FIX_ROUNDS and (dup := _dup_groups(result)):
+        # cùng một nhóm ra nhiều dòng (“Miền Trung, 2024” hai lần): SQL quên gộp ở tầng ngoài (gộp theo tỉnh rồi chỉ đổi nhãn
+        # thành miền). Số như vậy sai, biểu đồ đè giá trị; bắt viết lại, không tốn LLM khi kết quả không trùng
+        names, example, n = dup
+        msg = (f"Kết quả có nhiều dòng cùng một nhóm ({', '.join(names)} = {example} xuất hiện {n} lần): SQL chưa gộp theo đúng các "
+               f"cột nhóm ở tầng ngoài cùng. GROUP BY {', '.join(names)} ở câu SELECT cuối và tính lại số đo (SUM/COUNT) cho mỗi nhóm.")
+        out.update({"repair": {"kind": "logic", "rules": ["E02"], "findings": [{"rule": "E02", "message": msg, "fix": None}]},
+                    "rounds": st.get("rounds", 0) + 1})
+        out["trace"] = out["trace"] + [_step("M12 nhóm trùng → viết lại", t0, kind="tool", columns=names, example=str(example), times=n)]
+    elif result and st.get("sql_source") in ("llm", "fix") and GROUPED.search(st["sql"]) \
+            and st.get("rounds", 0) < config.MAX_FIX_ROUNDS and (op := _opaque_ids(st["ctx"]["database_id"], result, st["question_raw"])):
+        # nhóm theo mã băm mà warehouse không có tên (product_id 513f5b5e…): người đọc không hiểu danh sách mã. Bắt viết lại theo
+        # cấp có tên (luật 19); hết vòng sửa thì M13 nói thẳng là không có tên và gợi ý câu hỏi theo cấp đó
+        msg = (f"{op['text']} Câu hỏi không xin đích danh từng mã: nhóm theo cấp có tên của đối tượng (ví dụ danh mục) thay cho mã, "
+               "và ghi vào assumptions là warehouse không có tên nên thống kê theo cấp đó.")
+        out.update({"repair": {"kind": "logic", "rules": ["E03"], "findings": [{"rule": "E03", "message": msg, "fix": None}]},
+                    "rounds": st.get("rounds", 0) + 1})
+        out["trace"] = out["trace"] + [_step("M12 kết quả chỉ có mã → viết lại theo cấp có tên", t0, kind="tool")]
+    elif result and st.get("sql_source") in ("llm", "fix"):
+        r = _coverage(st, result)
+        out["trace"] = out["trace"] + r.pop("trace", [])
+        out.update(r)
     return out
 
 
+GROUPED = re.compile(r"\bgroup\s+by\b", re.I)  # chỉ kiểm câu có gộp: câu liệt kê dòng thô được phép trùng nhóm
+
+
+def _dup_groups(result: dict) -> tuple[list[str], str, int] | None:
+    """Tổ hợp giá trị các cột nhóm xuất hiện nhiều lần (khi kết quả có cả cột nhóm và cột số đo): (cột, ví dụ, số lần)."""
+    rows = result.get("rows") or []
+    if len(rows) < 2:
+        return None
+    cols = execute.adhoc_columns(result)
+    yearish = lambda j: all(isinstance(r[j], int) and 1900 <= r[j] <= 2100 for r in rows)  # noqa: E731
+    dims = [i for i, c in enumerate(cols) if c["kind"] == "dimension" or (i < len(cols) - 1 and yearish(i))]
+    if not dims or len(dims) == len(cols):
+        return None
+    seen: dict[tuple, int] = {}
+    for r in rows:
+        k = tuple(r[i] for i in dims)
+        seen[k] = seen.get(k, 0) + 1
+    worst = max(seen.items(), key=lambda kv: kv[1])
+    if worst[1] < 2:
+        return None
+    return [cols[i]["key"] for i in dims], ", ".join(str(v) for v in worst[0]), worst[1]
+
+
+def _coverage(st: AskState, result: dict) -> dict:
+    """Bảng SQL đọc chưa có dữ liệu tới kỳ được hỏi, hoặc kết quả rỗng/NULL.
+
+    - Có bảng khác phủ được kỳ (bảng nguồn JEV chọn) và còn vòng sửa → bỏ bảng thiếu, nạp bảng kia, M10 viết lại.
+    - Không có bảng nào phủ → không gọi thêm LLM: đánh dấu no_data để M13 nói rõ dữ liệu mới tới đâu (COUNT ra 0 trên
+      kỳ chưa có dữ liệu cũng là "không có dữ liệu", không phải 0).
+    - Rỗng mà các bảng đều phủ kỳ → còn vòng sửa thì nhờ M10 xem lại điều kiện."""
+    from lvda.rag import understand
+    from lvda.rag.replies import sql_facts
+
+    t0 = time.perf_counter()
+    cat = catalog_for(st["ctx"]["database_id"])
+    tm = (st.get("time_ctx") or {}).get("main")
+    used = [t for t in sql_facts(st["sql"])["tables"] if t in cat.columns]
+    g = retrieve.gaps(cat, used, tm["start"]) if tm else {}
+    empty = execute.is_empty(result)
+    if not g and not empty:
+        return {}
+    early = retrieve.before_data(cat, used, tm["end"]) if tm and tm.get("end") and empty else {}
+    if early:
+        # kỳ được hỏi nằm trước ngày đầu tiên có dữ liệu của chính các bảng SQL đọc (hỏi 2023, đơn hàng có từ 01/2024): rỗng là
+        # câu trả lời đúng. Không viết lại SQL (LLM chỉ sinh lại y hệt hoặc đổi sang câu hỏi khác), không gọi thêm LLM
+        sl = st.get("schema_slice") or {}
+        return {"schema_slice": {**sl, "too_early": {t: [a.strftime("%m/%Y"), b.strftime("%m/%Y") if b else None]
+                                                       for t, (a, b) in early.items()}},
+                "trace": [_step("M12 kiểm phủ kỳ: kỳ hỏi trước ngày đầu của dữ liệu", t0, kind="tool",
+                                tables={t: str(v[0]) for t, v in early.items()})]}
+    tc = st.get("time_ctx") or {}
+    if g and tm and not tc.get("reanchored") and st.get("rounds", 0) < config.MAX_FIX_ROUNDS and _relative(st, tm):
+        # “2 tháng gần đây”, “mới nhất”: mốc là ngày mới nhất của warehouse, nhưng bảng câu hỏi dùng dừng sớm hơn. Tính lại kỳ
+        # theo ngày mới nhất của chính bảng đó rồi viết lại SQL, thay vì trả “không có dữ liệu”
+        end = max(g.values())
+        new = m0.parse_time(st.get("question_ascii") or "", end).get("main")
+        if new and new.get("start") and new.get("start") != tm.get("start"):
+            names = ", ".join(t.split(".", 1)[-1] for t in g)
+            d = end.strftime("%d/%m/%Y")
+            tc2 = {**tc, "main": new, "anchor": end.isoformat(),
+                   "reanchored": {"tables": names, "until": d, "from": tm.get("label"), "to": new.get("label")}}
+            msg = (f"Bảng {names} chỉ có dữ liệu tới {d}. Câu hỏi dùng mốc tương đối nên tính lại kỳ là {new['label']} "
+                   f"[{new['start']}, {new['end']}). Viết lại SQL lọc đúng khoảng này.")
+            return {"time_ctx": tc2, "rounds": st.get("rounds", 0) + 1,
+                    "repair": {"kind": "logic", "rules": ["E01"], "findings": [{"rule": "E01", "message": msg, "fix": None}]},
+                    "trace": [_step("M12 tính lại kỳ theo bảng được dùng", t0, kind="tool", tables=names, until=d, time=new["label"])]}
+    sl = st.get("schema_slice") or {}
+    stale = {**(sl.get("stale") or {}), **{t: d.strftime("%d/%m/%Y") for t, d in g.items()}}
+    rounds_left = st.get("rounds", 0) < config.MAX_FIX_ROUNDS
+    label = tm["label"] if tm else "điều kiện này"
+    src = understand.pick(st.get("reading"), "source")
+    alt = [src] if src and src not in g and not retrieve.gaps(cat, [src], tm["start"] if tm else "") else []
+    if g and not (alt and rounds_left):
+        # no_data ghi riêng các bảng SQL thật sự đọc: câu trả lời nói về chúng, không về bảng M6 đã loại
+        return {"schema_slice": {**sl, "stale": stale, "no_data": {t: d.strftime("%d/%m/%Y") for t, d in g.items()}},
+                "trace": [_step("M12 kiểm phủ kỳ: không có dữ liệu", t0, kind="tool", gaps=stale)]}
+    if not rounds_left:
+        return {"schema_slice": {**sl, "stale": stale}}
+    from lvda.rag.generate import THRESH_ASK, asks_threshold
+
+    th = asks_threshold(st["question_raw"])
+    if not g and (th if th is not None else THRESH_ASK.search(st.get("question_ascii") or "")):
+        # câu hỏi có ngưỡng (“bang nào có hơn 100 đơn hủy”) và bảng phủ đủ kỳ: rỗng nghĩa là không nhóm nào đạt ngưỡng, là
+        # câu trả lời đúng. Cho viết lại thì LLM hay hạ ngưỡng (> 0) để có dòng, ra số trả lời câu hỏi khác.
+        return {"trace": [_step("M12 kết quả trống: không nhóm nào đạt ngưỡng", t0, kind="tool")]}
+    sl2 = {**sl, "tables": [t for t in sl.get("tables", []) if t["table"] not in g], "stale": stale}
+    added = retrieve.add_tables(sl2, cat, st["ctx"]["perm"], alt)
+    why = "; ".join(f"{t.split('.', 1)[-1]} mới có dữ liệu tới {d}" for t, d in stale.items() if t in g)
+    msg = (f"Bảng đã dùng chưa có dữ liệu cho {label} ({why}). Dùng {', '.join(alt)} có dữ liệu kỳ này." if g else
+           f"Kết quả trống cho {label}. Kiểm lại điều kiện lọc, cột thời gian và bảng đã chọn; viết lại cho đúng số liệu câu hỏi hỏi.")
+    return {"schema_slice": sl2, "repair": {"kind": "logic", "rules": ["E01"], "findings": [{"rule": "E01", "message": msg, "fix": None}]},
+            "rounds": st.get("rounds", 0) + 1,
+            "trace": [_step("M12 kiểm phủ kỳ → viết lại", t0, kind="tool", gaps=stale, added=added, empty=empty)]}
+
+
+RELATIVE_WORDS = re.compile(r"\b(gan day|gan nhat|moi nhat|vua qua|vua roi|hien tai|hom nay|tuan nay|thang nay|nam nay)\b")
+
+
+def _relative(st: AskState, tm: dict[str, Any]) -> bool:
+    from lvda.rag import cues
+
+    if tm.get("window") in ("rolling", "todate"):
+        return True
+    rel = cues.flag(st.get("question_raw") or "", "relative")  # JEV; không chắc thì luật “gần đây”, “tháng trước”
+    if rel is not None:
+        return rel
+    qa = st.get("question_ascii") or ""
+    return bool(REL_ASCII.search(qa) or RELATIVE_WORDS.search(qa))
+
+
 def after_m12(st: AskState) -> str:
-    return "m14" if st.get("outcome") else "m13"
+    if st.get("outcome"):
+        return "m14"
+    return "m10" if (st.get("repair") or {}).get("rules") in (["E01"], ["E02"], ["E03"]) else "m13"
 
 
 def n_m13(st: AskState) -> dict:
@@ -538,23 +1161,94 @@ def n_m13(st: AskState) -> dict:
     metric_path = st.get("sql_source") in ("metric", "rulefix")
     if metric_path:
         ans = execute.answer_metric(mm["metric"], mm["slots"], result, st["question_raw"])
+        focus = _focus_rows(st, result)
+        if focus:
+            from lvda.agent.answer import _label, format_value
+
+            # “vậy bang đó tỉ lệ hủy bao nhiêu”: trả đúng các nhóm của lượt trước trước, bảng đủ vẫn ở dưới
+            m = mm["metric"]
+            fv = lambda v: format_value(v, m.get("format", "number"), m.get("unit") or "")  # noqa: E731
+            ans["points"] = [f"{_label(r[0])}: {fv(r[-1])}" for r in focus[:10]] + (ans.get("points") or [])[:1]
+            ans["focus"] = [r[0] for r in focus]
+            ans["text"] = ans["text"].rstrip(".") + f". Các {(DIMENSIONS[mm['slots']['dimension']]['label']).lower()} ở câu trước:"
+        elif (st.get("turn_memory") or {}).get("focus") == [] and _refers_groups(st) \
+                and (mm.get("slots") or {}).get("dimension") == (st.get("turn_memory") or {}).get("dimension"):
+            dl = DIMENSIONS[mm["slots"]["dimension"]]["label"].lower()
+            ans["text"] = (f"Câu trước không có {dl} nào đạt điều kiện, nên mình đưa số của tất cả các {dl}. " + ans["text"])
     else:
-        ans = execute.answer_adhoc(result, st["question_raw"])
-    allowed = re.findall(r"\d+", ((st["time_ctx"].get("main") or {}).get("label", ""))) + ["5"]
+        sl = st.get("schema_slice") or {}
+        # mọi quyền: danh sách mã băm thì kỹ sư cũng không đọc được
+        opaque = _opaque_ids(ctx["database_id"], result, st["question_raw"])
+        if opaque:
+            return {"outcome": {"status": "refused", "answer": {"text": opaque["text"], "headline": None,
+                                                                 "suggestions": opaque["suggestions"]}},
+                    "result": None, "trace": [_step("M13 kết quả chỉ có mã, không có tên", t0, kind="tool")]}
+        labels = st.get("col_labels") or {}
+        dist = execute.distribution(result, labels)
+        if dist:
+            # câu hỏi phân bố: bảng “khoảng → số dòng”, câu trả lời nói về đại lượng được chia, biểu đồ cột theo thứ tự khoảng
+            result, ans = dist["result"], dist["answer"]
+        else:
+            ans = execute.answer_adhoc(result, st["question_raw"], sl.get("no_data") or sl.get("stale"), no_data=bool(sl.get("no_data")),
+                                       period=(st["time_ctx"].get("main") or {}).get("label"), labels=labels)
+            ans.setdefault("columns", execute.adhoc_columns(result, labels))
+    early = (st.get("schema_slice") or {}).get("too_early") if ans.get("empty") else None
+    if early:
+        # nói theo đúng bảng câu hỏi dùng, không theo khoảng dữ liệu của cả warehouse (bảng lịch, bảng danh mục có thể sớm hơn)
+        tm_ = (st["time_ctx"].get("main") or {})
+        span_ = "; ".join(f"{t.split('.', 1)[-1]} có dữ liệu từ {a}" + (f" đến {b}" if b else "") for t, (a, b) in early.items())
+        ans["text"] = f"Không có dữ liệu cho {tm_.get('label') or 'kỳ này'}: {span_}."
+        ans["numbers"] = [*ans.get("numbers", []), *re.findall(r"\d+", span_)]
+    note = _period_outside(st) if ans.get("empty") and not early else None
+    if note:
+        # kỳ được hỏi nằm ngoài khoảng dữ liệu: nói rõ dữ liệu có đến đâu, không để người đọc nghĩ kỳ đó bằng 0
+        ans["text"] = ans["text"].removesuffix(": truy vấn trả về trống.").rstrip(".") + f": {note}."
+        ans["numbers"] = [*ans.get("numbers", []), *re.findall(r"\d+", note)]
+    allowed = re.findall(r"\d+", ((st["time_ctx"].get("main") or {}).get("label", ""))) + ["5"] + ans.pop("numbers", [])
     bad = execute.numeric_guard(ans["text"], result, st["question_raw"], allowed)
+    # câu ad-hoc: mức Vàng (chưa có chỉ số chuẩn) đã hiện ở phiếu kiểm; phần giả định chỉ giữ điều người đọc số cần biết
     assumptions = list(mm["metric"].get("assumptions", [])) if metric_path else \
-        ["Chưa có định nghĩa chuẩn: SQL do model viết, chỉ qua các luật chung, cần data engineer duyệt"]
+        [a for a in (st.get("sql_notes") or []) if isinstance(a, str) and a.strip()
+         and not a.startswith(("Bảng không có trong catalog", "Thiếu tham số", "SQL chứa", "Dựng SQL tất định"))][:3]
+    cap = None
+    out_years = _years_outside(st)
+    if out_years:
+        assumptions.append(out_years)
+        cap = "yellow"
     for n in (st.get("values") or {}).get("notes", []):
-        assumptions.append(n)
+        assumptions.append(_readable_note(ctx["database_id"], n))
+    stale = (st.get("schema_slice") or {}).get("stale") or {}
+    if stale and not ans.get("empty"):
+        assumptions.append("Không dùng " + ", ".join(f"{t.split('.', 1)[-1]} (mới có dữ liệu tới {d})" for t, d in stale.items())
+                           + " vì chưa phủ kỳ được hỏi")
+    if metric_path and mm.get("dim_note"):
+        assumptions.append(mm["dim_note"])
     if metric_path and mm.get("alternatives"):
         assumptions.append(f"Cụm từ cũng có thể là {', '.join(a['name_vi'] for a in mm['alternatives'])}; đang dùng {mm['metric']['name_vi']}")
     tm = st["time_ctx"].get("main")
     if tm and tm.get("inferred_year"):
-        assumptions.append(f"Không ghi năm nên hiểu là {tm['label']} (năm gần nhất có dữ liệu)")
-    if tm and tm.get("window") in ("rolling", "todate") or (st["time_ctx"].get("compare")):
-        assumptions.append(f"Mốc “hôm nay” là ngày dữ liệu mới nhất: {st['time_ctx']['anchor']}")
+        assumptions.append(f"Không ghi năm nên hiểu là {tm['label']}" + (" (năm duy nhất có dữ liệu)" if tm.get("event") else
+                                                                         " (năm gần nhất có dữ liệu)"))
+    ra = st["time_ctx"].get("reanchored")
+    if ra:
+        assumptions.append(f"Bảng {ra['tables']} mới có dữ liệu tới {ra['until']}, nên kỳ tương đối được tính tới ngày đó: {ra['to']}")
+    und = st["time_ctx"].get("understood")
+    if und and und.get("phrase"):
+        assumptions.append(f"Hiểu “{und['phrase']}” là {und['label']}")
+    if st["time_ctx"].get("reshaped"):
+        tc_ = st["time_ctx"]
+        assumptions.append(f"Hiểu là xét từng kỳ: {tm['label']}" + (f" so với {tc_['compare']['label']}" if tc_.get("compare") else "")
+                           + ", không gộp thành một khoảng")
+    relative = bool(tm) and _relative(st, tm)
+    if relative or \
+            ((st["time_ctx"].get("compare") or {}).get("compare_kind") not in (None, "pair")):
+        # “tháng trước” với dữ liệu lịch sử: nói rõ tính từ ngày dữ liệu mới nhất, không phải từ hôm nay thật
+        assumptions.append(f"Mốc “hôm nay” là ngày dữ liệu mới nhất: {st['time_ctx']['anchor']}"
+                           + (f", nên hiểu là {tm['label']}" if relative and tm.get("label") else ""))
     if st["followup"]["mode"] != "none":
         assumptions.append(f"Hiểu câu hỏi nối tiếp là: “{st['rewritten_question']}”")
+    elif (st.get("turn") or {}).get("rewritten"):
+        assumptions.append(f"Hiểu câu sửa ý là: “{st['turn']['rewritten']}”")
     if bad:
         assumptions.append("Có số không có trong kết quả truy vấn nên đã dùng bản soạn sẵn")
     info = st.get("exec_info") or {}
@@ -562,34 +1256,205 @@ def n_m13(st: AskState) -> dict:
     text = ans["text"]
     flt = (mm.get("slots") or {}).get("filters") if metric_path else (st.get("values") or {}).get("value_links")
     if flt:
-        text = text.rstrip(".") + " (lọc: " + ", ".join(f"{f['column'].rsplit('.', 1)[-1]} = {f['value']}" for f in flt) + ")."
+        text = text.rstrip(".") + " (lọc: " + ", ".join(_filter_label(ctx["database_id"], f) for f in flt) + ")."
+    compared = False
     if cmp_ and cmp_.get("rows") and result["rows"] and len(result["columns"]) == 1:
+        from decimal import Decimal
+
         from lvda.agent.answer import format_value
 
         a, b = result["rows"][0][0], cmp_["rows"][0][0]
-        if isinstance(a, (int, float)) and isinstance(b, (int, float)) and b:
+        if isinstance(a, (int, float, Decimal)) and isinstance(b, (int, float, Decimal)) and b:
+            a, b = float(a), float(b)
             pct = (a - b) / abs(b) * 100
             delta = f"{'+' if pct >= 0 else '−'}{abs(pct):.1f}".replace(".", ",")
-            text += f" So với {cmp_['label']}: {format_value(b, mm['metric'].get('format', 'number'), mm['metric'].get('unit') or '')} ({delta}%)."
+            fmt, unit = mm["metric"].get("format", "number"), mm["metric"].get("unit") or ""
+            # câu hỏi "tăng bao nhiêu" cần cả mức chênh, không chỉ số kỳ trước
+            text += (f" So với {cmp_['label']} ({format_value(b, fmt, unit)}): {'tăng' if a >= b else 'giảm'} "
+                     f"{format_value(abs(a - b), fmt, unit)} ({delta}%).")
+            compared = True
+    if st["time_ctx"].get("compare") and not compared and not metric_path and result:
+        # câu ad-hoc: SQL tự viết thường trả cả hai kỳ (cột “revenue_2024”, “revenue_2025”, hay dòng theo năm) → đã so
+        c = st["time_ctx"]["compare"]
+        key = str(c.get("start", ""))[:4 if c.get("grain") == "year" else 7]
+        seen = " ".join(map(str, result.get("columns") or [])) + " " + " ".join(str(v) for r in result.get("rows") or [] for v in r[:-1])
+        compared = bool(key) and key in seen
+    if st["time_ctx"].get("compare") and not compared:
+        # câu hỏi cần so với kỳ trước mà không so được: không được Xanh như một câu trả lời đầy đủ
+        assumptions.append(f"Chưa so được với {st['time_ctx']['compare']['label']}: chỉ có số của {(tm or {}).get('label', 'kỳ được hỏi')}")
+        cap = "yellow"
     cat = catalog_for(ctx["database_id"])
     fp = (st["verdict"].get("fingerprint") or {})
     lineage = cat.to_raw(set(fp.get("measures_flat", []) or [])) if fp else []
     answer = {**ans, "text": text, "assumptions": assumptions, "reconciliation": info.get("reconciliation") or ({"status": "no_definition"} if not metric_path else None),
               "freshness": info.get("freshness"), "sources": lineage[:8], "compare": cmp_ and {k: cmp_[k] for k in ("label", "rows", "columns")}}
-    return {"outcome": {"status": "answered", "answer": answer},
-            "trace": [_step("M13 soạn đáp án & Numeric Guard", t0, kind="tool", unsupported_numbers=bad)]}
+    out: dict[str, Any] = {"outcome": {"status": "answered", "answer": answer, "cap": cap},
+                           "trace": [_step("M13 soạn đáp án & Numeric Guard", t0, kind="tool", unsupported_numbers=bad)]}
+    if ans.get("empty") and (st.get("schema_slice") or {}).get("no_data"):
+        out["result"] = None  # "0" trên kỳ chưa có dữ liệu không phải số liệu thật: không hiện bảng kết quả
+    elif result is not st.get("result"):
+        out["result"] = result  # bảng đã đổi dạng (phân bố: “khoảng → số dòng”)
+    return out
+
+
+FOCUS_ASK = re.compile(r"\b(bang|danh muc|nhom|loai|nguoi ban|khach|thang) (do|nay|tren|vua roi|vua co)\b|\b(cac|nhung) (bang|danh muc|nhom) (do|nay|tren)\b")
+
+
+def _refers_groups(st: AskState) -> bool:
+    """Câu người dùng gõ (không phải câu đã viết lại) nhắc tới chính các nhóm của câu trả lời trước (“bang đó”). JEV trước,
+    luật chỉ trỏ là dự phòng."""
+    from lvda.rag import cues
+
+    f = cues.flag(st["question_raw"], "refers")
+    return f if f is not None else bool(FOCUS_ASK.search(turn._ascii(st["question_raw"].lower())))
+
+
+def _focus_rows(st: AskState, result: dict[str, Any]) -> list[list[Any]]:
+    """Các dòng ứng với nhóm của lượt trước (bộ nhớ lượt giữ focus) khi câu hỏi tiếp nói “bang đó”, cùng chiều chia."""
+    mem = st.get("turn_memory") or {}
+    slots = (st.get("metric_match") or {}).get("slots") or {}
+    if mem.get("focus") is None or not slots.get("dimension") or slots.get("dimension") != mem.get("dimension"):
+        return []
+    if not _refers_groups(st):
+        return []
+    want = {str(x) for x in mem["focus"]}
+    return [r for r in result.get("rows") or [] if str(r[0]) in want]
+
+
+def _opaque_ids(database_id: int, result: dict[str, Any], question: str) -> dict[str, Any] | None:
+    """Kết quả chỉ nhóm theo mã băm (product_id 513f5b5e…) và warehouse không có cột tên cho thực thể đó: người dùng nghiệp
+    vụ không đọc được danh sách mã. Nói thẳng là không có tên, gợi ý nhóm theo cột mô tả của cùng bảng (danh mục)."""
+    from lvda.rag.engineer import _d, _desc
+    from lvda.rag.execute import HEXLIKE
+
+    cols, rows = result.get("columns") or [], result.get("rows") or []
+    if len(rows) < 2:
+        return None
+    text_cols = [j for j, _ in enumerate(cols) if any(isinstance(r[j], str) for r in rows)]
+    # cột nhóm đầu tiên là mã băm (kể cả khi có thêm cột danh mục bên cạnh: mỗi dòng vẫn là một mã không đọc được)
+    if not text_cols or not all(HEXLIKE.match(str(r[text_cols[0]])) for r in rows if r[text_cols[0]] is not None):
+        return None
+    idc = str(cols[text_cols[0]])
+    cat = catalog_for(database_id)
+    desc = _desc(database_id)
+    owners = [t for t, cs in cat.columns.items() if idc in cs and t.split(".")[0] in cat.allowed_schemas
+              and (cat.meta.get("grains") or {}).get(t) == [idc]]
+    if not owners:
+        return None
+    t = owners[0]
+    others = [c for c, typ in cat.columns[t].items() if c != idc and typ in ("text", "varchar", "character varying")]
+    if any(re.search(r"(^|_)(name|title|ten)$", c) for c in others):
+        return None  # có cột tên: lỗi ở SQL (không lấy tên), không phải warehouse thiếu
+    entity = (_d(desc, f"{t}.{idc}") or idc).lower()
+    group = next((c for c in others if re.search(r"categor|type|group|loai|nhom|danh_muc", c) and not c.endswith("_pt")), None) or \
+        (others[0] if others else None)
+    glabel = (_d(desc, f"{t}.{group}") or group or "").lower() if group else ""
+    glabel = re.sub(r"^tên\s+", "", glabel)
+    glabel = re.sub(r"\s+tiếng \w+(?: \w+)*$", "", glabel)
+    word = entity.removeprefix("mã ").strip()
+    text = (f"Warehouse không có tên {word}, chỉ có {entity} dạng chuỗi ký tự ngẫu nhiên, nên danh sách theo mã không đọc được."
+            + (f" Có thể xem theo {glabel} thay thế." if glabel else ""))
+    sug = []
+    if glabel:
+        alt = re.sub(rf"\b{re.escape(word)}\b", glabel, question, flags=re.I)
+        sug.append(alt if alt != question else f"{question.rstrip(' ?.')} theo {glabel}")
+    return {"text": text, "suggestions": sug}
+
+
+def _filter_label(database_id: int, f: dict[str, Any]) -> str:
+    """“bang của khách là SP” thay cho “state = SP”: tên cột lấy từ mô tả trong catalog (warehouse nào có mô tả cũng dùng
+    được), không có mô tả thì giữ tên cột."""
+    try:
+        name = engineer._d(engineer._desc(database_id), f["column"])
+    except Exception:  # noqa: BLE001 - nhãn đẹp chỉ là phụ, lỗi thì dùng tên cột
+        name = ""
+    name = re.split(r"\s*[(,;:]", name, maxsplit=1)[0].strip()
+    if name and len(name) <= 40:
+        return f"{name[:1].lower() + name[1:]} là {f['value']}"
+    return f"{f['column'].rsplit('.', 1)[-1]} = {f['value']}"
+
+
+COL_REF = re.compile(r"\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\b")
+
+
+def _readable_note(database_id: int, note: str) -> str:
+    """““sp” có thể thuộc mart.dim_customers.state, mart.dim_sellers.state; đang dùng mart.dim_customers.state” →
+    “… có thể thuộc bang của khách, bang của người bán; đang dùng bang của khách”: tên cột đổi sang mô tả trong catalog."""
+    def label(m: re.Match) -> str:
+        lab = _filter_label(database_id, {"column": m.group(0), "value": ""})
+        return lab.removesuffix(" là ").strip() if not lab.endswith(" = ") else m.group(0)
+
+    if not COL_REF.search(note):
+        return note
+    run = re.compile(rf"{COL_REF.pattern}(?:, {COL_REF.pattern})*")
+    # hai cột cùng mô tả (dim_customers.state và fct_orders.customer_state đều là “bang của khách”): chỉ ghi một lần
+    return run.sub(lambda m: ", ".join(dict.fromkeys(label(x) for x in COL_REF.finditer(m.group(0)))), note)
+
+
+def _period_outside(st: AskState) -> str | None:
+    """Kỳ chính nằm hẳn ngoài khoảng dữ liệu (ví dụ hỏi tháng 12/2018 khi dữ liệu dừng ở 08/2018)."""
+    from lvda.profile import data_range, range_label
+
+    tm = (st.get("time_ctx") or {}).get("main") or {}
+    r = data_range(st["ctx"]["database_id"])
+    if not r or not tm.get("start") or not tm.get("end"):
+        return None
+    s, e = date.fromisoformat(str(tm["start"])[:10]), date.fromisoformat(str(tm["end"])[:10])
+    if s > r["end"] or e <= r["start"]:
+        near = r["end"] if s > r["end"] else r["start"]
+        tail = f", tháng gần nhất có dữ liệu là tháng {near.month}/{near.year}" if tm.get("grain") == "month" else ""
+        return f"dữ liệu chỉ có từ {range_label(r)}{tail}"
+    return None
+
+
+def _years_outside(st: AskState) -> str | None:
+    """Năm được hỏi nằm ngoài khoảng dữ liệu thật: vẫn trả lời nhưng ghi chú (Olist mẫu đã từ chối ở M2)."""
+    from lvda.profile import range_label, year_outside
+
+    for y in sorted({int(y) for y in re.findall(r"\b((?:19|20)\d\d)\b", st["question_ascii"])}):
+        r = year_outside(st["ctx"]["database_id"], y)
+        if r:
+            return f"Dữ liệu chỉ có từ {range_label(r)}, không có năm {y}: kết quả có thể trống hoặc thiếu"
+    return None
 
 
 # ================================================================== M14 + đóng gói run
+def _adhoc_dimension(st: AskState) -> tuple[str, list[Any]] | None:
+    """Chiều chia của SQL ad-hoc (cột được GROUP BY khớp một chiều đã biết) và các nhóm trong kết quả."""
+    from lvda.rag.generate import _grouped
+
+    res = st.get("result") or {}
+    if (st.get("outcome") or {}).get("status") != "answered" or not res.get("columns") or not st.get("sql"):
+        return None  # kết quả rỗng (không nhóm nào đạt ngưỡng) vẫn nhớ chiều chia: câu tiếp “bang đó” vẫn hiểu là theo bang
+    grouped = _grouped(st["sql"])
+    if len(grouped) != 1:
+        return None
+    table, bare = grouped[0].rsplit(".", 1)
+    key = bare if bare in DIMENSIONS else ("seller_state" if bare == "state" and "seller" in table else
+                                           "customer_state" if bare == "state" else None)
+    if not key or key not in DIMENSIONS:
+        return None
+    return key, [r[0] for r in res["rows"][:20]]
+
+
 def n_m14(st: AskState) -> dict:
     t0 = time.perf_counter()
+    if (st.get("outcome") or {}).get("keep_memory"):
+        return {"turn_memory": st.get("turn_memory") or {}, "trace": [_step("M14 giữ ngữ cảnh lượt trước", t0, kind="tool")]}
     mm = st.get("metric_match") or {}
     slots = (mm.get("slots") or {}) | {"filters": [{"column": v["column"], "value": v["value"]} for v in (st.get("values") or {}).get("value_links", [])]}
+    # câu ad-hoc (warehouse chưa có chỉ số chuẩn) cũng nhớ kỳ đã hiểu: câu tiếp “còn tháng trước?” kế thừa được
+    tm = slots.get("time") or (st.get("time_ctx") or {}).get("main")
     memory = {"question": st["rewritten_question"], "metric_id": mm.get("metric_id") if mm.get("route") == "compile" or st["outcome"].get("status") == "definition" else None,
-              "metric_name": (mm.get("metric") or {}).get("name_vi"), "time": slots.get("time"),
-              "time_label": (slots.get("time") or {}).get("label"), "dimension": slots.get("dimension"),
+              "metric_name": (mm.get("metric") or {}).get("name_vi"), "time": tm,
+              "time_label": (tm or {}).get("label"), "dimension": slots.get("dimension"),
               "dimension_label": DIMENSIONS[slots["dimension"]]["label"] if slots.get("dimension") else None,
-              "filters": slots.get("filters", []), "intent": (st.get("intent") or {}).get("intent")}
+              "filters": slots.get("filters", []), "top": slots.get("top"), "intent": (st.get("intent") or {}).get("intent")}
+    adhoc_dim = _adhoc_dimension(st) if st.get("sql_source") in ("llm", "fix") and not memory["dimension"] else None
+    if adhoc_dim:
+        # câu ad-hoc (“bang nào có hơn 100 đơn hủy”) cũng chia theo một chiều: nhớ chiều và các nhóm trong kết quả, để câu tiếp
+        # “vậy bang đó tỉ lệ hủy bao nhiêu” chia theo đúng chiều đó và chỉ ra đúng các nhóm vừa có
+        memory.update(dimension=adhoc_dim[0], dimension_label=DIMENSIONS[adhoc_dim[0]]["label"], focus=adhoc_dim[1])
     cached = (st.get("outcome") or {}).get("cached_run")
     if cached:  # trúng cache: bộ nhớ lượt lấy từ cách hiểu của câu đã lưu
         it = cached.get("interpretation") or {}
@@ -601,15 +1466,22 @@ def n_m14(st: AskState) -> dict:
 
 def build_graph(checkpointer=None):
     g = StateGraph(AskState)
-    for name, fn in [("m0", n_m0), ("m1", n_m1), ("cached", n_cached), ("clarify_followup", n_clarify_followup), ("m2", n_m2),
+    for name, fn in [("turn", n_turn), ("guard", n_guard), ("result_op", n_result_op), ("calendar", n_calendar), ("explain", n_explain), ("why", n_why), ("chat", n_chat), ("reply", n_reply),
+                     ("metric_def", n_metric_def), ("schema", n_schema), ("lineage", n_lineage), ("quality", n_quality),
+                     ("sql_turn", n_sql_turn),
+                     ("m0", n_m0), ("m1", n_m1), ("cached", n_cached), ("clarify_followup", n_clarify_followup),
+                     ("clarify_measure", n_clarify_measure), ("clarify_time", n_clarify_time), ("m2", n_m2),
                      ("refuse", n_refuse), ("definition", n_definition), ("m3", n_m3), ("clarify_metric", n_clarify_metric),
                      ("m5_branch", n_m5_branch), ("m9a", n_m9a), ("m5_merge", n_m5_merge), ("m6", n_m6),
                      ("clarify_context", n_clarify_context), ("m7", n_m7), ("m8", n_m8), ("m9b", n_m9b), ("m10", n_m10),
                      ("m11", n_m11), ("rulefix", n_rulefix), ("held", n_held), ("m12", n_m12), ("m13", n_m13), ("m14", n_m14)]:
         g.add_node(name, fn)
-    g.add_edge(START, "m0")
+    g.add_edge(START, "turn")
+    g.add_conditional_edges("turn", after_turn, ["m0", *TEXT_NODES.values()])
+    for n in ("quality", "sql_turn"):
+        g.add_conditional_edges(n, after_engineer, ["m14", "m0"])
     g.add_edge("m0", "m1")
-    g.add_conditional_edges("m1", after_m1, ["cached", "clarify_followup", "m2"])
+    g.add_conditional_edges("m1", after_m1, ["cached", "clarify_followup", "clarify_measure", "clarify_time", "m2"])
     g.add_conditional_edges("m2", after_m2, ["refuse", "definition", "m3"])
     g.add_conditional_edges("m3", after_m3, ["m11", "clarify_metric", "m5_branch", "m9a"])
     g.add_edge("m5_branch", "m5_merge")
@@ -617,11 +1489,11 @@ def build_graph(checkpointer=None):
     g.add_edge("m5_merge", "m6")
     g.add_conditional_edges("m6", after_m6, ["m7", "m8", "m9b", "clarify_context"])
     g.add_edge(["m7", "m8", "m9b"], "m10")
-    g.add_conditional_edges("m10", after_m10, ["m11", "m14"])
+    g.add_conditional_edges("m10", after_m10, ["m11", "m14", "m10"])
     g.add_conditional_edges("m11", after_m11, ["m12", "rulefix", "m6", "m10", "held"])
     g.add_edge("rulefix", "m11")
-    g.add_conditional_edges("m12", after_m12, ["m13", "m14"])
-    for n in ("m13", "held", "refuse", "definition", "clarify_metric", "clarify_context", "clarify_followup", "cached"):
+    g.add_conditional_edges("m12", after_m12, ["m13", "m14", "m10"])
+    for n in ("guard", "result_op", "calendar", "explain", "why", "chat", "reply", "metric_def", "schema", "lineage", "m13", "held", "refuse", "definition", "clarify_metric", "clarify_context", "clarify_followup", "clarify_measure", "clarify_time", "cached"):
         g.add_edge(n, "m14")
     g.add_edge("m14", END)
     return g.compile(checkpointer=checkpointer)
@@ -657,38 +1529,74 @@ def _role(database_id: int, user_id: int | None) -> str:
     return (r or {}).get("role") or "viewer"
 
 
-def ask(database_id: int, user_id: int | None, question: str, *, context_run_id: str | None = None, metric_id: str | None = None,
-        request_id: str | None = None, persist: bool = True, no_cache: bool = False) -> dict[str, Any]:
+def _load_run(run_id: str | None, database_id: int) -> dict[str, Any] | None:
+    if not run_id:
+        return None
+    return db.fetch_one("""SELECT question, status, answer, final_sql, metric_id, interpretation, final_verdict, result
+                           FROM app.qa_runs WHERE id = %s AND database_id = %s""", (run_id, database_id))
+
+
+def ask(database_id: int, user_id: int | None, question: str, *, context_run_id: str | None = None,
+        prev_run_id: str | None = None, metric_id: str | None = None, request_id: str | None = None, persist: bool = True,
+        no_cache: bool = False, conversation_id: str | None = None, reference: dict[str, Any] | None = None,
+        thread_id: str | None = None, shown: str | None = None, preface: str | None = None) -> dict[str, Any]:
+    """context_run_id ("Hỏi tiếp"): nối thread, kế thừa chỉ số/kỳ/bộ lọc. prev_run_id (câu gần nhất trong phiên): chỉ để
+    T1 hiểu câu hỏi về kết quả vừa có; không kế thừa gì, nên câu hỏi mới không bị ghép nhầm với câu trước."""
     from lvda.agent.pipeline import _persist
 
+    from lvda import llm_keys
+
     t_all = time.perf_counter()
+    llm_keys.current_db.set(database_id)  # khóa LLM cắm cho database này (luồng con của LangGraph chép context)
     ensure_index(database_id)
     role = _role(database_id, user_id)
     perm_group = "engineer" if role == "engineer" else "viewer"
-    thread_id = None
-    if context_run_id:
-        r = db.fetch_one("SELECT interpretation FROM app.qa_runs WHERE id = %s AND database_id = %s", (context_run_id, database_id))
-        thread_id = ((r or {}).get("interpretation") or {}).get("thread_id")
-    thread_id = thread_id or f"t_{uuid.uuid4().hex[:16]}"
+    ctx_run = _load_run(context_run_id, database_id)
+    prev = ctx_run or _load_run(prev_run_id, database_id)
+    from lvda.rag import cues
+
+    # tín hiệu JEV của các bước sau đọc câu này với đúng lượt được nối; câu người dùng gõ (shown) vẫn đọc được
+    cues.begin(database_id, prev, question, keep=True)
+    cues.prefetch(question)
+    # thread của checkpointer: theo cuộc hội thoại; lượt lẻ (gọi trực tiếp, kiểm thử) theo chuỗi “Hỏi tiếp” như trước
+    thread_id = thread_id or ((ctx_run or {}).get("interpretation") or {}).get("thread_id") or f"t_{uuid.uuid4().hex[:16]}"
     graph = get_graph()
     cfg = {"configurable": {"thread_id": thread_id}, "recursion_limit": 60}
     memory = None
-    if context_run_id:
-        prev = graph.get_state(cfg)
-        memory = (prev.values or {}).get("turn_memory") if prev else None
+    if ctx_run:
+        from lvda.rag.memory import memory_of
+
+        # bộ nhớ của ĐÚNG lượt được nhắc (lưu kèm lượt đó), không phải của lượt cuối trong thread: câu nối với lượt 2 thì kế
+        # thừa chỉ số, kỳ, bộ lọc của lượt 2. Lượt cũ chưa lưu bộ nhớ thì lấy theo thread như trước
+        memory = memory_of(ctx_run)
+        if memory is None:
+            snap = graph.get_state(cfg)
+            memory = (snap.values or {}).get("turn_memory") if snap else None
     rid = request_id or uuid.uuid4().hex[:12]
     init: AskState = {
         "ctx": {"database_id": database_id, "user_id": user_id, "role": role, "perm_group": perm_group,
                 "perm": {"hide_pii": perm_group != "engineer"}, "metric_id": metric_id, "no_cache": no_cache,
-                "settings": get_settings(database_id), "request_id": rid},
-        "question_raw": question, "turn_memory": memory or {}, "raw_hits": {"__reset__": True},
+                "settings": get_settings(database_id), "request_id": rid, "prev": prev},
+        "question_raw": question, "turn_memory": memory or {}, "turn": {}, "reading": None, "time_ctx": {}, "clarify_time": None, "followup": {"mode": "none"},
+        "flags": [], "lexicon_hits": [], "raw_hits": {"__reset__": True},
         "exemplar_cands": {"__reset__": True}, "attempts": {"__reset__": True}, "trace": {"__reset__": True},
-        "outcome": {}, "repair": None, "rounds": 0, "sql": "", "sql_source": "", "sql_notes": [], "extra_filters": [],
+        "outcome": {}, "repair": None, "rounds": 0, "sql": "", "sql_source": "", "sql_notes": [], "col_labels": {}, "missing_retry": False, "extra_filters": [],
         "metric_match": {}, "values": {}, "result": None, "exec_info": {}, "verdict": {}, "schema_slice": {}, "join_plan": {},
         "exemplars": [], "metric_context": "", "candidates": {}, "retrieved": {}, "intent": {}, "cache": {},
     }
     final = graph.invoke(init, cfg)
     run = _to_run(final, thread_id, rid, t_all)
+    run["conversation_id"] = conversation_id
+    if isinstance(run.get("interpretation"), dict):
+        run["interpretation"]["memory"] = json.loads(json.dumps(final.get("turn_memory") or {}, default=str))
+        if reference:
+            run["interpretation"]["reference"] = reference
+        if shown:
+            run["interpretation"]["understood_as"] = question
+    if shown:
+        run["question"] = shown  # lịch sử giữ câu người dùng gõ; câu đã chạy hiện thành “Hiểu là: …”
+    if preface and isinstance(run.get("answer"), dict):
+        run["answer"]["preface"] = preface  # người dùng chất vấn lượt trước: lời giải thích đứng trước câu trả lời lại
     if persist:
         run = _persist(database_id, user_id, run)
         _enqueue_feedback(final, run)
@@ -703,7 +1611,9 @@ def _to_run(st: dict[str, Any], thread_id: str, rid: str, t_all: float) -> dict[
         c = out["cached_run"]
         run = {k: c.get(k) for k in ("question", "intent", "attempts", "result", "answer", "final_verdict", "final_sql", "status", "input_kind")}
         run["metric"] = c.get("metric")
-        run["interpretation"] = {**(c.get("interpretation") or {}), "thread_id": thread_id, "cache": out["from_cache"]}
+        # “trả lời cho lượt N” của lần chạy được lưu cache thuộc cuộc hội thoại cũ: bỏ đi, lượt này tự ghi tham chiếu của nó
+        run["interpretation"] = {**{k: v for k, v in (c.get("interpretation") or {}).items() if k != "reference"},
+                                 "thread_id": thread_id, "cache": out["from_cache"]}
         run["question"] = st["question_raw"]
         run["answer"] = {**(run.get("answer") or {}), "cache": out["from_cache"]}
     else:
@@ -711,12 +1621,16 @@ def _to_run(st: dict[str, Any], thread_id: str, rid: str, t_all: float) -> dict[
         slots = mm.get("slots") or {}
         attempts = st.get("attempts") or []
         verdict = attempts[-1]["verdict"] if attempts else None
+        if out.get("cap") == "yellow" and verdict == "green":
+            verdict = "yellow"
         chips = [x for x in [(metric or {}).get("name_vi") or ("Ad-hoc (RAG)" if st.get("sql_source") in ("llm", "fix") else None),
                              (slots.get("time") or st["time_ctx"].get("main") or {}).get("label"),
                              f"so với {st['time_ctx']['compare']['label']}" if st["time_ctx"].get("compare") else None,
                              f"theo {DIMENSIONS[slots['dimension']]['label'].lower()}" if slots.get("dimension") else None,
                              *[f"{v['column'].rsplit('.', 1)[-1]} = {v['value']}" for v in (st.get("values") or {}).get("value_links", [])]] if x]
         intent = (st.get("intent") or {}).get("intent")
+        if out.get("status") == "replied":
+            intent = (st.get("turn") or {}).get("label")  # explain | why | chat | other
         kind = {"metric": "metric", "adhoc": "adhoc", "definition": "definition", "out_of_scope": "out_of_scope"}.get(intent, intent)
         if kind == "metric" and mm.get("route") == "rag":
             kind = "adhoc"
@@ -732,9 +1646,41 @@ def _to_run(st: dict[str, Any], thread_id: str, rid: str, t_all: float) -> dict[
                                   "top": slots.get("top"), "chips": chips, "alternatives": mm.get("alternatives", []),
                                   "thread_id": thread_id, "rewritten_question": st.get("rewritten_question"),
                                   "followup": st["followup"]["mode"], "flags": st.get("flags", []), "engine": "graph",
+                                  "turn": {k: (st.get("turn") or {}).get(k) for k in ("label", "p", "adapter", "stage")},
                                   "route": mm.get("route"), "cache": None,
+                                  "reading": {k: v for k, v in ((st.get("reading") or {}).get("fields") or {}).items()} or None,
                                   "filters": slots.get("filters") or [{"column": v["column"], "value": v["value"]}
                                                                       for v in (st.get("values") or {}).get("value_links", [])]}}
+    if out.get("derived"):
+        d = out["derived"]
+        m = d.get("metric")
+        run.update(intent="metric", metric=m, final_verdict=d.get("verdict"), final_sql=None)
+        run["interpretation"].update(kind="metric", metric_id=(m or {}).get("id"), metric_name=(m or {}).get("name_vi"),
+                                     metric_status=(m or {}).get("status"), time=d.get("time"), dimension=d.get("dimension"),
+                                     derived_from=d.get("based_on"), chips=["Tính từ kết quả vừa có"],
+                                     base_table=d.get("base_table"), base_time=d.get("base_time"),
+                                     base_verdict=d.get("base_verdict"),
+                                     compare_table=d.get("compare_table"),
+                                     metric_ids=d.get("metric_ids") or None)
+    if isinstance(run.get("answer"), dict) and run["answer"].get("verdict") and run.get("status") == "replied":
+        # câu trả lời bằng chữ có phán quyết thật (kiểm “A = B / C” bằng SQL chuẩn, chạy thử SQL bỏ bộ lọc qua bộ kiểm)
+        run["final_verdict"] = run["answer"].pop("verdict")
+    def_ids = (run.get("answer") or {}).get("metric_ids")
+    if def_ids and not run.get("metric") and run.get("interpretation") is not None:
+        # lượt hỏi định nghĩa: nhớ chỉ số đang bàn để câu tiếp (“dùng cái nào cho báo cáo”) biết nói về chỉ số nào
+        ms = {m["id"]: m for m in list_metrics(st["ctx"]["database_id"])}
+        run["metric"] = ms.get(def_ids[0])
+        run["interpretation"]["metric_ids"] = def_ids
+    if isinstance(run.get("answer"), dict) and "charts" not in run["answer"]:
+        # biểu đồ mặc định ngay (không LLM) để câu trả lời không phải chờ; còn mẫu khác hợp hơn thì giao diện gọi
+        # /runs/{id}/charts để LLM chọn theo câu hỏi rồi thay vào
+        hint = out.get("chart_hint")
+        run["answer"] = {**run["answer"], "charts": chart.charts_for(run, hint, use_llm=False)}
+        if chart.can_refine(run, hint):
+            run["answer"]["charts_pending"] = True
+            if chart.slim_hint(hint):
+                run["answer"]["chart_hint"] = chart.slim_hint(hint)
+        run["answer"].pop("chart_data", None)  # dữ liệu riêng cho biểu đồ (thác nước của câu “vì sao”) đã nằm trong spec
     llm_steps = [s for s in trace if s.get("kind") == "llm" or s.get("llm")]
     providers = [s.get("provider") for s in llm_steps if s.get("provider")]
     run.update(id="qa_" + uuid.uuid4().hex[:12], request_id=rid, error=None,

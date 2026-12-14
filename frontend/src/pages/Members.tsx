@@ -58,7 +58,7 @@ export function MembersTable({ members, canManage, selfId, act, dbId }: {
                 </td>
                 <td className="p-3">
                   <span className="flex flex-col gap-0.5 whitespace-nowrap text-[12.5px]">
-                    <span className={m.granted_via === "link" ? "text-accent-2" : "text-muted"}>{m.granted_via === "link" ? `link · ${firstName(m.granted_by_name)}` : "trực tiếp"}</span>
+                    <span className={m.granted_via === "link" ? "text-accent-2" : "text-muted"}>{m.granted_via === "link" ? `link của ${firstName(m.granted_by_name)}` : "trực tiếp"}</span>
                     <span className={cx("text-[12px]", m.expired ? "text-bad" : "text-muted")}>
                       {m.expired ? `đã hết hạn ${fmtDay(m.expires_at!)}` : m.expires_at ? `hết hạn ${fmtDay(m.expires_at)}` : "không hết hạn"}
                     </span>
@@ -129,7 +129,6 @@ export function LinksPanel({ links, dbId, act }: { links: LinkRow[]; dbId: numbe
       <div className="overflow-x-auto rounded-[10px] border border-line bg-surface">
         <div className="flex flex-wrap items-baseline gap-2.5 border-b border-line px-[18px] py-3.5">
           <span className="whitespace-nowrap text-[14px] font-semibold">Link đang hiệu lực</span>
-          <span className="font-mono text-[12px] text-dim">{active.length}</span>
           <span className="flex-1" />
           {old > 0 && <button onClick={() => setShowOld(!showOld)} className="whitespace-nowrap text-[12.5px] text-accent-2 hover:underline">{showOld ? "Ẩn link cũ" : `Hiện ${old} link cũ`}</button>}
         </div>

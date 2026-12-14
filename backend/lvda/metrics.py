@@ -5,7 +5,7 @@ from __future__ import annotations
 import yaml
 
 from lvda import db
-from lvda.catalog import get_catalog
+from lvda.catalog import catalog_for
 from lvda.verifier import metric_analysis, verify
 
 REQUIRED_FIELDS = ["id", "name_vi", "canonical_sql", "time_column", "format"]
@@ -44,7 +44,7 @@ def metric_detail(database_id: int, metric_id: str) -> dict | None:
     m = get_metric(database_id, metric_id)
     if not m:
         return None
-    cat = get_catalog()
+    cat = catalog_for(database_id)
     an = metric_analysis(m, cat)
     versions = db.fetch_all(
         """SELECT v.version, v.created_at, u.name AS created_by, v.yaml FROM app.metric_versions v
@@ -77,7 +77,7 @@ def validate_yaml(text: str, database_id: int) -> tuple[dict | None, list[str]]:
     spec.setdefault("assumptions", [])
     spec.setdefault("required_filters", [])
     spec["status"] = "certified"  # để tự kiểm SQL chuẩn như một chỉ số đã chứng nhận
-    res = verify(spec["canonical_sql"], get_catalog(), spec)
+    res = verify(spec["canonical_sql"], catalog_for(database_id), spec)
     bad = [f for f in res["findings"] if f["severity"] in ("high", "medium")]
     if res["verdict"] == "blocked":
         errors.append(f"SQL chuẩn bị chặn: {res['blocked_reason']}")
@@ -115,7 +115,7 @@ def certify(database_id: int, metric_id: str, user_id: int) -> None:
     db.execute(
         "UPDATE app.metrics SET status = 'certified', certified_by = %s, certified_at = now(), updated_at = now(), "
         "fingerprint_hash = %s, stale_reason = NULL WHERE database_id = %s AND id = %s",
-        (user_id, fingerprint_hash(m) if m else None, database_id, metric_id))
+        (user_id, fingerprint_hash(m, database_id) if m else None, database_id, metric_id))
 
 
 def deprecate(database_id: int, metric_id: str) -> None:
@@ -198,7 +198,7 @@ def run_certified(database_id: int, metric_id: str, start: str | None = None, en
     """MCP-04: chạy SQL chuẩn của một chỉ số đã chứng nhận với tham số đã kiểm (không nhận SQL tự do)."""
     import re
 
-    from lvda.agent import mock_llm
+    from lvda.agent import metric_sql
     from lvda.agent.nlu import DIMENSIONS
 
     m = get_metric(database_id, metric_id)
@@ -209,10 +209,10 @@ def run_certified(database_id: int, metric_id: str, start: str | None = None, en
             raise ValueError("Ngày phải có dạng YYYY-MM-DD.")
     if dimension is not None and dimension not in DIMENSIONS:
         raise ValueError(f"Chiều chia phải là một trong: {', '.join(DIMENSIONS)}.")
-    if dimension and not mock_llm.supports(m, dimension):
+    if dimension and not metric_sql.supports(m, dimension):
         raise ValueError(f"Chưa hỗ trợ chia {metric_id} theo {dimension}.")
     interp: dict = {"dimension": dimension, "top": {"n": max(1, min(int(top), 100)), "order": "desc"} if top else None}
     if start or end:
         interp["time"] = {"start": start or "2016-01-01", "end": end or "2019-01-01", "label": f"{start} → {end}"}
-    sql = mock_llm.reference_sql(m, interp)
+    sql = metric_sql.reference_sql(m, interp)
     return {"metric_id": metric_id, "sql": sql, **db.run_readonly(sql, max_rows=200)}

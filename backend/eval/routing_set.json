@@ -1,0 +1,22 @@
+[
+ {"q": "Có bao nhiêu người bán có trên 10 đơn năm 2017", "intent": "adhoc"},
+ {"q": "khách hàng nào mua nhiều hơn 3 lần", "intent": "adhoc"},
+ {"q": "số đơn có giá trị trên 500 BRL ở SP", "intent": "adhoc"},
+ {"q": "tỉ lệ đơn dùng voucher và trả góp cùng lúc", "intent": "adhoc"},
+ {"q": "bang nào có nhiều người bán nhưng ít đơn nhất", "intent": "adhoc"},
+ {"q": "sản phẩm nào bị đánh giá 1 sao nhiều nhất", "intent": "adhoc"},
+ {"q": "thời gian giao trung bình của đơn bị trễ", "intent": "adhoc"},
+ {"q": "bao nhiêu đơn chưa được giao sau 30 ngày", "intent": "adhoc"},
+ {"q": "tháng trước bán được bao nhiêu tiền", "intent": "metric"},
+ {"q": "tiền thu về năm ngoái", "intent": "metric"},
+ {"q": "khách mua bao nhiêu đơn mỗi người", "intent": "metric"},
+ {"q": "giá trị trung bình một giỏ hàng", "intent": "metric"},
+ {"q": "doanh thu gộp tính thế nào", "intent": "definition"},
+ {"q": "cột nào lưu ngày đặt hàng", "intent": "definition"},
+ {"q": "chỉ số GMV lấy dữ liệu từ bảng nào", "intent": "definition"},
+ {"q": "chào bạn", "intent": "out_of_scope"},
+ {"q": "viết giúp mình một bài thơ về mùa thu", "intent": "out_of_scope"},
+ {"q": "thủ đô của Brazil là gì", "intent": "out_of_scope"},
+ {"q": "giá bitcoin hôm nay", "intent": "out_of_scope"},
+ {"q": "bạn là ai", "intent": "out_of_scope"}
+]

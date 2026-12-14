@@ -19,7 +19,7 @@ import re
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -54,6 +54,10 @@ class SourceError(Exception):
 
 class Busy(Exception):
     pass
+
+
+class Cancelled(Exception):
+    """Người dùng bấm hủy giữa chừng: bỏ dở bảng đang chép (giao dịch của bảng được hoàn tác)."""
 
 
 # ---------------------------------------------------------------- chuỗi kết nối: mã hóa khi lưu, không bao giờ trả ra
@@ -236,6 +240,10 @@ class Source:
     def count(self, table: str) -> int:
         return int(self._rows(f"SELECT count(*) FROM {self.fq(table)}", [])[0][0])
 
+    def change_marks(self) -> dict[str, dict[str, Any]]:
+        """Bộ đếm thay đổi của từng bảng, để bỏ qua bảng không đổi. Nguồn không có bộ đếm tin được thì trả rỗng."""
+        return {}
+
     def batches(self, table: str, cols: list[str], keys: list[str], cursor: str | None, low: Any,
                 size: int = BATCH) -> Iterator[list[tuple[Any, ...]]]:
         """Đọc theo trang: ORDER BY (mốc, khóa) và lấy tiếp sau dòng cuối của trang trước (keyset, không OFFSET)."""
@@ -304,6 +312,30 @@ class PgSource(Source):
 
     def q(self, name: str) -> str:
         return '"' + name.replace('"', '""') + '"'
+
+    def change_marks(self) -> dict[str, dict[str, Any]]:
+        """Bộ đếm thêm / sửa / xóa và số dòng hiện có của mọi bảng trong schema (pg_stat_user_tables), một lượt đi về.
+        n_live_tup bắt được cả TRUNCATE (không làm tăng n_tup_del); stats_reset đổi khi bộ đếm bị đặt lại.
+        Bản sao chỉ đọc (standby) không đếm thay đổi phát lại từ primary: trả rỗng để không bao giờ bỏ qua nhầm."""
+        rows = self._rows(
+            """SELECT s.relname, s.n_tup_ins, s.n_tup_upd, s.n_tup_del, s.n_live_tup, pg_is_in_recovery(),
+                      (SELECT stats_reset FROM pg_stat_database WHERE datname = current_database())::text
+               FROM pg_stat_user_tables s WHERE s.schemaname = %s""", [self.schema])
+        if not rows or rows[0][5]:
+            return {}
+        return {str(r[0]): {"ins": int(r[1]), "upd": int(r[2]), "del": int(r[3]), "live": int(r[4]), "reset": r[6]} for r in rows}
+
+    def copy_out(self, table: str, cols: list[str], limit: int | None = None) -> Iterator[bytes]:
+        """Cả bảng trong một lệnh COPY … TO STDOUT dạng text: một lượt đi về, một snapshot, không phân trang, không sắp xếp.
+        Dữ liệu đi thẳng sang COPY … FROM STDIN ở đích, không đổi thành đối tượng Python từng dòng."""
+        if not getattr(self, "_untimed", False):  # bảng lớn có thể chép lâu hơn giới hạn 2 phút của câu đọc thường
+            self.conn.execute("SET statement_timeout = 0; SET DateStyle = ISO, YMD; SET IntervalStyle = postgres; SET extra_float_digits = 3")
+            self._untimed = True
+        sel = ", ".join(self.q(c) for c in cols)
+        query = f"SELECT {sel} FROM {self.fq(table)}" + (f" LIMIT {int(limit)}" if limit else "")
+        with self.conn.cursor().copy(f"COPY ({query}) TO STDOUT") as cp:
+            for block in cp:
+                yield bytes(block)
 
     def server(self) -> str:
         v = self.conn.info.server_version
@@ -975,57 +1007,230 @@ def start(database_id: int, trigger: str, full: bool = False, user_id: int | Non
     return int(run_id)
 
 
+def cancel(database_id: int) -> int | None:
+    """Đánh dấu lần chạy đang diễn ra của nguồn là cần hủy. Luồng chép tự thấy khi xong một trang dữ liệu.
+    Trả id lần chạy, hoặc None nếu không có gì đang chạy."""
+    row = db.execute("UPDATE app.sync_runs SET cancel_requested = true WHERE database_id = %s AND status = 'running' RETURNING id",
+                     (database_id,))
+    return int(row["id"]) if row else None
+
+
+def _cancel_asked(run_id: int) -> bool:
+    row = db.fetch_one("SELECT cancel_requested FROM app.sync_runs WHERE id = %s", (run_id,))
+    return bool(row and row["cancel_requested"])
+
+
+SYNC_WORKERS = max(1, int(os.getenv("LVDA_SYNC_WORKERS", "16")))
+CATALOG_EVERY = 15.0   # giây giữa hai lần crawl lại catalog trong lúc chép
+PROGRESS_EVERY = 1.0   # giây giữa hai lần ghi tiến độ (giao diện hỏi lại mỗi giây)
+
+
+def _meta_conn() -> psycopg.Connection[Any]:
+    """Kết nối riêng của một luồng chép tới DB của LVDA để ghi trạng thái bảng (autocommit, mở một lần cho cả lần chạy)."""
+    return psycopg.connect(config.OWNER_DSN, autocommit=True)
+
+
 def _run(run_id: int, database_id: int, full: bool) -> None:
+    """Một lần đồng bộ. Nhiều bảng chép song song (LVDA_SYNC_WORKERS luồng, mỗi luồng một kết nối nguồn, một kết nối đích):
+    nguồn ở xa thì thời gian chủ yếu là độ trễ mỗi lượt đi về, không phải lượng dữ liệu.
+    Luồng chính gom tiến độ của mọi luồng, ghi xuống mỗi giây một lần và đọc cờ hủy; luồng chép không chạm vào dòng sync_runs."""
     t0 = time.perf_counter()
     results: list[dict[str, Any]] = []
+    running: dict[str, dict[str, Any]] = {}  # bảng đang chép -> tiến độ hiện tại
+    lock = threading.Lock()
+    stop = threading.Event()      # ngừng nhận bảng mới (hủy, hoặc hết bảng)
+    cancel = threading.Event()    # người dùng đã bấm hủy
+    current: list[str | None] = [None]
+    errors: list[str] = []
     error = None
     try:
         s = db.fetch_one("SELECT kind, dsn_enc, source_schema, target_schema, lookback_minutes FROM app.sources WHERE database_id = %s",
                          (database_id,))
         assert s is not None
-        picks = db.fetch_all("""SELECT name, keys, cursor_column, watermark FROM app.source_tables
-                                WHERE database_id = %s AND enabled ORDER BY name""", (database_id,))
-        src = open_source(s["kind"], decrypt(s["dsn_enc"]), s["source_schema"])
+        picks = db.fetch_all("""SELECT name, keys, cursor_column, watermark, last_status, change_mark, source_rows, target_rows
+                                FROM app.source_tables WHERE database_id = %s AND enabled ORDER BY name""", (database_id,))
+        dsn = decrypt(s["dsn_enc"])
+        # mở sẵn kết nối cho các luồng chép trong lúc luồng chính đọc danh sách bảng (mỗi kết nối tới nguồn ở xa mất vài giây)
+        pool: list[Source] = []
+
+        def preopen() -> None:
+            try:
+                opened = open_source(s["kind"], dsn, s["source_schema"])
+            except Exception as e:  # thiếu một kết nối thì chạy ít luồng hơn, không hỏng cả lần chạy
+                log.warning("sync %s: không mở thêm được kết nối nguồn: %s", run_id, e)
+                return
+            with lock:
+                pool.append(opened)
+
+        openers = [threading.Thread(target=preopen, daemon=True) for _ in range(max(0, min(SYNC_WORKERS, len(picks)) - 1))]
+        for t in openers:
+            t.start()
+        src = open_source(s["kind"], dsn, s["source_schema"])
         try:
             infos = {t.name: t for t in src.tables()}
             fks = src.foreign_keys()
+            # dấu thay đổi đọc trước khi chép: thay đổi xảy ra trong lúc chép sẽ làm lệch dấu, lần sau chép lại (không bao giờ sót)
+            marks = src.change_marks()
+            picks = [{**p, "mark": _change_mark(marks.get(p["name"]), infos.get(p["name"]), p)} for p in picks]
             with psycopg.connect(config.OWNER_DSN, autocommit=False) as conn:
                 conn.execute(f"CREATE SCHEMA IF NOT EXISTS {_qi(s['target_schema'])}")
                 conn.execute(f"GRANT USAGE ON SCHEMA {_qi(s['target_schema'])} TO lvda_reader")
                 conn.commit()
-                names = [p["name"] for p in picks]
-                # kế hoạch chép: giao diện vẽ tiến độ từng bảng (số dòng ở nguồn là ước tính của database, chưa đếm)
-                plan = [{"table": n, "estimate": infos[n].rows_estimate if n in infos else None} for n in names]
-                db.execute("UPDATE app.sync_runs SET plan = %s WHERE id = %s", (db.jsonb(plan), run_id))
-                last_refresh = 0.0
-                for i, p in enumerate(picks):
-                    db.execute("UPDATE app.sync_runs SET current_table = %s, tables = %s WHERE id = %s",
-                               (p["name"], db.jsonb(results), run_id))
-                    results.append(_sync_table(conn, src, s, p, infos.get(p["name"]), full, run_id, results, database_id))
-                    # bảng chép xong là xem được ngay ở tab Dữ liệu: crawl lại catalog sau bảng đầu, rồi tối đa 5 giây một lần
-                    if i < len(picks) - 1 and time.perf_counter() - last_refresh >= 5:
+            names = [p["name"] for p in picks]
+            # kế hoạch chép: giao diện vẽ tiến độ từng bảng (số dòng ở nguồn là ước tính của database, chưa đếm)
+            plan = [{"table": n, "estimate": infos[n].rows_estimate if n in infos else None} for n in names]
+            db.execute("UPDATE app.sync_runs SET plan = %s WHERE id = %s", (db.jsonb(plan), run_id))
+            # bảng lớn trước: tránh cảnh bảng lớn nhất bắt đầu sau cùng rồi một luồng chạy một mình
+            queue = sorted(picks, key=lambda p: -((infos[p["name"]].rows_estimate or 0) if p["name"] in infos else 0))
+
+            def report(res: dict[str, Any]) -> bool:
+                """Luồng chép báo tiến độ (chỉ ghi vào bộ nhớ); trả True nếu người dùng đã bấm hủy."""
+                with lock:
+                    running[res["table"]] = {**res, "status": "running"}
+                return cancel.is_set()
+
+            def worker(wsrc: Source) -> None:
+                try:
+                    with psycopg.connect(config.OWNER_DSN, autocommit=False) as wconn, _meta_conn() as meta:
+                        while not stop.is_set():
+                            with lock:
+                                if not queue:
+                                    return
+                                p = queue.pop(0)
+                                current[0] = p["name"]
+                                running[p["name"]] = {"table": p["name"], "mode": "full", "read": 0, "inserted": 0,
+                                                      "updated": 0, "status": "running"}
+                            try:
+                                r = _sync_table(wconn, wsrc, s, p, infos.get(p["name"]), full, database_id, report, meta)
+                            except Cancelled:  # bảng đang chép đã được hoàn tác: không ghi vào kết quả, mốc giữ nguyên
+                                with lock:
+                                    running.pop(p["name"], None)
+                                stop.set()
+                                return
+                            with lock:
+                                running.pop(p["name"], None)
+                                results.append(r)
+                except Exception as e:  # luồng hỏng kết nối: các luồng khác vẫn chạy tiếp
+                    log.warning("sync %s worker: %s", run_id, e)
+                    with lock:
+                        errors.append(str(e) if isinstance(e, SourceError) else f"{type(e).__name__}: {e}")
+                finally:
+                    if wsrc is not src:
+                        wsrc.close()
+
+            if _cancel_asked(run_id):  # bấm hủy ngay khi vừa bắt đầu: không chép bảng nào
+                cancel.set()
+                stop.set()
+            for t in openers:
+                t.join()
+            with lock:
+                sources_ = [src, *pool]
+                pool.clear()
+            threads = [threading.Thread(target=worker, args=(w,), daemon=True, name=f"sync-{database_id}-{i}")
+                       for i, w in enumerate(sources_)]
+            for t in threads:
+                t.start()
+            # luồng chính: ghi tiến độ, đọc cờ hủy, crawl lại catalog định kỳ để bảng chép xong xem được ngay ở tab Dữ liệu
+            last_refresh = 0.0
+            with _meta_conn() as meta:
+                while True:
+                    alive = any(t.is_alive() for t in threads)
+                    with lock:
+                        snapshot = [*results, *running.values()]
+                        cur_table = current[0]
+                    if alive:
+                        row = meta.execute("UPDATE app.sync_runs SET tables = %s, current_table = %s WHERE id = %s RETURNING cancel_requested",
+                                           (db.jsonb(snapshot), cur_table, run_id)).fetchone()
+                        if row and row[0] and not cancel.is_set():
+                            cancel.set()
+                            stop.set()
+                    if not alive:
+                        break
+                    if results and time.perf_counter() - last_refresh >= CATALOG_EVERY:
                         _refresh_catalog(database_id, s["target_schema"], names, infos, fks)
                         last_refresh = time.perf_counter()
+                    for t in threads:
+                        t.join(timeout=PROGRESS_EVERY / len(threads))
             _refresh_catalog(database_id, s["target_schema"], names, infos, fks)
+            if not results and errors and not cancel.is_set():
+                error = errors[0]
         finally:
             src.close()
+            for t in openers:  # lỗi trước khi chia việc: đóng các kết nối đã mở sẵn
+                t.join()
+            for extra in pool:
+                extra.close()
     except Exception as e:  # lỗi kết nối, giải mã... ghi vào lần chạy, không làm sập luồng nền
         log.exception("sync %s failed", run_id)
         error = str(e) if isinstance(e, SourceError) else f"{type(e).__name__}: {e}"
+    cancelled = cancel.is_set()
+    results.sort(key=lambda r: r["table"])
     failed = [r for r in results if r["status"] == "failed"]
-    status = "failed" if error or (results and len(failed) == len(results)) else "partial" if failed else "ok"
+    status = ("failed" if error or (results and len(failed) == len(results)) else "cancelled" if cancelled
+              else "partial" if failed else "ok")
     db.execute("""UPDATE app.sync_runs SET status = %s, tables = %s, error = %s, current_table = NULL, finished_at = now(), ms = %s
                   WHERE id = %s""", (status, db.jsonb(results), error, int((time.perf_counter() - t0) * 1000), run_id))
     log.info(json.dumps({"event": "sync", "run": run_id, "database_id": database_id, "status": status,
-                         "read": sum(r.get("read", 0) for r in results)}))
+                         "read": sum(r.get("read", 0) for r in results), "workers": SYNC_WORKERS}))
+    if status in ("ok", "partial"):
+        threading.Thread(target=_after_sync, args=(database_id,), name=f"after-sync-{database_id}", daemon=True).start()
+
+
+def _after_sync(database_id: int) -> None:
+    """Dữ liệu vừa đổi: tính lại khoảng thời gian và dựng sẵn chỉ mục hỏi đáp để câu hỏi đầu tiên không phải chờ."""
+    from lvda import profile
+    from lvda.rag.index import ensure_index
+
+    profile.invalidate(database_id)
+    try:
+        ensure_index(database_id)
+    except Exception:  # noqa: BLE001
+        log.exception("index after sync %s", database_id)
+
+
+def _forget_watermark_if_rebuilt(meta: psycopg.Connection[Any], database_id: int, name: str, rebuilt: bool) -> None:
+    """Bảng đích vừa được dựng lại (đã commit, còn trống) mà chép dở: xóa mốc để lần sau chép lại từ đầu,
+    không đọc tăng dần từ mốc cũ rồi thiếu dòng."""
+    if rebuilt:
+        meta.execute("UPDATE app.source_tables SET watermark = NULL WHERE database_id = %s AND name = %s", (database_id, name))
+
+
+def _change_mark(stats: dict[str, Any] | None, info: TableInfo | None, p: dict[str, Any]) -> dict[str, Any] | None:
+    """Dấu của bảng = bộ đếm thay đổi ở nguồn + băm cấu trúc (cột, kiểu, khóa, cột mốc): đổi cột mà không đổi dữ liệu cũng phải chép lại."""
+    if stats is None or info is None:
+        return None
+    shape = json.dumps([[c.name, c.type] for c in info.columns] + [list(p["keys"] or []), p["cursor_column"]], ensure_ascii=False)
+    return {**stats, "shape": hashlib.sha1(shape.encode()).hexdigest()[:16]}
+
+
+def _unchanged(p: dict[str, Any], full: bool, rebuilt: bool) -> bool:
+    """Bỏ qua bảng khi chắc chắn không có gì mới: dấu khớp lần trước, lần trước thành công, bảng đích còn nguyên,
+    bảng tăng dần đã có mốc, và không phải lần làm mới toàn bộ."""
+    mark = p.get("mark")
+    return (not full and not rebuilt and mark is not None and p.get("change_mark") == mark and p.get("last_status") == "ok"
+            and (not (p["cursor_column"] and p["keys"]) or p["watermark"] is not None))
+
+
+def _copy_passthrough_ok(src: Source, cols: list[Column]) -> bool:
+    """Chép thẳng luồng COPY dạng text được khi nguồn là Postgres và kiểu ở đích đọc được đúng chữ mà nguồn in ra:
+    cùng kiểu, hoặc đích là text, hoặc json/jsonb (không phải mảng) sang jsonb."""
+    if not isinstance(src, PgSource):
+        return False
+    for c in cols:
+        base = re.sub(r"\(.*?\)", "", c.type).strip()
+        if c.target == c.type or c.target == "text" or (c.target == "jsonb" and base in ("json", "jsonb")):
+            continue
+        return False
+    return True
 
 
 def _sync_table(conn: psycopg.Connection[Any], src: Source, s: dict[str, Any], p: dict[str, Any], info: TableInfo | None,
-                full: bool, run_id: int, done: list[dict[str, Any]], database_id: int) -> dict[str, Any]:
+                full: bool, database_id: int, report: Callable[[dict[str, Any]], bool], meta: psycopg.Connection[Any]) -> dict[str, Any]:
     t0 = time.perf_counter()
     name, keys, cursor = p["name"], list(p["keys"] or []), p["cursor_column"]
     res: dict[str, Any] = {"table": name, "mode": "incremental" if cursor and keys else "full", "read": 0, "inserted": 0,
                            "updated": 0, "from": wm_label(p["watermark"]), "to": None, "status": "ok"}
+    rebuilt = False
     try:
         if info is None:
             raise SourceError("Bảng không còn ở nguồn (đã đổi tên hoặc bị xóa).")
@@ -1033,7 +1238,14 @@ def _sync_table(conn: psycopg.Connection[Any], src: Source, s: dict[str, Any], p
             raise SourceError("Khóa hoặc cột mốc không còn ở nguồn.")
         cols = info.columns
         rebuilt = ensure_table(conn, s["target_schema"], info, cols, keys)
-        conn.commit()
+        conn.commit()  # bảng đã dựng lại được ghi thẳng, không nằm trong giao dịch chép bên dưới
+        if _unchanged(p, full, rebuilt):  # không lượt nào tới nguồn cho bảng này
+            src_rows, tgt_rows = p.get("source_rows"), p.get("target_rows")
+            res.update(mode="unchanged", to=res["from"], source_rows=src_rows, target_rows=tgt_rows,
+                       drift=(tgt_rows - src_rows) if src_rows is not None and tgt_rows is not None else None)
+            meta.execute("UPDATE app.source_tables SET last_synced_at = now() WHERE database_id = %s AND name = %s", (database_id, name))
+            res["ms"] = int((time.perf_counter() - t0) * 1000)
+            return res
         incremental = res["mode"] == "incremental" and not full and not rebuilt and p["watermark"] is not None
         if not incremental:
             res["mode"] = "full" if not (cursor and keys) else "initial" if p["watermark"] is None else "refresh"
@@ -1041,34 +1253,62 @@ def _sync_table(conn: psycopg.Connection[Any], src: Source, s: dict[str, Any], p
         names = [c.name for c in cols]
         wm = wm_load(p["watermark"]) if incremental else None
         ci = names.index(cursor) if cursor else None
+        target = f"{_qi(s['target_schema'])}.{_qi(name)}"
         with conn.transaction():
             if not incremental:  # làm mới toàn bộ trong một giao dịch: người đọc chờ tới lúc xong, không bao giờ thấy bảng trống
-                conn.execute(f"TRUNCATE {_qi(s['target_schema'])}.{_qi(name)}")
-            for rows in src.batches(name, names, keys, cursor if incremental else None, low, BATCH if incremental else BATCH * 4):
-                ins, upd = write_batch(conn, s["target_schema"], name, cols, keys, rows, fresh=not incremental)
-                res["read"] += len(rows)
-                res["inserted"] += ins
-                res["updated"] += upd
-                if ci is not None:
-                    top = max((r[ci] for r in rows if r[ci] is not None), default=None)
-                    if top is not None and (wm is None or top > wm):
-                        wm = top
-                db.execute("UPDATE app.sync_runs SET tables = %s WHERE id = %s",
-                           (db.jsonb([*done, {**res, "status": "running"}]), run_id))
+                conn.execute(f"TRUNCATE {target}")
+            if not incremental and _copy_passthrough_ok(src, cols):
+                # Postgres → Postgres: một lệnh COPY ở nguồn đổ thẳng vào COPY ở đích, mỗi dòng là một dòng chữ
+                assert isinstance(src, PgSource)
+                last = time.perf_counter()
+                with conn.cursor().copy(f"COPY {target} ({', '.join(_qi(n) for n in names)}) FROM STDIN") as cp:
+                    for block in src.copy_out(name, names, None if keys else MAX_NOKEY_ROWS + 1):
+                        cp.write(block)
+                        res["read"] += block.count(b"\n")
+                        if time.perf_counter() - last >= 0.5:
+                            last = time.perf_counter()
+                            if report(res):
+                                raise Cancelled()  # thoát khỏi with: COPY bị bỏ, giao dịch của bảng được hoàn tác
+                if not keys and res["read"] > MAX_NOKEY_ROWS:
+                    raise SourceError(f"Bảng {name} không có khóa chính và có hơn {MAX_NOKEY_ROWS:,} dòng: chưa chép được.")
+                res["inserted"] = res["read"]
+                if cursor:
+                    wm = conn.execute(f"SELECT max({_qi(cursor)}) FROM {target}").fetchone()[0]
+            else:
+                for rows in src.batches(name, names, keys, cursor if incremental else None, low, BATCH if incremental else BATCH * 4):
+                    ins, upd = write_batch(conn, s["target_schema"], name, cols, keys, rows, fresh=not incremental)
+                    res["read"] += len(rows)
+                    res["inserted"] += ins
+                    res["updated"] += upd
+                    if ci is not None:
+                        top = max((r[ci] for r in rows if r[ci] is not None), default=None)
+                        if top is not None and (wm is None or top > wm):
+                            wm = top
+                    if report(res):
+                        raise Cancelled()  # thoát khỏi with: giao dịch của bảng bị hoàn tác
         conn.commit()
         res["to"] = wm_label(wm_dump(wm))
-        source_rows = src.count(name)
-        target_rows = conn.execute(f"SELECT count(*) FROM {_qi(s['target_schema'])}.{_qi(name)}").fetchone()[0]
-        conn.commit()
+        if incremental:  # chỉ đọc phần mới: phải đếm cả hai phía để thấy lệch (nguồn có xóa dòng)
+            source_rows = src.count(name)
+            target_rows = conn.execute(f"SELECT count(*) FROM {target}").fetchone()[0]
+            conn.commit()
+        else:  # vừa đọc hết bảng và chép vào bảng đích vừa làm trống: số dòng hai phía chính là số dòng đã đọc,
+            source_rows = target_rows = res["read"]  # không tốn thêm một lượt count(*) tới nguồn
         res.update(source_rows=source_rows, target_rows=target_rows, drift=target_rows - source_rows)
-        db.execute("""UPDATE app.source_tables SET watermark = %s, source_rows = %s, target_rows = %s, last_synced_at = now(),
-                        last_status = 'ok', last_error = NULL WHERE database_id = %s AND name = %s""",
-                   (db.jsonb(wm_dump(wm)) if wm is not None else None, source_rows, target_rows, database_id, name))
+        meta.execute("""UPDATE app.source_tables SET watermark = %s, source_rows = %s, target_rows = %s, last_synced_at = now(),
+                          last_status = 'ok', last_error = NULL, change_mark = %s WHERE database_id = %s AND name = %s""",
+                     (db.jsonb(wm_dump(wm)) if wm is not None else None, source_rows, target_rows,
+                      db.jsonb(p["mark"]) if p.get("mark") else None, database_id, name))
+    except Cancelled:
+        conn.rollback()
+        _forget_watermark_if_rebuilt(meta, database_id, name, rebuilt)
+        raise
     except Exception as e:
         conn.rollback()
+        _forget_watermark_if_rebuilt(meta, database_id, name, rebuilt)
         res.update(status="failed", error=str(e) if isinstance(e, SourceError) else f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}")
-        db.execute("UPDATE app.source_tables SET last_status = 'failed', last_error = %s WHERE database_id = %s AND name = %s",
-                   (res["error"], database_id, name))
+        meta.execute("UPDATE app.source_tables SET last_status = 'failed', last_error = %s WHERE database_id = %s AND name = %s",
+                     (res["error"], database_id, name))
     res["ms"] = int((time.perf_counter() - t0) * 1000)
     return res
 
@@ -1097,6 +1337,21 @@ def _domains_by_prefix(schema: str, names: list[str], infos: dict[str, TableInfo
     return out
 
 
+# Cột dữ liệu cá nhân đoán theo tên (tiếng Anh và tiếng Việt không dấu): viewer sẽ thấy giá trị bị che ở mức dòng.
+PII_NAME = re.compile(r"(^|_)(e?mail|email_address|phone|phone_number|mobile|tel|telephone|address|address_line\d?|street|"
+                      r"full_?name|first_?name|last_?name|middle_?name|ho_?ten|ten_khach|dia_chi|so_dien_thoai|sdt|"
+                      r"national_id|id_number|ssn|passport|cccd|cmnd|tax_code|ma_so_thue|date_of_birth|dob|birth_?date|"
+                      r"ngay_sinh|ip_address|card_number|iban|bank_account)($|_)", re.I)
+
+
+def _pii_columns(database_id: int, schema: str, synced: set[str], infos: dict[str, TableInfo]) -> list[str]:
+    if not infos:  # làm mới catalog không kèm cấu trúc bảng: giữ danh sách cũ
+        row = db.fetch_one("SELECT settings->'warehouse'->'meta'->'pii' AS p FROM app.databases WHERE id = %s", (database_id,))
+        return list((row or {}).get("p") or [])
+    return sorted(f"{schema}.{t}.{c.name}" for t, info in infos.items() if t in synced
+                  for c in info.columns if PII_NAME.search(c.name))
+
+
 def _refresh_catalog(database_id: int, schema: str, names: list[str], infos: dict[str, TableInfo], fks: list[ForeignKey]) -> None:
     """Cập nhật metadata (khóa, quan hệ, mô tả từ comment ở nguồn) rồi crawl lại catalog để tab Dữ liệu thấy ngay."""
     from lvda import explorer
@@ -1111,6 +1366,7 @@ def _refresh_catalog(database_id: int, schema: str, names: list[str], infos: dic
                            "keys": [f"{schema}.{f.child}.{f.child_col}", f"{schema}.{f.parent}.{f.parent_col}"]}
                           for f in fks if f.child in synced and f.parent in synced],
         "domains": _domains_by_prefix(schema, sorted(synced), infos),
+        "pii": _pii_columns(database_id, schema, synced, infos),
     }
     spec = {"schemas": [schema], "source_schemas": [schema], "catalog_only": True, "meta": meta}
     db.execute("UPDATE app.databases SET settings = jsonb_set(settings, '{warehouse}', %s) WHERE id = %s", (db.jsonb(spec), database_id))

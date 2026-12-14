@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import time
 from typing import Any
 
@@ -52,14 +51,9 @@ def verify(sql: str, catalog: Catalog, metric: JSON | None = None, settings: JSO
                 "executable": False, "elapsed_ms": _ms(t0)}
     if g.parse_error or g.tree is None:
         f = rules.apply_settings([rules.finding("V12", "medium", f"Không phân tích được câu SQL: {g.parse_error}", "")], settings)
-        # VER-09: parser bó tay thì nhờ LLM (mô phỏng) đoán nguồn, kèm độ tin cậy; phán quyết tối đa là Vàng.
-        guess = llm_extract_sources(sql)
-        if guess["tables"]:
-            f.append(rules.finding("I06", "info", f"LLM (mô phỏng) suy ra nguồn: {', '.join(guess['tables'])} "
-                                                  f"(độ tin cậy {guess['confidence']:.1f}). Cần người kiểm lại.", ""))
+        # parser bó tay: không đoán nguồn, phán quyết tối đa là Vàng và không chạy
         verdict = "red" if any(x["severity"] == "high" for x in f) else "yellow"
-        return {**base, "verdict": verdict, "blocked_reason": None, "findings": f,
-                "fingerprint": {"tables": guess["tables"], "source": "llm", "confidence": guess["confidence"]} if guess["tables"] else None,
+        return {**base, "verdict": verdict, "blocked_reason": None, "findings": f, "fingerprint": None,
                 "executable": False, "elapsed_ms": _ms(t0)}
 
     an = analyze(g.tree, catalog)
@@ -76,12 +70,6 @@ def verify(sql: str, catalog: Catalog, metric: JSON | None = None, settings: JSO
         "executable": an.ok,
         "elapsed_ms": _ms(t0),
     }
-
-
-def llm_extract_sources(sql: str) -> JSON:
-    """Bản mô phỏng của bước LLM extraction (P-116): tìm bảng sau FROM/JOIN bằng mẫu chữ, độ tin cậy thấp."""
-    tables = sorted({m.lower() for m in re.findall(r"(?:from|join)\s+((?:raw|mart)\.[a-z_][a-z0-9_]*)", sql, re.IGNORECASE)})
-    return {"tables": tables, "confidence": 0.5 if tables else 0.0}
 
 
 def _ms(t0: float) -> float:

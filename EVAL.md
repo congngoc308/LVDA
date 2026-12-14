@@ -25,11 +25,11 @@ as model quality.
 |---|---|
 | Broken SQL caught | 142/142 (100%) — (a) 60/60, (b) 82/82 |
 | False alarms on correct SQL | 0/60 (0%) |
-| Check latency | p50 11.9 ms · p95 17.4 ms · no LLM call |
+| Check latency | p50 11.9 ms, p95 17.4 ms, no LLM call |
 
 Source (b) grows as the agent log grows, so the total drifts by a few cases between runs.
 
-Per rule: V01 2/2 · V02 27/27 · V03 44/44 · V04 11/11 · V05 8/8 · V06 34/34 · V07 12/12 · V08 25/25 · V09 2/2 · V10 2/2 · V11 1/1.
+Per rule: V01 2/2, V02 27/27, V03 44/44, V04 11/11, V05 8/8, V06 34/34, V07 12/12, V08 25/25, V09 2/2, V10 2/2, V11 1/1.
 
 **How to read 100%.** The rules catch *the error classes we already knew about*, because both error sources are
 produced by this project. It says nothing yet about the unusual mistakes of a real model. An earlier run reported one
@@ -57,8 +57,8 @@ table is built to test with a real model: a deterministic checker is stable run 
 type, top-5 categories), 9 out-of-scope questions and 4 definition questions. Each has a category, difficulty, the
 traps it targets and canonical SQL.
 
-Configurations: **A** schema only · **B** + metric and verified-query retrieval · **C** + verifier labels (red is held)
-· **D** + self-fix (≤ 2 rounds).
+Configurations: **A** schema only; **B** + metric and verified-query retrieval; **C** + verifier labels (red is held);
+**D** + self-fix (≤ 2 rounds).
 
 | Model | Config | Correct | Wrong, flagged | Held | Wrong, silent | Accuracy | Avg cost / question |
 |---|---|---|---|---|---|---|---|
@@ -79,8 +79,8 @@ canonical SQL, so D is close to perfect by construction. What the table does sho
 all wrong numbers from reaching the user (silent wrong 80 → 0 for mock-small), and D turns most of the held answers
 back into correct ones at ~1.5× the cost of A.
 
-**First-attempt error taxonomy** (mock-small, D): V06 wrong aggregate 18 · V03 missing filter 17 · V08 wrong time
-column 14 · V05 fan-out 10 · V02 wrong measure 9 · V07 wrong key 9.
+**First-attempt error taxonomy** (mock-small, D): V06 wrong aggregate 18, V03 missing filter 17, V08 wrong time
+column 14, V05 fan-out 10, V02 wrong measure 9, V07 wrong key 9.
 
 ## 4. Understanding and retrieval
 

@@ -37,6 +37,7 @@ export default function App() {
       {/* Hỏi & kiểm; /metrics và /settings mở panel cấu hình agent ngay trên màn hình hỏi */}
       <Route path="/" element={<Protected><Workbench /></Protected>} />
       <Route path="/runs/:runId" element={<Protected><Workbench /></Protected>} />
+      <Route path="/c/:convId" element={<Protected><Workbench /></Protected>} />
       <Route path="/metrics" element={<Protected><Workbench /></Protected>} />
       <Route path="/metrics/:metricId" element={<Protected><Workbench /></Protected>} />
       <Route path="/settings" element={<Protected><Workbench /></Protected>} />
@@ -48,7 +49,6 @@ export default function App() {
       <Route path="/sources/connect" element={<Protected><ConnectPage /></Protected>} />
       <Route path="/connect" element={<Navigate to="/sources/connect" replace />} />
       {/* đường dẫn cũ: giữ để link đã lưu vẫn mở được */}
-      <Route path="/reviews" element={<Navigate to="/eval?queue=1" replace />} />
       <Route path="/members" element={<Navigate to="/share?tab=members" replace />} />
       <Route path="/audit" element={<Navigate to="/share?tab=audit" replace />} />
       <Route path="*" element={<Navigate to="/" replace />} />

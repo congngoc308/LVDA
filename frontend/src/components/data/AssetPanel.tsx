@@ -12,7 +12,7 @@ type Flag = [string, string]; // nhãn, màu chữ
 
 function descFlag(d?: Desc | null): Flag | null {
   if (!d) return null;
-  return d.status === "approved" ? [d.source === "human" ? "người viết" : "đã duyệt", "text-accent-2"] : ["AI viết · chờ duyệt", "text-warn"];
+  return d.status === "approved" ? [d.source === "human" ? "người viết" : "đã duyệt", "text-accent-2"] : ["AI viết, chờ duyệt", "text-warn"];
 }
 
 function DescEditor({ value, onSave }: { value?: Desc | null; onSave: (text: string) => Promise<void> }) {
@@ -44,7 +44,7 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** Thẻ đầu panel: loại · lớp · miền, tên, liên kết ngược (cột → bảng), các dấu hiệu, hành động chính. */
+/** Thẻ đầu panel: loại, lớp, miền, tên, liên kết ngược (cột → bảng), các dấu hiệu, hành động chính. */
 function Head({ kicker, title, sub, flags, action }: { kicker: string; title: string; sub?: ReactNode; flags: (Flag | null | false)[]; action?: ReactNode }) {
   const shown = flags.filter(Boolean) as Flag[];
   return (
@@ -61,10 +61,10 @@ function Head({ kicker, title, sub, flags, action }: { kicker: string; title: st
 function Tabs({ tab, setTab, links }: { tab: Tab; setTab: (t: Tab) => void; links: number }) {
   return (
     <div role="tablist" className="mt-1 flex gap-5 border-b border-line px-1">
-      {([["overview", "Tổng quan", null], ["links", "Liên kết", links]] as [Tab, string, number | null][]).map(([k, l, n]) => (
+      {([["overview", "Tổng quan", null], ["links", "Liên kết", links]] as [Tab, string, number | null][]).map(([k, l]) => (
         <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
           className={cx("flex h-9 items-center gap-1.5 whitespace-nowrap text-[13px]", tab === k ? "text-ink shadow-[inset_0_-2px_0_var(--color-ink)]" : "text-faint hover:text-ink")}>
-          {l}{n !== null && <span className="font-mono text-[11.5px] text-dim">{n}</span>}
+          {l}
         </button>
       ))}
     </div>
@@ -86,8 +86,7 @@ function TrustSection({ t, what }: { t: Trust; what: string }) {
   const q = t.questions;
   return (
     <Section label="Độ tin cậy">
-      {t.catalog_only ? <p className="text-[13px] text-faint">Database này chỉ để duyệt danh mục, agent chưa hỏi trên đó nên chưa có số liệu kiểm định.</p>
-        : q === 0 ? <p className="text-[13px] text-faint">Agent chưa dùng {what} trong câu trả lời nào{t.sql_checks ? ` · ${t.sql_checks} lần kiểm SQL` : ""}.</p> : (
+      {q === 0 ? <p className="text-[13px] text-faint">Agent chưa dùng {what} trong câu trả lời nào{t.sql_checks ? `, có ${t.sql_checks} lần kiểm SQL` : ""}.</p> : (
           <>
             <div className="flex items-baseline gap-2.5">
               <span className="font-mono text-[28px] leading-none text-ink">{Math.round((t.green / q) * 100)}%</span>
@@ -213,7 +212,7 @@ export function AssetPanel({ dbId, eng, focus, sel, maxLayer, metric, onSelect }
     return (
       <Frame tab={tab} setTab={setTab} links={0}
         head={<Head kicker="Chỉ số" title={metric?.name_vi ?? target.id} flags={[metric ? [ok ? "đã chứng nhận" : metric.status, ok ? "text-accent-2" : "text-warn"] : null]}
-          sub={<button onClick={() => nav(`/metrics/${target.id}`)} className="self-start font-mono text-[12px] text-accent-2 hover:underline">{target.id} · mở định nghĩa →</button>} />}>
+          sub={<button onClick={() => nav(`/metrics/${target.id}`)} className="self-start font-mono text-[12px] text-accent-2 hover:underline">Mở định nghĩa {target.id} →</button>} />}>
         {tab === "overview"
           ? <Section label="Mô tả"><span className="text-[13px] leading-[1.65] text-muted">Các cột tính ra chỉ số này đang được làm nổi trên đồ thị.</span></Section>
           : <NoLinks />}
@@ -230,7 +229,7 @@ export function AssetPanel({ dbId, eng, focus, sel, maxLayer, metric, onSelect }
     const links = c.parents.length + sources.length + children.length + c.metrics.length;
     return (
       <Frame tab={tab} setTab={setTab} links={links}
-        head={<Head kicker={`Cột · ${c.type}`} title={c.column} flags={[c.pii && ["PII · viewer thấy bị che", "text-warn"], descFlag(c.description)]}
+        head={<Head kicker={`Cột ${c.type}`} title={c.column} flags={[c.pii && ["PII, viewer thấy bị che", "text-warn"], descFlag(c.description)]}
           sub={<button onClick={() => onSelect({ kind: "table", table: c.table.name })} className="self-start font-mono text-[12px] text-accent-2 hover:underline">← {c.table.name}</button>} />}>
         {tab === "overview" ? (
           <>
@@ -259,7 +258,7 @@ export function AssetPanel({ dbId, eng, focus, sel, maxLayer, metric, onSelect }
   const links = t.relationships.length + metrics.length;
   return (
     <Frame tab={tab} setTab={setTab} links={links}
-      head={<Head kicker={`${t.object === "view" ? "View" : "Bảng"} · ${layerLabel(t.layer, maxLayer)} · ${t.domain_label}`} title={t.name}
+      head={<Head kicker={`${t.object === "view" ? "View" : "Bảng"}, ${layerLabel(t.layer, maxLayer)}, ${t.domain_label}`} title={t.name}
         flags={[t.deprecated && ["ngừng dùng", "text-bad"], t.drafts > 0 ? [`${t.drafts} mô tả chờ duyệt`, "text-warn"] : descFlag(t.description_obj), t.pii > 0 && [`${t.pii} cột PII`, "text-warn"]]}
         action={t.name !== focus && (
           <button onClick={() => nav(tablePath(t.name))} className="mt-1.5 h-8 rounded-md border border-edge text-[13px] text-ink hover:bg-hover">Xem lineage quanh bảng này</button>

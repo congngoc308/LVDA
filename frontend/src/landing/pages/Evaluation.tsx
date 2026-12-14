@@ -10,8 +10,8 @@ const RULES: [string, string, number][] = [
 
 const JUDGE = [
   { name: "Bộ kiểm lineage", recall: "100,0%", fa: "0,0%", same: "100%", cost: "0 USD", ms: "12 ms", ours: true },
-  { name: "LLM chấm · mock-large", recall: "64,8%", fa: "8,3%", same: "74,8%", cost: "0,00063 USD", ms: "~1,8 s" },
-  { name: "LLM chấm · mock-small", recall: "60,3%", fa: "23,9%", same: "48,5%", cost: "0,00004 USD", ms: "~0,7 s" },
+  { name: "LLM chấm (mock-large)", recall: "64,8%", fa: "8,3%", same: "74,8%", cost: "0,00063 USD", ms: "~1,8 s" },
+  { name: "LLM chấm (mock-small)", recall: "60,3%", fa: "23,9%", same: "48,5%", cost: "0,00004 USD", ms: "~0,7 s" },
 ];
 
 type Row = { model: string; cfg: string; ok: number; flagged: number; held: number; silent: number };

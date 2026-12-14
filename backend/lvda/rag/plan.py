@@ -20,17 +20,42 @@ from lvda.rag import decision
 ALPHA, BETA, GAMMA = 0.4, 0.3, 0.5
 
 
-def plan_joins(slice_: dict[str, Any], cat, trust: dict[str, float], measure_hint: set[str]) -> dict[str, Any]:
+def _pick_relations(rels: list[dict[str, Any]], question: str, picks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Hai bảng nối được bằng nhiều khóa (đơn hàng → khách qua người mua hoặc người nhận): đồ thị chỉ giữ được một cạnh
+    mỗi cặp, nên chọn theo câu hỏi qua DecisionPort (cross-encoder, không chắc thì JEV). Không có câu hỏi thì giữ cạnh đầu."""
+    by_pair: dict[frozenset, list[dict[str, Any]]] = {}
+    for r in rels:
+        by_pair.setdefault(frozenset((r["child"], r["parent"])), []).append(r)
+    out = []
+    for group in by_pair.values():
+        if len(group) == 1 or not question:
+            out.append(group[0])
+            continue
+        opts = {str(i): f"{r['keys'][0]} = {r['keys'][1]}" + (f" ({r['description']})" if r.get("description") else "")
+                for i, r in enumerate(group)}
+        d = decision.choose(question, opts, allow_none=False)
+        chosen = group[int(d.choice)] if d.choice is not None else group[0]
+        out.append(chosen)
+        picks.append({"on": opts[str(group.index(chosen))], "p": d.p, "adapter": d.adapter, "options": list(opts.values())})
+    return out
+
+
+def plan_joins(slice_: dict[str, Any], cat, trust: dict[str, float], measure_hint: set[str], question: str = "") -> dict[str, Any]:
     tables = [t["table"] for t in slice_["tables"]]
     slice_cols = {f"{t['table']}.{c['name']}" for t in slice_["tables"] for c in t["columns"]}
     G = nx.Graph()
-    for r in cat.relationships:
+    picks: list[dict[str, Any]] = []
+    in_slice = set(tables)
+    rels = [r for r in cat.relationships if r["child"] in in_slice and r["parent"] in in_slice]
+    rels = _pick_relations(rels, question, picks) + [r for r in cat.relationships if not (r["child"] in in_slice and r["parent"] in in_slice)]
+    for r in rels:
         k0, k1 = r["keys"]
         w = 1.0 - ALPHA * (k0 in slice_cols or k1 in slice_cols) - BETA * max(trust.get(r["child"], 0), trust.get(r["parent"], 0), 0)
         w += GAMMA * (r["child"].split(".")[-1].startswith("fct_") and not r.get("unique_when"))
         G.add_edge(r["child"], r["parent"], w=max(w, 0.05), rel=r)
     terminals = [t for t in tables if t in G]
-    out: dict[str, Any] = {"tables": tables, "edges": [], "fanout": [], "chasm": [], "hints": [], "cte": None, "isolated": []}
+    out: dict[str, Any] = {"tables": tables, "edges": [], "fanout": [], "chasm": [], "hints": [], "cte": None, "isolated": [],
+                           "picks": picks}
     out["isolated"] = [t for t in tables if t not in G and len(tables) > 1]
     if len(terminals) < 2:
         return out

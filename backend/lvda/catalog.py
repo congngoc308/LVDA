@@ -274,6 +274,6 @@ def catalog_for(database_id: int) -> Catalog:
 
 
 def is_catalog_only(database_id: int) -> bool:
-    """Database chỉ để duyệt danh mục (chưa có chỉ số chuẩn, agent chưa hỏi được)."""
+    """Database không phải bộ Olist mẫu (đồng bộ từ nguồn ngoài hoặc seed): không có mart và luật riêng của Olist."""
     spec = warehouse_spec(database_id)
     return bool(spec and spec.get("catalog_only", True))

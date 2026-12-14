@@ -2,12 +2,11 @@
 import { type FormEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
-import { type Stats, SYSTEM_BODIES, type SystemData } from "../components/dashboard/SystemCards";
+import { type HintRow, type Stats, SYSTEM_BODIES, type SystemData } from "../components/dashboard/SystemCards";
 import { EvalReport, type Latest } from "../components/EvalReport";
 import { cx, Drawer, ErrorNote } from "../components/ui";
 import { useSession } from "../session";
-import type { RunLite } from "../types";
-import ReviewsPage from "./Reviews";
+import { decideHint, openMetricDraft } from "../metricDraft";
 
 const DrawerTitle = ({ title, sub }: { title: string; sub?: ReactNode }) => (
   <div><div className="text-[15px] font-semibold">{title}</div><div className="mt-0.5 text-[12px] font-normal text-muted">{sub}</div></div>
@@ -21,11 +20,11 @@ const SIZE_CLASS: Record<Size, string> = {
 
 /** Bố cục cố định. `to` là nơi card dẫn tới khi bấm vào: một trang khác hoặc ngăn kéo trên chính trang này. */
 const CARDS: { id: string; title: string; size: Size; to: string; toLabel: string }[] = [
-  { id: "sys:attention", title: "Cần bạn xử lý", size: "l", to: "/eval?queue=1", toLabel: "Hàng đợi duyệt" },
+  { id: "sys:hints", title: "Gợi ý thêm chỉ số", size: "l", to: "/metrics", toLabel: "Chỉ số chuẩn" },
   { id: "sys:mix", title: "Phán quyết 30 ngày", size: "s", to: "/", toLabel: "Lịch sử câu hỏi" },
   { id: "sys:kpis", title: "Chỉ số vận hành", size: "xl", to: "/eval?report=1", toLabel: "Báo cáo đánh giá" },
   { id: "sys:trend", title: "Xu hướng theo ngày", size: "l", to: "/", toLabel: "Lịch sử câu hỏi" },
-  { id: "sys:funnel", title: "Từ câu hỏi tới con số", size: "s", to: "/eval?queue=1", toLabel: "Câu bị giữ lại" },
+  { id: "sys:funnel", title: "Từ câu hỏi tới con số", size: "s", to: "/", toLabel: "Lịch sử câu hỏi" },
   { id: "sys:rules", title: "Lỗi agent hay mắc", size: "m", to: "/eval?report=1", toLabel: "Báo cáo theo luật" },
   { id: "sys:heatmap", title: "Chỉ số × phán quyết", size: "m", to: "/metrics", toLabel: "Chỉ số chuẩn" },
   { id: "sys:verifier", title: "Độ tin cậy của bộ kiểm định", size: "xl", to: "/eval?report=1", toLabel: "Báo cáo bộ kiểm định" },
@@ -42,18 +41,17 @@ export default function EvaluationPage() {
 
   const [stats, setStats] = useState<Stats | null>(null);
   const [latest, setLatest] = useState<Latest | null>(null);
-  const [queue, setQueue] = useState<RunLite[]>([]);
+  const [hints, setHints] = useState<HintRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [traceId, setTraceId] = useState("");
 
-  const queueParam = params.get("queue");
   const reportOpen = params.has("report");
 
   const load = useCallback(() => {
     if (!db) return;
     api<Stats>(`/db/${db.id}/stats?days=30`).then(setStats).catch((e) => setError(e.message));
     api<Latest>(`/db/${db.id}/eval`).then(setLatest).catch(() => {});
-    api<RunLite[]>(`/db/${db.id}/reviews?status=pending`).then(setQueue).catch(() => {});
+    api<HintRow[]>(`/db/${db.id}/metric-hints`).then(setHints).catch(() => {});
   }, [db]);
   useEffect(load, [load]);
   useEffect(() => {
@@ -72,8 +70,9 @@ export default function EvaluationPage() {
   };
 
   const sys: SystemData = {
-    stats, latest, queue,
-    openQueue: (runId) => setParams({ queue: runId ?? "1" }),
+    stats, latest, hints,
+    onSave: (h) => { if (db) openMetricDraft(db.id, h.run_id, h.shape, navigate).catch((e) => setError(e.message)); },
+    onDismiss: (h) => { if (db) decideHint(db.id, h.shape, "dismissed", h.run_id).then(load).catch((e) => setError(e.message)); },
     openReport: () => setParams({ report: "1" }),
   };
   const go = (to: string) => navigate(to);
@@ -94,7 +93,7 @@ export default function EvaluationPage() {
           <div className="grid grid-cols-12 gap-4">
             {CARDS.map((c) => {
               const Body = SYSTEM_BODIES[c.id];
-              const alert = c.id === "sys:attention" && queue.length > 0;
+              const alert = c.id === "sys:hints" && hints.some((h) => h.proposed);
               return (
                 <section key={c.id} aria-label={c.title} data-card-id={c.id} role="link" tabIndex={0}
                   onClick={(e) => { if (!fromInner(e)) go(c.to); }}
@@ -117,10 +116,6 @@ export default function EvaluationPage() {
         </div>
       </div>
 
-      <Drawer open={queueParam !== null} onClose={() => setParams({})} width={1160}
-        title={<DrawerTitle title="Hàng đợi duyệt" />}>
-        <ReviewsPage embedded initialId={queueParam && queueParam !== "1" ? queueParam : undefined} />
-      </Drawer>
       <Drawer open={reportOpen} onClose={() => setParams({})} width={1080}
         title={<DrawerTitle title="Báo cáo đánh giá chi tiết" />}>
         <EvalReport onChanged={load} />

@@ -100,6 +100,40 @@ ALTER TABLE app.sources ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT
 ALTER TABLE app.sources ADD COLUMN IF NOT EXISTS environment text NOT NULL DEFAULT 'prod'
   CHECK (environment IN ('prod','staging','dev'));
 ALTER TABLE app.sync_runs ADD COLUMN IF NOT EXISTS plan jsonb;
+ALTER TABLE app.sync_runs ADD COLUMN IF NOT EXISTS cancel_requested boolean NOT NULL DEFAULT false;
+ALTER TABLE app.source_tables ADD COLUMN IF NOT EXISTS change_mark jsonb;
+ALTER TABLE app.qa_runs ADD COLUMN IF NOT EXISTS shape text;
+CREATE INDEX IF NOT EXISTS qa_runs_shape ON app.qa_runs (database_id, shape) WHERE shape IS NOT NULL;
+ALTER TABLE app.qa_runs ADD COLUMN IF NOT EXISTS title text;
+ALTER TABLE app.qa_runs ADD COLUMN IF NOT EXISTS pinned_at timestamptz;
+CREATE TABLE IF NOT EXISTS app.llm_keys (
+  database_id int PRIMARY KEY REFERENCES app.databases(id) ON DELETE CASCADE, provider text NOT NULL, model text NOT NULL,
+  key_enc text NOT NULL, key_hint text NOT NULL, updated_by int REFERENCES app.users(id), updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS app.shared_keys (
+  kind text PRIMARY KEY CHECK (kind IN ('llm', 'jev')), provider text, model text, key_enc text NOT NULL, key_hint text NOT NULL,
+  updated_by int REFERENCES app.users(id), updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS app.metric_hints (
+  database_id int NOT NULL REFERENCES app.databases(id) ON DELETE CASCADE, shape text NOT NULL,
+  status text NOT NULL CHECK (status IN ('proposed', 'dismissed', 'saved')), run_id text,
+  decided_by int REFERENCES app.users(id), decided_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (database_id, shape));
+CREATE TABLE IF NOT EXISTS app.jev_keys (
+  database_id int PRIMARY KEY REFERENCES app.databases(id) ON DELETE CASCADE, key_enc text NOT NULL, key_hint text NOT NULL,
+  updated_by int REFERENCES app.users(id), updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS app.turn_examples (
+  text text PRIMARY KEY, label text NOT NULL, source text NOT NULL, p real, created_at timestamptz NOT NULL DEFAULT now());
+-- phiên bản bộ nhãn T1 lúc học: đổi bộ nhãn thì câu học theo bộ cũ không được dùng nữa
+ALTER TABLE app.turn_examples ADD COLUMN IF NOT EXISTS labels_ver text;
+-- cụm chữ thời gian mô hình đã dịch (lần sau giải tại chỗ); database_id NULL = dùng chung
+CREATE TABLE IF NOT EXISTS app.time_phrases (
+  phrase text NOT NULL, ir jsonb NOT NULL, database_id int REFERENCES app.databases(id) ON DELETE CASCADE, source text NOT NULL,
+  request_id text, hits int NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now());
+CREATE UNIQUE INDEX IF NOT EXISTS time_phrases_uq ON app.time_phrases (phrase, coalesce(database_id, 0));
+-- lịch nghiệp vụ: dịp riêng của từng database (mùa cao điểm, năm tài khóa, chiến dịch)
+CREATE TABLE IF NOT EXISTS app.business_calendar (
+  database_id int NOT NULL REFERENCES app.databases(id) ON DELETE CASCADE, key text NOT NULL, name text NOT NULL,
+  aliases text[] NOT NULL DEFAULT '{}', rule jsonb NOT NULL, scope text, updated_by int REFERENCES app.users(id),
+  updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (database_id, key));
 """
 
 USERS = [
@@ -196,7 +230,7 @@ def _seed_app(conn: psycopg.Connection) -> None:
     pw = bcrypt.hashpw(PASSWORD.encode(), bcrypt.gensalt()).decode()
     db_id = conn.execute(
         "INSERT INTO app.databases (name, description) VALUES (%s, %s) RETURNING id",
-        ("Olist · Thương mại điện tử", "Dữ liệu giả lập theo schema Olist (Brazil, 10/2016 – 08/2018)"),
+        ("Olist (Thương mại điện tử)", "Dữ liệu giả lập theo schema Olist (Brazil, 10/2016 – 08/2018)"),
     ).fetchone()[0]
     ids = {}
     for email, name, role, certify in USERS:

@@ -25,6 +25,7 @@ def login(email: str) -> dict:
 def src(sql: str) -> None:
     with psycopg.connect(ADMIN, autocommit=True) as c:
         c.execute(sql)
+    time.sleep(1.2)  # bộ đếm pg_stat_user_tables ghi xuống chậm tối đa ~1 giây: để lần đồng bộ sau thấy được thay đổi
 
 
 def wait(db_id: int, h: dict, timeout: float = 60) -> dict:
@@ -170,9 +171,26 @@ def test_incremental_reads_only_changed_rows(eng, synced):
     s = wait(synced, eng)
     o = last_run(s, "orders")
     assert o["mode"] == "incremental" and o["inserted"] == 1 and o["updated"] == 2 and o["read"] <= 4
-    assert last_run(s, "customers")["inserted"] == 0 and last_run(s, "tags")["mode"] == "full"
+    # bảng không đổi ở nguồn thì bỏ qua hẳn, không đọc lại
+    assert last_run(s, "customers")["mode"] == "unchanged" and last_run(s, "tags")["mode"] == "unchanged"
     row = db.run_readonly(f"SELECT amount FROM src_{synced}.orders WHERE id = 1")["rows"][0][0]
     assert row == 2.5
+
+
+def test_unchanged_tables_are_skipped_until_the_source_changes(eng, synced):
+    client.post(f"/api/db/{synced}/source/sync", json={}, headers=eng)
+    s = wait(synced, eng)
+    assert {last_run(s, t)["mode"] for t in ("customers", "orders", "tags")} == {"unchanged"}
+    assert table(s, "orders")["target_rows"] == 12001  # số dòng giữ như lần trước
+    src("TRUNCATE tags")  # TRUNCATE không làm tăng n_tup_del: phải bắt được qua số dòng hiện có
+    client.post(f"/api/db/{synced}/source/sync", json={}, headers=eng)
+    s = wait(synced, eng)
+    assert last_run(s, "tags")["mode"] == "full" and table(s, "tags")["target_rows"] == 0
+    assert last_run(s, "orders")["mode"] == "unchanged"
+    src("INSERT INTO tags VALUES ('a', 'A'), ('b', 'B'), ('c', 'C')")
+    client.post(f"/api/db/{synced}/source/sync", json={"full": True}, headers=eng)  # làm mới toàn bộ thì không bỏ qua bảng nào
+    s = wait(synced, eng)
+    assert "unchanged" not in {last_run(s, t)["mode"] for t in ("customers", "orders", "tags")}
 
 
 def test_delete_shows_drift_until_full_refresh(eng, synced):
@@ -276,6 +294,23 @@ def test_busy_source_refuses_second_run(eng, synced):
         assert client.post(f"/api/db/{synced}/source/sync", json={}, headers=eng).status_code == 409
     finally:
         db.execute("DELETE FROM app.sync_runs WHERE database_id = %s AND status = 'running'", (synced,))
+
+
+def test_cancel_before_run_keeps_the_copy(eng, synced):
+    assert client.post(f"/api/db/{synced}/source/cancel", headers=eng).status_code == 409  # không có gì đang chạy
+    assert client.post(f"/api/db/{synced}/source/cancel", headers=analyst_headers()).status_code == 403
+    run_id = db.fetch_one("INSERT INTO app.sync_runs (database_id, trigger, status) VALUES (%s, 'manual', 'running') RETURNING id",
+                          (synced,))["id"]
+    try:
+        assert client.post(f"/api/db/{synced}/source/cancel", headers=eng).json()["run_id"] == run_id
+        before = db.fetch_one(f"SELECT count(*) AS n FROM src_{synced}.orders")["n"]
+        sources._run(run_id, synced, True)  # làm mới toàn bộ: nếu không hủy thì bảng đã bị làm trống
+        row = db.fetch_one("SELECT status, tables FROM app.sync_runs WHERE id = %s", (run_id,))
+        assert row["status"] == "cancelled" and row["tables"] == []
+        assert db.fetch_one(f"SELECT count(*) AS n FROM src_{synced}.orders")["n"] == before
+        assert client.get(f"/api/db/{synced}/source", headers=eng).json()["running"] is None
+    finally:
+        db.execute("DELETE FROM app.sync_runs WHERE id = %s", (run_id,))
 
 
 def test_disconnect_needs_exact_name_then_removes_everything(eng, synced):

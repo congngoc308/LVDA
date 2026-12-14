@@ -1,14 +1,14 @@
 ﻿import { CheckCircle2, Circle, ClipboardPaste, Copy, Eye, EyeOff, Loader2, RotateCw, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, apiStream } from "../api";
-import { CopyProgress } from "../components/SyncPanel";
-import { TablePicker } from "../components/TablePicker";
+import { FirstSyncView, firstSyncPath, initialRun, markFirstSyncSeen, readTracked, trackFirstSync } from "../components/FirstSync";
+import { ChooseTables, summarize } from "../components/ChooseTables";
 import { Button, cx, ErrorNote } from "../components/ui";
 import { useSession } from "../session";
 import {
-  attention, buildDsn, type CheckResult, type CheckStep, cleanConnection, randomPassword, readOnlyRoleSql, type ConnFields, DEFAULT_PORT, defaultPicks, ENV_LABEL, type Environment, guessEnv, KIND_LABEL, num,
-  parseConnection, type Picks, SCHEDULES, type SourceKind, useSource,
+  buildDsn, type CheckResult, type CheckStep, cleanConnection, randomPassword, readOnlyRoleSql, type ConnFields, DEFAULT_PORT, defaultPicks, ENV_LABEL, type Environment, guessEnv, KIND_LABEL, num,
+  parseConnection, type Picks, progressOf, SCHEDULES, type SourceKind, useSource,
 } from "../sources";
 
 const EMPTY: ConnFields = { kind: "postgres", host: "", port: DEFAULT_PORT.postgres, database: "", user: "", password: "", schema: "", params: "" };
@@ -29,10 +29,10 @@ function Field({ label, error, children, className }: { label: string; error?: s
 const inputCls = (bad: boolean) => cx("h-9 w-full rounded-md border bg-surface px-2.5 text-[13px]", bad ? "border-bad ring-1 ring-bad/30" : "border-line");
 
 /** Cột trái: 4 bước, bước đã xong có tóm tắt và nút Sửa (khóa khi đã bắt đầu sao chép). */
-function Rail({ step, reached, summaries, locked, onEdit }: {
-  step: Step; reached: Step; summaries: Partial<Record<Step, React.ReactNode>>; locked: boolean; onEdit: (s: Step) => void;
+function Rail({ step, reached, summaries, locked, busy, onEdit }: {
+  step: Step; reached: Step; summaries: Partial<Record<Step, React.ReactNode>>; locked: boolean; busy: boolean; onEdit: (s: Step) => void;
 }) {
-  const titles: Record<Step, string> = { 1: "Nguồn", 2: "Kiểm tra", 3: "Chọn bảng", 4: "Sao chép lần đầu" };
+  const titles: Record<Step, string> = { 1: "Nguồn", 2: "Kiểm tra", 3: "Chọn bảng", 4: "Đồng bộ lần đầu" };
   return (
     <ol className="flex flex-col">
       {([1, 2, 3, 4] as Step[]).map((s) => {
@@ -46,10 +46,14 @@ function Rail({ step, reached, summaries, locked, onEdit }: {
             onKeyDown={clickable ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onEdit(s); } } : undefined}
             aria-label={clickable ? `Quay lại bước ${s}` : undefined}>
             {s < 4 && <span className={cx("absolute left-[13px] top-7 h-[calc(100%-24px)] w-px", done ? "bg-good" : "bg-line")} aria-hidden />}
-            <span className={cx("num z-[1] grid size-[27px] shrink-0 place-items-center rounded-full text-[12px] font-semibold",
-              done ? "bg-good text-paper" : active ? "bg-accent text-on-accent" : "border border-line-strong bg-surface text-muted")}>
-              {done ? <CheckCircle2 size={16} /> : s}
-            </span>
+            {s === 4 && busy ? (
+              <span className="z-[1] size-[27px] shrink-0 animate-spin rounded-full border-2 border-line-strong border-t-accent" aria-label="Đang đồng bộ" />
+            ) : (
+              <span className={cx("num z-[1] grid size-[27px] shrink-0 place-items-center rounded-full text-[12px] font-semibold",
+                done ? (s === 4 ? "lv-pop bg-teal text-paper" : "bg-good text-paper") : active ? "bg-accent text-on-accent" : "border border-line-strong bg-surface text-muted")}>
+                {done ? <CheckCircle2 size={16} /> : s}
+              </span>
+            )}
             <div className="min-w-0 flex-1 pt-0.5">
               <div className="flex items-center gap-2">
                 <span className={cx("text-[13.5px]", active || done ? "font-semibold" : "text-muted", clickable && "hover:text-accent")}>{titles[s]}</span>
@@ -99,12 +103,15 @@ function CheckRow({ c }: { c: CheckStep }) {
   );
 }
 
-/** Kết nối database theo 4 bước: Nguồn → Kiểm tra (mạng, xác thực, role chỉ đọc, đọc schema) → Chọn bảng → Sao chép lần đầu. */
+/** Kết nối database theo 4 bước: Nguồn → Kiểm tra (mạng, xác thực, role chỉ đọc, đọc schema) → Chọn bảng → Đồng bộ lần đầu.
+ * `?copy=<id>`: mở thẳng bước 4 của nguồn đó (quay lại từ thông báo nổi hoặc tải lại trang). */
 export default function ConnectPage() {
   const { canConnect, refresh, selectDb } = useSession();
   const nav = useNavigate();
-  const [step, setStep] = useState<Step>(1);
-  const [reached, setReached] = useState<Step>(1);
+  const [params] = useSearchParams();
+  const copyId = Number(params.get("copy")) || null;
+  const [step, setStep] = useState<Step>(copyId ? 4 : 1);
+  const [reached, setReached] = useState<Step>(copyId ? 4 : 1);
   const [f, setF] = useState<ConnFields>(EMPTY);
   const [paste, setPaste] = useState("");
   const [pasted, setPasted] = useState<{ text: string; bad: boolean } | null>(null);
@@ -119,13 +126,32 @@ export default function ConnectPage() {
   const [name, setName] = useState("");
   const [env, setEnv] = useState<Environment>("prod");
   const [schedule, setSchedule] = useState(60);
-  const [lookback, setLookback] = useState(5);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [created, setCreated] = useState<number | null>(null);
+  const [created, setCreated] = useState<number | null>(copyId);
+  const [celebrate, setCelebrate] = useState(false);
   const seq = useRef(0);
   const { state: synced } = useSource(created, created !== null);
+  const run = initialRun(synced);
+  const runDone = !!run && run.status !== "running";
+
+  // mở bằng ?copy=<id> khi trang đang mở sẵn (bấm thông báo nổi): chuyển thẳng sang bước 4 của nguồn đó
+  useEffect(() => {
+    if (copyId && copyId !== created) { setCreated(copyId); setStep(4); setReached(4); }
+  }, [copyId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // xong mà người dùng chưa thấy màn hoàn tất: chạy hoạt cảnh (đợi tab trình duyệt hiện lại nếu đang ẩn), rồi đánh dấu đã xem
+  useEffect(() => {
+    if (!runDone || created === null) return;
+    const t = readTracked();
+    if (t?.id !== created || t.seen) return;
+    const show = () => { if (document.hidden) return false; setCelebrate(true); markFirstSyncSeen(created); return true; };
+    if (show()) return;
+    const onVis = () => { if (show()) document.removeEventListener("visibilitychange", onVis); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [runDone, created]);
 
   useEffect(() => { if (canConnect) api<typeof demos>("/sources/demo").then(setDemos).catch(() => {}); }, [canConnect]);
 
@@ -192,8 +218,7 @@ export default function ConnectPage() {
     if (next.host && next.database && next.user) void runCheck(next); // dán đủ thông tin thì kiểm tra luôn
   };
 
-  const sum = useMemo(() => (result?.tables ? attention(result.tables, picks) : null), [result, picks]);
-  const estRows = sum ? sum.chosen.reduce((a, t) => a + (t.rows_estimate ?? 0), 0) : 0;
+  const sum = useMemo(() => (result?.tables ? summarize(result.tables, picks) : null), [result, picks]);
   const fieldError = (k: keyof ConnFields) => (step === 1 && result?.error?.field === k ? result.error.message : null);
   const schemaName = result?.schema ?? (f.schema.trim() || (f.kind === "postgres" ? "public" : f.database));
   const readonlyFailed = result?.checks.some((c) => c.id === "readonly" && c.status === "fail");
@@ -205,12 +230,14 @@ export default function ConnectPage() {
       const r = await api<{ database_id: number }>("/sources", {
         body: {
           kind: f.kind, dsn: buildDsn(f), schema_name: f.kind === "postgres" ? f.schema.trim() || null : null, name: name.trim(),
-          environment: env, schedule_minutes: schedule, lookback_minutes: lookback,
-          tables: sum.chosen.map((t) => ({ name: t.name, cursor: picks[t.name].cursor })),
+          environment: env, schedule_minutes: schedule, lookback_minutes: 5,
+          tables: sum.toSync.map((t) => ({ name: t.name, cursor: picks[t.name].cursor })),
         },
       });
       setCreated(r.database_id);
+      trackFirstSync(r.database_id);
       go(4);
+      nav(firstSyncPath(r.database_id), { replace: true }); // tải lại trang vẫn thấy tiến độ
       await refresh();
     } catch (e) { setError(e instanceof Error ? e.message : "Không kết nối được."); }
     finally { setCreating(false); }
@@ -218,14 +245,20 @@ export default function ConnectPage() {
 
   if (!canConnect) return <p className="p-8 text-muted">Chỉ engineer mới kết nối được nguồn dữ liệu mới.</p>;
 
-  const run = synced?.running ?? synced?.runs[0] ?? null;
-  const finished = !!run && run.status !== "running" && created !== null;
+  // mở lại từ ?copy=<id> thì form đã trống: tóm tắt 3 bước đầu lấy từ trạng thái nguồn
+  const fromForm = !!f.host;
   const summaries: Partial<Record<Step, React.ReactNode>> = {
-    1: reached > 1 && <span className="font-mono">{f.kind === "postgres" ? "postgresql" : "mysql"}://{f.user}@{f.host}:{f.port}/{f.database}</span>,
-    2: reached > 2 && "Mạng · xác thực · role chỉ đọc · đọc schema: đạt cả 4",
-    3: reached > 3 && sum && `${sum.chosen.length}/${result?.tables?.length} bảng trong ${schemaName} · khoảng ${num(estRows)} dòng`,
-    4: finished ? (run.status === "ok" ? "Hoàn tất. Lần sau chỉ lấy dòng mới hoặc vừa sửa." : "Xong, có bảng lỗi: xem chi tiết.") : null,
+    1: reached > 1 && (fromForm
+      ? <span className="font-mono">{f.kind === "postgres" ? "postgresql" : "mysql"}://{f.user}@{f.host}:{f.port}/{f.database}</span>
+      : synced && <span className="font-mono">{synced.dsn_masked}</span>),
+    2: reached > 2 && "Mạng, xác thực, role chỉ đọc, đọc schema: đạt cả 4",
+    3: reached > 3 && (fromForm
+      ? sum && `${sum.toSync.length}/${sum.total} bảng trong ${schemaName}, khoảng ${num(sum.rows)} dòng`
+      : synced && `${synced.tables.length} bảng trong ${synced.source_schema}`),
+    4: created !== null && run && (!runDone ? `${progressOf(run).pct}%`
+      : run.status === "ok" ? "Hoàn tất." : run.status === "failed" ? "Thất bại: xem chi tiết." : run.status === "cancelled" ? "Đã hủy." : "Xong, có bảng lỗi."),
   };
+  const from = fromForm ? `${f.database}.${schemaName}` : synced ? `${synced.name}.${synced.source_schema}` : "";
 
   return (
     <div className="flex h-full flex-col">
@@ -237,14 +270,12 @@ export default function ConnectPage() {
       </div>
       <div className="grid min-h-0 flex-1 md:grid-cols-[300px_minmax(0,1fr)]">
         <aside className="border-b border-line bg-surface p-6 md:border-b-0 md:border-r">
-          <Rail step={step} reached={reached} summaries={summaries} locked={created !== null} onEdit={(s) => setStep(s)} />
-          {created !== null && (
-            <p className="mt-6 rounded-md bg-sunk px-3 py-2.5 text-[12px] text-muted">Có thể đóng trang này. Việc sao chép chạy nền và hiện tiến độ ở danh sách nguồn.</p>
-          )}
+          <Rail step={step} reached={reached} summaries={summaries} locked={created !== null} busy={created !== null && !!run && !runDone}
+            onEdit={(s) => setStep(s)} />
         </aside>
 
         <section aria-label="Bước hiện tại" className="scroll-thin min-h-0 overflow-y-auto bg-paper">
-          <div className="mx-auto flex max-w-[820px] flex-col gap-4 p-6">
+          <div className="mx-auto flex max-w-[900px] flex-col gap-4 p-6">
             {step === 1 && (
               <>
                 <div>
@@ -329,7 +360,7 @@ export default function ConnectPage() {
                     <select className="h-8 rounded-md border border-line bg-surface px-2 font-mono text-[13px]" value={result.schema ?? ""}
                       onChange={(e) => { const next = { ...f, schema: e.target.value }; setF(next); void runCheck(next); }}>
                       {result.schemas.filter((x) => x.tables || x.name === result.schema).map((x) => (
-                        <option key={x.name} value={x.name}>{x.name} · {x.tables} bảng</option>
+                        <option key={x.name} value={x.name}>{x.name} ({x.tables} bảng)</option>
                       ))}
                     </select>
                     <span className="text-[12px] text-muted">LVDA tự chọn schema có bảng đọc được; đổi ở đây nếu cần.</span>
@@ -370,11 +401,9 @@ export default function ConnectPage() {
 
             {step === 3 && sum && result?.tables && (
               <>
-                <div>
-                  <h2 className="text-[17px] font-semibold">Chọn bảng</h2>
-                  <p className="text-[13px] text-muted">Đã chọn sẵn mọi bảng đọc được. Bảng có cột updated_at được đồng bộ tăng dần, bảng không có thì làm mới toàn bộ mỗi lần.</p>
-                </div>
-                <div className="grid gap-3 rounded-lg border border-line bg-surface p-4 sm:grid-cols-[1fr_150px_170px]">
+                <h2 className="text-[22px] font-semibold tracking-[-0.01em]">Chọn bảng</h2>
+
+                <div className="grid items-end gap-2.5 sm:grid-cols-[minmax(0,1fr)_120px_140px]">
                   <Field label="Tên trong LVDA"><input className={inputCls(false)} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} /></Field>
                   <Field label="Môi trường">
                     <select className={inputCls(false)} value={env} onChange={(e) => setEnv(e.target.value as Environment)}>
@@ -387,53 +416,50 @@ export default function ConnectPage() {
                     </select>
                   </Field>
                 </div>
+
                 {(result.schemas?.filter((x) => x.tables).length ?? 0) > 1 && (
                   <label className="flex flex-wrap items-center gap-2 text-[13px]">
                     <span className="font-medium">Schema</span>
                     <select className="h-8 rounded-md border border-line bg-surface px-2 font-mono text-[13px]" value={result.schema ?? ""}
                       onChange={(e) => { const next = { ...f, schema: e.target.value }; setF(next); void runCheck(next); }}>
-                      {result.schemas!.filter((x) => x.tables).map((x) => <option key={x.name} value={x.name}>{x.name} · {x.tables} bảng</option>)}
+                      {result.schemas!.filter((x) => x.tables).map((x) => <option key={x.name} value={x.name}>{x.name} ({x.tables} bảng)</option>)}
                     </select>
                   </label>
                 )}
-                <div className="text-[13px]">
-                  <p><b className="num">{sum.chosen.length}</b> bảng · <b className="num text-good">{sum.incremental.length}</b> tăng dần
-                    {sum.full.length > 0 && <> · <b className="num">{sum.full.length}</b> làm mới toàn bộ</>} · khoảng <b className="num">{num(estRows)}</b> dòng</p>
-                  <ul className="mt-1 flex flex-col gap-0.5 text-[12.5px] text-muted">
-                    {sum.noKey.length > 0 && <li className="text-warn"><span className="font-mono">{sum.noKey.map((t) => t.name).join(", ")}</span> không có khóa chính: chỉ chép được nếu dưới 200.000 dòng.</li>}
-                    {sum.unreadable.length > 0 && <li className="text-warn">{sum.unreadable.length} bảng role không đọc được, đã bỏ qua.</li>}
-                  </ul>
-                </div>
-                <TablePicker tables={result.tables} picks={picks} onChange={setPicks} />
-                <label className="flex flex-wrap items-center gap-2 text-[13px]">
-                  <span className="font-medium">Lùi mốc</span>
-                  <input type="number" min={0} max={1440} className="num h-8 w-20 rounded-md border border-line bg-surface px-2" value={lookback}
-                    onChange={(e) => setLookback(Math.max(0, Math.min(1440, Number(e.target.value) || 0)))} />
-                  <span className="text-[12px] text-muted">phút: mỗi lần đọc lại một đoạn trước mốc để không sót giao dịch commit muộn</span>
-                </label>
+
+                <ChooseTables tables={result.tables} picks={picks} onChange={setPicks} disabled={creating} />
+
                 <ErrorNote>{error}</ErrorNote>
-                <div className="flex justify-end">
-                  <Button variant="primary" disabled={!sum.chosen.length || !name.trim() || creating} onClick={create}>{creating ? "Đang kết nối…" : "Kết nối và sao chép"}</Button>
+
+                {/* chân trang dính đáy khung cuộn: số bảng, thanh tỉ lệ, nút kết nối */}
+                <div className="sticky bottom-0 -mx-6 -mb-6 mt-auto border-t border-line bg-paper/95 px-6 py-3.5 backdrop-blur">
+                  <div className="flex items-center gap-5">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <span className="text-[13.5px]"><b className="num font-semibold">{sum.selected}</b><span className="text-muted"> / {sum.total} bảng</span></span>
+                      <div className="flex h-1 max-w-[360px] overflow-hidden rounded bg-raised">
+                        <span className="bg-accent transition-[width] duration-200" style={{ width: `${sum.total ? (sum.inc / sum.total) * 100 : 0}%` }} />
+                        <span className="bg-dim transition-[width] duration-200" style={{ width: `${sum.total ? (sum.full / sum.total) * 100 : 0}%` }} />
+                      </div>
+                      <span className="flex flex-wrap gap-3 text-[11.5px] text-muted">
+                        <span className="flex items-center gap-1.5"><span className="size-1.5 rounded-full bg-accent" />{sum.inc} tăng dần</span>
+                        <span className="flex items-center gap-1.5"><span className="size-1.5 rounded-full bg-dim" />{sum.full} làm mới toàn bộ</span>
+                        {sum.blocked > 0 && <span className="text-bad">{sum.blocked} bảng vượt 200.000 dòng, sẽ bỏ qua</span>}
+                      </span>
+                    </div>
+                    <Button variant="primary" disabled={!sum.toSync.length || !name.trim() || creating} onClick={create}>
+                      {creating ? "Đang kết nối…" : `Kết nối và đồng bộ ${sum.toSync.length} bảng`}
+                    </Button>
+                  </div>
                 </div>
               </>
             )}
 
             {step === 4 && (
-              run ? (
-                <div className="rounded-lg border border-line bg-surface p-5">
-                  <CopyProgress run={run} title={
-                    <div className="flex flex-wrap items-baseline gap-2">
-                      <h2 className="text-[17px] font-semibold">Sao chép lần đầu</h2>
-                      <span className="font-mono text-[12px] text-muted">{f.database}.{schemaName} → kho LVDA</span>
-                    </div>} />
-                  {finished && (
-                    <div className="mt-4 flex flex-wrap justify-end gap-2 border-t border-line pt-4">
-                      <Button onClick={() => nav(`/sources?id=${created}`)}>Xem nguồn</Button>
-                      <Button variant="primary" onClick={() => { selectDb(created!); nav("/data"); }}>Mở dữ liệu</Button>
-                    </div>
-                  )}
-                </div>
-              ) : <p className="inline-flex items-center gap-1.5 text-[13px] text-muted"><Loader2 size={14} className="animate-spin" /> Đang bắt đầu…</p>
+              run && created !== null ? (
+                <FirstSyncView dbId={created} run={run} from={from} celebrate={celebrate}
+                  onAsk={() => { selectDb(created); nav("/"); }} onMetrics={() => { selectDb(created); nav("/metrics?new=1"); }}
+                  onSource={() => nav(`/sources?id=${created}`)} />
+              ) : <p className="inline-flex items-center gap-1.5 pt-8 text-[13px] text-muted"><Loader2 size={14} className="animate-spin" /> Đang bắt đầu…</p>
             )}
           </div>
         </section>

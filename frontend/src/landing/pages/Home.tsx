@@ -44,7 +44,7 @@ function Hero() {
         <div className="mx-auto mt-20 max-w-[1040px] [perspective:2200px]">
           <div className="lp-hero-edge origin-top rounded-[18px] p-2 [transform:rotateX(10deg)]">
             <div className="lp-fade overflow-hidden rounded-xl bg-surface">
-              <Shot name="answer" eager alt="Thẻ trả lời của LVDA cho câu hỏi doanh thu theo loại thanh toán năm 2017: con số 499.240,84 BRL, kết luận Đã kiểm · Xanh, phiếu kiểm cho thấy lần 0 Đỏ vì luật V05 rồi lần 1 tự sửa thành Xanh, và đồ thị lineage từ cột raw tới kết quả." />
+              <Shot name="answer" eager alt="Thẻ trả lời của LVDA cho câu hỏi doanh thu theo loại thanh toán năm 2017: con số 499.240,84 BRL, kết luận Đã kiểm: Xanh, phiếu kiểm cho thấy lần 0 Đỏ vì luật V05 rồi lần 1 tự sửa thành Xanh, và đồ thị lineage từ cột raw tới kết quả." />
             </div>
           </div>
         </div>
@@ -132,7 +132,7 @@ function WhereItFits() {
           <div className={tier}>
             <div className={cx(label, "text-faint")}>SQL đến từ</div>
             <div className="mt-4.5 flex flex-col gap-2 text-[14.5px] text-ink-2">
-              <Row icon={<Users size={16} />}>Web · Hỏi & kiểm</Row>
+              <Row icon={<Users size={16} />}>Web: Hỏi & kiểm</Row>
               <Row icon={<Terminal size={16} />}>Claude Code, Cursor (MCP)</Row>
               <Row icon={<Terminal size={16} />}>CLI <span className="font-mono text-[13px]">lvda verify</span></Row>
               <Row icon={<LayoutDashboard size={16} />}>Dashboard</Row>
@@ -177,9 +177,9 @@ const VC: Record<V, { label: string; cls: string; dot: string }> = {
   red: { label: "Đỏ", cls: "bg-bad-soft text-bad", dot: "bg-bad" },
 };
 const QS: { q: string; wrote: string; rule: string; first: V; then: V; thenText: ReactNode }[] = [
-  { q: "Doanh thu theo loại thanh toán năm 2017", wrote: "Join fct_payments, không lọc lần trả", rule: "V05 · nhân dòng", first: "red", then: "green", thenText: <>sau khi thêm <span className="font-mono">payment_sequential = 1</span></> },
-  { q: "Giá trị đơn trung bình là bao nhiêu?", wrote: "AVG(p.payment_value)", rule: "V02 · V06 sai cột đo", first: "red", then: "green", thenText: "sau một vòng tự sửa" },
-  { q: "Có bao nhiêu người bán ở bang SP có trên 10 đơn?", wrote: "SQL riêng, không chỉ số nào diễn đạt được", rule: "I03 · chưa có định nghĩa để so", first: "yellow", then: "yellow", thenText: "chờ duyệt" },
+  { q: "Doanh thu theo loại thanh toán năm 2017", wrote: "Join fct_payments, không lọc lần trả", rule: "V05: nhân dòng", first: "red", then: "green", thenText: <>sau khi thêm <span className="font-mono">payment_sequential = 1</span></> },
+  { q: "Giá trị đơn trung bình là bao nhiêu?", wrote: "AVG(p.payment_value)", rule: "V02, V06: sai cột đo", first: "red", then: "green", thenText: "sau một vòng tự sửa" },
+  { q: "Có bao nhiêu người bán ở bang SP có trên 10 đơn?", wrote: "SQL riêng, không chỉ số nào diễn đạt được", rule: "I03: chưa có định nghĩa để so", first: "yellow", then: "yellow", thenText: "chờ duyệt" },
 ];
 
 function Chip({ v }: { v: V }) {

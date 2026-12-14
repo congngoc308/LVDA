@@ -1,15 +1,17 @@
-import { ChevronRight, CornerUpLeft, Download, EyeOff, Scale, ThumbsDown, ThumbsUp } from "lucide-react";
-import { Fragment, useMemo, useState } from "react";
+import { BookmarkPlus, ChevronRight, CornerDownRight, CornerUpLeft, Download, EyeOff, Scale, ThumbsDown, ThumbsUp, TriangleAlert } from "lucide-react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
+import { decideHint, openMetricDraft } from "../metricDraft";
 import { toCsv } from "../format";
 import { useSession } from "../session";
-import type { Run, TraceStep } from "../types";
+import type { ChartSpec, Run, TraceStep } from "../types";
 import { AttemptChips, AttemptDetail } from "./Evidence";
 import { buildAnswerGraph, GraphLegend, LineageGraph } from "./LineageGraph";
+import { ChartPending, Charts } from "./Charts";
 import { ResultView } from "./Result";
 import { SqlView } from "./Sql";
-import { cx, Pill, timeAgo, VerdictStamp } from "./ui";
+import { Button, cx, Pill, timeAgo, VerdictStamp } from "./ui";
 
 type Tab = "lineage" | "checks" | "sql" | "trace";
 
@@ -22,6 +24,19 @@ const VERDICT_VI: Record<string, string> = { green: "Xanh", yellow: "Vàng", red
 const RECON_VI: Record<string, string> = { match: "khớp", mismatch: "lệch", same_sql: "trùng SQL chuẩn", error: "lỗi", no_definition: "chưa có định nghĩa" };
 // màu con số chính theo phán quyết (Xanh dùng màu nhấn)
 const HEADLINE_TONE: Record<string, string> = { green: "text-accent", yellow: "text-warn", red: "text-bad", blocked: "text-bad" };
+
+// mỗi lượt chỉ gọi LLM chọn biểu đồ một lần: StrictMode chạy effect hai lần, cùng lượt có thể hiện ở hai nơi
+const refining = new Map<string, Promise<{ charts: ChartSpec[] }>>();
+function refineCharts(dbId: number, runId: string) {
+  const key = `${dbId}/${runId}`;
+  let p = refining.get(key);
+  if (!p) {
+    p = api<{ charts: ChartSpec[] }>(`/db/${dbId}/runs/${runId}/charts`, { method: "POST" });
+    refining.set(key, p);
+    p.catch(() => refining.delete(key));
+  }
+  return p;
+}
 
 function stepDetail(s: TraceStep): string {
   const parts: string[] = [];
@@ -37,7 +52,7 @@ function stepDetail(s: TraceStep): string {
     const v = x[k];
     if (v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && !v.length) && v !== "none") parts.push(`${label}: ${short(v)}`);
   }
-  return parts.join(" · ");
+  return parts.join("; ");
 }
 const EXTRA_SKIP = new Set(["step", "ms", "kind", "input", "output"]);
 const hasExtra = (s: TraceStep) => Object.keys(s).some((k) => !EXTRA_SKIP.has(k));
@@ -63,8 +78,8 @@ function TraceView({ run }: { run: Run }) {
               <span className="font-mono text-[11.5px] text-dim">{i}</span>
               <span className="text-ink-2">
                 {STEP_LABEL[s.step] ?? s.step}{s.attempt !== undefined ? ` (lần ${s.attempt})` : ""}
-                {s.kind === "llm" && <span className="text-faint"> · LLM</span>}
-                {detail && <span className="text-faint"> · {detail}</span>}
+                {s.kind === "llm" && <span className="text-faint"> (LLM)</span>}
+                {detail && <span className="text-faint">: {detail}</span>}
               </span>
               <span className="num text-right text-[12px] text-faint">{s.ms.toLocaleString("vi-VN")} ms</span>
             </div>
@@ -86,15 +101,66 @@ function TraceView({ run }: { run: Run }) {
   );
 }
 
+/** Nhiều câu hỏi dùng cùng phép tính: mời lưu thành chỉ số (engineer) hoặc đề xuất cho engineer (người khác). */
+function MetricHintBar({ run, onChange }: { run: Run; onChange?: (r: Run) => void }) {
+  const { db } = useSession();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const hint = run.metric_hint!;
+  const eng = db?.role === "engineer";
+  const decide = async (status: "proposed" | "dismissed") => {
+    if (!db) return;
+    setBusy(true);
+    try {
+      await decideHint(db.id, hint.shape, status, run.id);
+      onChange?.({ ...run, metric_hint: status === "dismissed" ? null : { ...hint, proposed: true } });
+    } catch (e) { setError(e instanceof Error ? e.message : "Không lưu được."); } finally { setBusy(false); }
+  };
+  const save = async () => {
+    if (!db) return;
+    setBusy(true);
+    try { await openMetricDraft(db.id, run.id, hint.shape, navigate); }
+    catch (e) { setError(e instanceof Error ? e.message : "Không dựng được chỉ số nháp."); setBusy(false); }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line bg-accent-soft/40 px-[18px] py-2.5 text-[13px]">
+      <BookmarkPlus size={15} className="shrink-0 text-accent" />
+      <span className="min-w-0 flex-1 text-ink-2">
+        {hint.proposed && !eng ? "Đã đề xuất lưu phép tính này thành chỉ số."
+          : `Phép tính này đã được hỏi ${hint.count} lần. Lưu thành chỉ số để lần sau trả lời theo định nghĩa chuẩn.`}
+        {error && <span className="ml-2 text-bad">{error}</span>}
+      </span>
+      {eng ? (
+        <>
+          <Button size="sm" variant="primary" disabled={busy} onClick={save}>Lưu thành chỉ số</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => decide("dismissed")}>Bỏ qua</Button>
+        </>
+      ) : !hint.proposed && (
+        <>
+          <Button size="sm" disabled={busy} onClick={() => decide("proposed")}>Đề xuất lưu</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => decide("dismissed")}>Bỏ qua</Button>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Tách đơn vị chữ ở cuối ("499.240,84 BRL") để in nhỏ hơn con số. */
 function splitUnit(h: string): [string, string | null] {
   const m = /^(.*\d)\s+([^\d\s]+)$/.exec(h.trim());
   return m ? [m[1], m[2]] : [h, null];
 }
 
-export function AnswerCard({ run, onFollowUp, onChange, onAskWith, compact = false, bubble = false }: {
+export function AnswerCard({ run, onFollowUp, onChange, onAskWith, onAsk, onChoose, onJump, compact = false, bubble = false }: {
   run: Run; onFollowUp?: (r: Run) => void; onChange?: (r: Run) => void;
-  onAskWith?: (question: string, metricId: string) => void; compact?: boolean;
+  /** hỏi lại câu này với lượt được chọn (run_id của lượt, hoặc "none" = hỏi như câu mới) */
+  onChoose?: (question: string, targetRunId: string) => void;
+  /** cuộn tới một lượt trước trong cuộc hội thoại */
+  onJump?: (runId: string) => void;
+  onAskWith?: (question: string, metricId: string) => void;
+  /** bấm câu gợi ý trong câu trả lời bằng chữ */
+  onAsk?: (question: string) => void; compact?: boolean;
   /** hiện câu hỏi thành bong bóng phía trên thẻ (màn hỏi) thay vì trong đầu thẻ */
   bubble?: boolean;
 }) {
@@ -106,12 +172,15 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, compact = fal
   const [tab, setTab] = useState<Tab>(verdict === "green" || run.status === "definition" ? "lineage" : "checks");
   const [busy, setBusy] = useState(false);
   const [showAssume, setShowAssume] = useState(false);
+  const [showQueries, setShowQueries] = useState(false);
   // màn hỏi: câu Xanh thu gọn phiếu kiểm cho đỡ dài; câu có vấn đề (và màn duyệt) mở sẵn
   const [checksOpen, setChecksOpen] = useState(!bubble || verdict !== "green");
   const navigate = useNavigate();
   const isSql = run.input_kind === "sql";
   const held = run.status === "held";
   const answer = run.answer;
+  const ref = run.interpretation?.reference ?? null;
+  const understood = run.interpretation?.understood_as && run.interpretation.understood_as !== run.question ? run.interpretation.understood_as : null;
   const recon = answer?.reconciliation;
   const shown = run.attempts[active];
 
@@ -122,9 +191,18 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, compact = fal
     const label = run.status === "definition" ? run.metric?.name_vi ?? "Chỉ số"
       : !isFinal ? (shown.verdict === "red" ? "Không chạy" : "Đã thay bằng lần sau")
       : held ? "Giữ lại, không công bố" : answer?.headline ?? (run.result ? `${run.result.rows.length} dòng` : "Kết quả");
-    const sub = run.status === "definition" ? "định nghĩa chuẩn" : `lần ${shown.no} · ${VERDICT_VI[shown.verdict] ?? shown.verdict}`;
+    const sub = run.status === "definition" ? "định nghĩa chuẩn" : `lần ${shown.no}, ${VERDICT_VI[shown.verdict] ?? shown.verdict}`;
     return buildAnswerGraph(ln, shown.verification.findings, label, sub);
   }, [shown, run, held, answer]);
+
+  // câu trả lời hiện ngay; biểu đồ hợp nhất với câu hỏi do LLM chọn sau (thường 1–2 giây), lỗi thì giữ biểu đồ mặc định
+  useEffect(() => {
+    if (!db || !answer?.charts_pending) return;
+    let gone = false;
+    const done = (charts?: ChartSpec[]) => !gone && onChange?.({ ...run, answer: { ...answer, charts: charts ?? answer.charts, charts_pending: false } });
+    refineCharts(db.id, run.id).then((r) => done(r.charts)).catch(() => done());
+    return () => { gone = true; };
+  }, [db, run.id, answer?.charts_pending]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const sendFeedback = async (correct: boolean) => {
     if (!db) return;
@@ -132,7 +210,6 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, compact = fal
     try {
       const r = await api<Run>(`/db/${db.id}/runs/${run.id}/feedback`, { body: { correct } });
       onChange?.(r);
-      window.dispatchEvent(new Event("lvda:reviews-changed"));
     } finally { setBusy(false); }
   };
 
@@ -149,12 +226,15 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, compact = fal
   const findingsCount = shown ? shown.verification.findings.filter((f) => f.severity !== "info").length : 0;
   const notesCount = shown ? shown.verification.findings.length - findingsCount : 0;
   // "Phát hiện (0)" mà vẫn có ghi chú thì dễ hiểu nhầm, nên tách lỗi và ghi chú
-  const checksLabel = findingsCount && notesCount ? `Phát hiện · ${findingsCount} lỗi, ${notesCount} ghi chú`
-    : notesCount ? `Phát hiện · ${notesCount} ghi chú` : `Phát hiện · ${findingsCount} lỗi`;
+  const checksLabel = findingsCount && notesCount ? `Phát hiện (${findingsCount} lỗi, ${notesCount} ghi chú)`
+    : notesCount ? `Phát hiện (${notesCount} ghi chú)` : `Phát hiện (${findingsCount} lỗi)`;
   const alts = run.interpretation?.alternatives ?? [];
   const assumptions = answer?.assumptions ?? [];
   const [num, unit] = answer?.headline ? splitUnit(answer.headline) : ["", null];
   const initial = (run.user_name ?? user?.name ?? "?").slice(0, 1);
+  // câu Đỏ vẫn có số nhưng ẩn sau lý do, để không ai chụp lại con số mà không đọc cảnh báo
+  const redAnswer = run.status === "answered" && verdict === "red";
+  const [revealed, setRevealed] = useState(!redAnswer);
 
   return (
     <div className="flex flex-col gap-4">
@@ -174,12 +254,13 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, compact = fal
               <span className="whitespace-nowrap text-faint">{isSql ? "Kiểm SQL theo" : run.status === "definition" ? "Định nghĩa" : "Trả lời theo"}</span>
               <button onClick={() => navigate(`/metrics/${run.metric?.id}`)} title="Mở chỉ số này"
                 className="whitespace-nowrap font-semibold text-ink hover:text-accent">{run.metric.name_vi}</button>
-              <span className="shrink-0 whitespace-nowrap rounded-[5px] border border-line-strong px-[7px] py-0.5 font-mono text-[11px] font-medium text-muted">{run.metric.id} · v{run.metric.version}</span>
+              <span className="shrink-0 whitespace-nowrap rounded-[5px] border border-line-strong px-[7px] py-0.5 font-mono text-[11px] font-medium text-muted">{run.metric.id} v{run.metric.version}</span>
               {run.metric.status !== "certified" && <Pill tone="warn">{run.metric.status === "stale" ? "cần chứng nhận lại" : "chỉ số nháp"}</Pill>}
             </>
           ) : (
             <span className="whitespace-nowrap text-faint">
-              {isSql ? "Kiểm SQL · không khớp chỉ số nào" : run.interpretation?.kind === "adhoc" ? "Chưa có chỉ số chuẩn" : "Trả lời"}
+              {isSql ? "Kiểm SQL, không khớp chỉ số nào" : run.interpretation?.kind === "adhoc" ? "Chưa có chỉ số chuẩn"
+                : answer?.based_on ? "Về câu trước" : "Trả lời"}
             </span>
           )}
           {run.interpretation?.carried && <span className="text-dim">nối tiếp câu trước</span>}
@@ -189,15 +270,134 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, compact = fal
         </header>
 
         <div className="flex flex-col gap-3.5 px-5 pb-[18px] pt-[22px]">
+          {ref && (
+            <div className="-mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-faint">
+              <CornerDownRight size={13} className="shrink-0 text-dim" />
+              <span>Nối với</span>
+              <button onClick={() => onJump?.(ref.run_id)} title="Xem lượt này"
+                className="inline-flex min-w-0 max-w-[460px] items-center gap-1.5 rounded-md bg-sunk px-2 py-0.5 text-ink-2 hover:bg-hover hover:text-ink">
+                {ref.turn != null && <span className="font-mono text-[11.5px] text-accent">#{ref.turn}</span>}
+                <span className="truncate">{ref.question}</span>
+              </button>
+              {ref.others?.map((o) => (
+                <button key={o.run_id} onClick={() => onJump?.(o.run_id)} title="Xem lượt này"
+                  className="inline-flex min-w-0 max-w-[260px] items-center gap-1.5 rounded-md bg-sunk px-2 py-0.5 text-ink-2 hover:bg-hover hover:text-ink">
+                  <span className="font-mono text-[11.5px] text-accent">#{o.turn}</span><span className="truncate">{o.question}</span>
+                </button>
+              ))}
+              {ref.relation_vi && <span className="text-dim">{ref.relation_vi}</span>}
+              {onChoose && ref.source !== "user" && (
+                <button onClick={() => onChoose(run.question, "none")} className="ml-auto text-[12px] text-dim hover:text-accent">Hỏi như câu mới</button>
+              )}
+            </div>
+          )}
           {!bubble && (isSql
             ? <p className="truncate font-mono text-[12.5px] text-ink-2" title={run.question}>{run.question.replace(/\s+/g, " ")}</p>
             : <h2 className="text-balance text-[15px] font-medium">{run.question}</h2>)}
           {run.status === "blocked" && <p className="text-bad">{final?.verification.blocked_reason ?? answer?.text}</p>}
           {run.status === "error" && <p className="text-bad">{answer?.text ?? "Lỗi khi chạy SQL."}</p>}
           {(run.status === "refused" || run.status === "definition") && <p className="text-[14px] leading-relaxed text-muted">{answer?.text}</p>}
+          {understood && (
+            <p className="-mt-1 text-[12.5px] text-faint">Hiểu là: <span className="text-ink-2">{understood}</span></p>
+          )}
+          {answer?.preface && (
+            <p className="rounded-lg border border-line bg-sunk px-3.5 py-2.5 text-[13.5px] leading-[1.55] text-ink-2">{answer.preface}</p>
+          )}
+          {run.status === "refused" && !!answer?.choices?.length && onChoose && (
+            <div className="flex flex-col gap-2">
+              {answer.choices.map((c) => (
+                <button key={c.run_id} onClick={() => onChoose(c.question, c.run_id)}
+                  className={cx("flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-[13.5px] transition-colors",
+                    c.run_id === "none" ? "border-dashed border-line-strong text-muted hover:border-edge hover:text-ink" : "border-line-strong bg-sunk text-ink hover:border-accent hover:bg-hover")}>
+                  {c.run_id !== "none" && <CornerDownRight size={13} className="shrink-0 text-accent" />}
+                  <span className="min-w-0 flex-1 truncate">{c.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {run.status === "refused" && !!answer?.options?.length && onAsk && (
+            <div className="flex flex-wrap gap-2">
+              {answer.options.map((o) => (
+                <button key={o.label} onClick={() => onAsk(o.question)} title={o.question}
+                  className="rounded-[7px] border border-line-strong bg-sunk px-3 py-[6px] text-[13px] text-ink hover:border-accent hover:bg-hover">{o.label}</button>
+              ))}
+            </div>
+          )}
+          {run.status === "refused" && !!answer?.suggestions?.length && onAsk && (
+            <div className="flex flex-wrap gap-2">
+              {answer.suggestions.map((s) => (
+                <button key={s} onClick={() => onAsk(s)}
+                  className="rounded-[7px] border border-line-strong bg-sunk px-2.5 py-[5px] text-left text-[13px] text-ink hover:border-edge hover:bg-hover">{s}</button>
+              ))}
+            </div>
+          )}
+          {run.status === "definition" && !!answer?.points?.length && (
+            <ul className="flex list-disc flex-col gap-1.5 pl-5 text-[14px] leading-[1.55] text-ink-2 marker:text-faint">
+              {answer.points.map((p) => <li key={p}>{p}</li>)}
+            </ul>
+          )}
           {held && <p className="rounded-md bg-held-soft px-3 py-2 text-[13px] text-held">{answer?.text}</p>}
+          {run.status === "replied" && answer && (
+            <div className="flex flex-col gap-3">
+              {answer.based_on && <p className="truncate text-[12.5px] text-faint" title={answer.based_on}>“{answer.based_on}”</p>}
+              <p className="text-pretty text-[14px] leading-[1.6] text-ink-2">{answer.text}</p>
+              {!!answer.quotes?.length && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-faint">
+                  Căn cứ
+                  {answer.quotes.map((q) => <code key={q} className="rounded bg-sunk px-1.5 py-0.5 font-mono text-[12px] text-ink-2">{q}</code>)}
+                </div>
+              )}
+              {!!answer.points?.length && (
+                <ul className="flex list-disc flex-col gap-1.5 pl-5 text-[14px] leading-[1.55] text-ink-2 marker:text-faint">
+                  {answer.points.map((p) => <li key={p}>{p}</li>)}
+                </ul>
+              )}
+              {/* có ý chính thì số liệu thô thu gọn cùng truy vấn; không có thì hiện luôn */}
+              {!!answer.evidence?.length && !answer.points?.length && (
+                <ul className="flex list-disc flex-col gap-1 rounded-lg bg-paper py-2.5 pl-7 pr-3.5 text-[13px] leading-normal text-ink-2">
+                  {answer.evidence.map((e) => <li key={e}>{e}</li>)}
+                </ul>
+              )}
+              {answer.sql && <SqlView sql={answer.sql} maxHeight={220} />}
+              {!!answer.queries?.length && (
+                <div className="flex flex-col gap-2">
+                  <button onClick={() => setShowQueries(!showQueries)} aria-expanded={showQueries}
+                    className="flex w-fit items-center gap-1.5 text-[13px] text-muted hover:text-ink">
+                    <ChevronRight size={12} strokeWidth={2.4} className={cx("transition-transform", showQueries && "rotate-90")} />
+                    {answer.points?.length ? "Số liệu và truy vấn" : "Truy vấn đã chạy"}
+                  </button>
+                  {showQueries && !!answer.points?.length && !!answer.evidence?.length && (
+                    <ul className="flex list-disc flex-col gap-1 rounded-lg bg-paper py-2.5 pl-7 pr-3.5 text-[13px] leading-normal text-ink-2">
+                      {answer.evidence.map((e) => <li key={e}>{e}</li>)}
+                    </ul>
+                  )}
+                  {showQueries && answer.queries.map((q) => (
+                    <div key={q.label} className="flex flex-col gap-1">
+                      <span className="text-[12px] text-faint">{q.label}</span>
+                      <SqlView sql={q.sql} maxHeight={180} />
+                    </div>
+                  ))}
+                </div>
+              )}
+              {!!answer.suggestions?.length && onAsk && (
+                <div className="flex flex-wrap gap-2">
+                  {answer.suggestions.map((s) => (
+                    <button key={s} onClick={() => onAsk(s)}
+                      className="rounded-[7px] border border-line-strong bg-sunk px-2.5 py-[5px] text-left text-[13px] text-ink hover:border-edge hover:bg-hover">{s}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
-          {run.status === "answered" && answer && (
+          {redAnswer && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-bad/30 bg-bad-soft px-3 py-2.5 text-[13px] text-bad">
+              <TriangleAlert size={15} className="shrink-0" />
+              <span className="min-w-0 flex-1">Câu SQL vẫn vi phạm luật kiểm định sau khi tự sửa nên con số dễ sai. Lý do ở phần Phát hiện bên dưới.</span>
+              {!revealed && <Button size="sm" onClick={() => setRevealed(true)}>Vẫn xem kết quả</Button>}
+            </div>
+          )}
+          {run.status === "answered" && answer && revealed && (
             <div className="flex flex-col gap-3.5">
               {answer.headline && (
                 <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
@@ -206,31 +406,34 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, compact = fal
                   {answer.headline_note && <span className="text-[13px] text-dim">{answer.headline_note}</span>}
                 </div>
               )}
-              <p className="text-pretty text-[14px] leading-[1.6] text-ink-2">{answer.text}</p>
+              {/* con số đã hiện to ở trên: bỏ ": <số>" khỏi câu diễn giải ("Doanh thu gộp tháng 7/2018.") */}
+              <p className="text-pretty text-[14px] leading-[1.6] text-ink-2">{answer.headline ? answer.text.replace(`: ${answer.headline}`, "") : answer.text}</p>
+              {!!answer.points?.length && (
+                <ul className="flex list-disc flex-col gap-1.5 pl-5 text-[14px] leading-[1.55] text-ink-2 marker:text-faint">
+                  {answer.points.map((p) => <li key={p}>{p}</li>)}
+                </ul>
+              )}
             </div>
           )}
 
           {recon && recon.status === "mismatch" && (
             <div className="flex items-start gap-2 rounded-md border border-warn/30 bg-warn-soft px-3 py-2 text-[13px] text-warn">
               <Scale size={15} className="mt-0.5 shrink-0" />
-              <span>Đối chiếu với SQL chuẩn cùng bộ lọc: <b>lệch tới {(recon.max_diff_pct ?? 0).toLocaleString("vi-VN", { maximumFractionDigits: 1 })}%</b>{recon.missing_keys?.length ? `, thiếu/thừa ${recon.missing_keys.length} nhóm` : ""}. Câu trả lời đã được gửi duyệt. Xem SQL chuẩn ở tab SQL.</span>
+              <span>Đối chiếu với SQL chuẩn cùng bộ lọc: <b>lệch tới {(recon.max_diff_pct ?? 0).toLocaleString("vi-VN", { maximumFractionDigits: 1 })}%</b>{recon.missing_keys?.length ? `, thiếu/thừa ${recon.missing_keys.length} nhóm` : ""}. Xem SQL chuẩn ở tab SQL.</span>
             </div>
           )}
           {recon && recon.status === "match" && <p className="flex items-center gap-1.5 text-[12.5px] text-good"><Scale size={13} />Đối chiếu với SQL chuẩn cùng bộ lọc: khớp ({recon.rows_compared} nhóm).</p>}
-          {recon && recon.status === "no_definition" && (
-            <div className="flex items-start gap-2 rounded-md border border-warn/30 bg-warn-soft px-3 py-2 text-[13px] text-warn">
-              <Scale size={15} className="mt-0.5 shrink-0" />
-              <span>Chưa có định nghĩa chuẩn cho câu hỏi này nên không đối chiếu được. Câu SQL chỉ qua các luật chung và đã được gửi cho data engineer duyệt.</span>
-            </div>
-          )}
 
           {isSql && run.status === "checked" && verdict === "red" && run.result && (
             <p className="rounded-md bg-bad-soft px-3 py-2 text-[13px] text-bad">Câu SQL có lỗi cấu trúc. Kết quả bên dưới chỉ để tham khảo, chưa nên dùng.</p>
           )}
           {run.masked_columns && run.masked_columns.length > 0 && (
-            <p className="flex items-center gap-1.5 text-[12.5px] text-faint"><EyeOff size={13} />Đã che cột {run.masked_columns.join(", ")} (dữ liệu cá nhân) vì bạn có quyền viewer.</p>
+            <p className="flex items-center gap-1.5 text-[12.5px] text-faint"><EyeOff size={13} />Cột {run.masked_columns.join(", ")} là dữ liệu cá nhân nên được thay bằng {run.result?.alias ?? "Đối tượng"} 1, 2… theo thứ tự trong kết quả.</p>
           )}
-          {(run.status === "answered" || run.status === "checked") && !compact && <ResultView run={run} />}
+          {(run.status === "answered" || run.status === "replied") && !compact && revealed && (
+            answer?.charts_pending ? <ChartPending /> : <Charts charts={answer?.charts} />
+          )}
+          {(run.status === "answered" || run.status === "checked") && !compact && revealed && <ResultView run={run} />}
 
         </div>
 
@@ -241,7 +444,7 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, compact = fal
                 <button onClick={() => setShowAssume(!showAssume)} aria-expanded={showAssume}
                   className="flex items-center gap-1.5 whitespace-nowrap text-[13px] text-ink-2 hover:text-ink">
                   <ChevronRight size={12} strokeWidth={2.4} className={cx("transition-transform", showAssume && "rotate-90")} />
-                  Giả định <span className="text-dim">{assumptions.length}</span>
+                  Giả định
                 </button>
               )}
               {alts.length > 0 && onAskWith && (
@@ -262,6 +465,8 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, compact = fal
           </div>
         )}
 
+        {run.metric_hint && <MetricHintBar run={run} onChange={onChange} />}
+
         <footer className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-[18px] py-2.5">
           {run.attempts.length > 0 && (
             <button onClick={() => setChecksOpen(!checksOpen)} aria-expanded={checksOpen}
@@ -272,10 +477,9 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, compact = fal
           )}
           {run.attempts.length > 0 && <AttemptChips attempts={run.attempts} active={active} onSelect={(i) => { setActive(i); setChecksOpen(true); }} />}
           <div className="ml-auto flex items-center gap-1.5 text-[12px] text-faint">
-            {run.review_status === "pending" && <Pill tone="warn">chờ duyệt</Pill>}
-            {run.review_status === "approved" && <Pill tone="good">đã duyệt</Pill>}
-            {run.review_status === "rejected" && <Pill tone="bad">bị từ chối</Pill>}
-            {run.usage && <span className="mr-1 whitespace-nowrap font-mono text-[11.5px] text-dim">{run.usage.llm === "mock" ? "LLM mô phỏng" : run.usage.llm} · {run.usage.latency_ms.toLocaleString("vi-VN")} ms</span>}
+            {run.usage && <span className="mr-1 flex gap-3 whitespace-nowrap font-mono text-[11.5px] text-dim">
+              <span>{run.usage.llm === "none" || !run.usage.llm ? "không gọi LLM" : run.usage.model && run.usage.model !== "-" ? run.usage.model : run.usage.llm}</span>
+              <span>{run.usage.latency_ms.toLocaleString("vi-VN")} ms</span></span>}
             {onFollowUp && run.input_kind === "question" && run.metric && (
               <button onClick={() => onFollowUp(run)} title="Hỏi tiếp" aria-label="Hỏi tiếp"
                 className="grid size-[30px] place-items-center rounded-md text-muted hover:bg-hover hover:text-ink"><CornerUpLeft size={15} /></button>
@@ -288,7 +492,7 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, compact = fal
               run.feedback ? <span className="pl-1">{run.feedback.correct ? "Bạn đánh dấu: đúng" : "Bạn đánh dấu: sai"}</span> : (
                 <>
                   <button disabled={busy} onClick={() => sendFeedback(true)} className="grid size-[30px] place-items-center rounded-md text-faint hover:bg-hover hover:text-good" title="Số này đúng" aria-label="Số này đúng"><ThumbsUp size={14} /></button>
-                  <button disabled={busy} onClick={() => sendFeedback(false)} className="grid size-[30px] place-items-center rounded-md text-faint hover:bg-hover hover:text-bad" title="Số này sai, gửi duyệt" aria-label="Số này sai"><ThumbsDown size={14} /></button>
+                  <button disabled={busy} onClick={() => sendFeedback(false)} className="grid size-[30px] place-items-center rounded-md text-faint hover:bg-hover hover:text-bad" title="Số này sai" aria-label="Số này sai"><ThumbsDown size={14} /></button>
                 </>
               )
             )}

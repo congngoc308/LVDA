@@ -14,8 +14,3 @@ def latest(db_id: int, m: Member = Depends(engineer)):
 @router.post("/verifier")
 def run_verifier(db_id: int, m: Member = Depends(engineer)):
     return evaluation.run_verifier_eval(db_id, m.user.id)
-
-
-@router.post("/agent")
-def run_agent(db_id: int, m: Member = Depends(engineer)):
-    return evaluation.run_agent_eval(db_id, m.user.id)

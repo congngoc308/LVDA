@@ -62,7 +62,7 @@ export function TablePicker({ tables, picks, onChange, disabled = false, synced 
                     <span className="font-mono">{t.name}</span>
                     {synced && (synced.has(t.name) ? !p.on && <span className="ml-1.5 text-[11.5px] text-bad">sẽ xóa khỏi bản sao</span>
                       : p.on && <span className="ml-1.5 text-[11.5px] text-accent">mới</span>)}
-                    <span className="block text-[11.5px] text-muted">{t.readable ? `khoảng ${num(t.rows_estimate)} dòng · ${t.columns.length} cột` : "role không có quyền SELECT"}</span>
+                    <span className="block text-[11.5px] text-muted">{t.readable ? `khoảng ${num(t.rows_estimate)} dòng, ${t.columns.length} cột` : "role không có quyền SELECT"}</span>
                   </td>
                   <td className="px-2 py-2 font-mono text-[12px]">{t.primary_key.length ? t.primary_key.join(", ") : <span className="font-sans text-warn">không có khóa chính</span>}</td>
                   <td className="px-2 py-2">
@@ -70,7 +70,7 @@ export function TablePicker({ tables, picks, onChange, disabled = false, synced 
                       onChange={(e) => onChange({ ...picks, [t.name]: { ...p, cursor: e.target.value || null } })}
                       className="h-8 max-w-[280px] rounded-md border border-line bg-surface px-1.5 font-mono text-[12px]">
                       <option value="">không dùng</option>
-                      {t.cursor_candidates.map((c) => <option key={c} value={c}>{c} · {colType(c).replace(/ without time zone| with time zone/, "")}{c === t.suggested_cursor ? " (gợi ý)" : ""}</option>)}
+                      {t.cursor_candidates.map((c) => <option key={c} value={c}>{c} ({colType(c).replace(/ without time zone| with time zone/, "")}){c === t.suggested_cursor ? ", gợi ý" : ""}</option>)}
                     </select>
                     {numeric && <span className="mt-0.5 block text-[11.5px] text-warn">chỉ đúng nếu bảng không sửa dòng cũ</span>}
                   </td>

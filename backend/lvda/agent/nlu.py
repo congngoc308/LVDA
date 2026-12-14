@@ -1,4 +1,4 @@
-"""Hiểu câu hỏi tiếng Việt (bản mock, dựa luật): chỉ số, khoảng thời gian, chiều chia, top N.
+"""Hiểu câu hỏi tiếng Việt bằng luật (không gọi LLM): chỉ số, khoảng thời gian, chiều chia, top N.
 
 Khi có LLM thật, phần này được thay bằng structured output; giao diện trả về giữ nguyên.
 """

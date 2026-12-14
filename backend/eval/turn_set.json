@@ -1,0 +1,280 @@
+[
+ {
+  "q": "sao doanh thu thấp thế",
+  "label": "why",
+  "has_prev": true
+ },
+ {
+  "q": "tại sao số đơn tháng 11 tăng",
+  "label": "why",
+  "has_prev": true
+ },
+ {
+  "q": "có gì bất thường không",
+  "label": "why",
+  "has_prev": true
+ },
+ {
+  "q": "số này tính thế nào",
+  "label": "explain",
+  "has_prev": true
+ },
+ {
+  "q": "con số trên có tính đơn hủy không",
+  "label": "explain",
+  "has_prev": true
+ },
+ {
+  "q": "lấy dữ liệu từ bảng nào vậy",
+  "label": "explain",
+  "has_prev": true
+ },
+ {
+  "q": "kỳ này là tháng mấy",
+  "label": "explain",
+  "has_prev": true
+ },
+ {
+  "q": "số này đã bao gồm thuế chưa",
+  "label": "explain",
+  "has_prev": true
+ },
+ {
+  "q": "doanh thu tháng 3/2018",
+  "label": "data",
+  "has_prev": false
+ },
+ {
+  "q": "số đơn theo bang",
+  "label": "data",
+  "has_prev": false
+ },
+ {
+  "q": "còn năm 2017 thì sao",
+  "label": "data",
+  "has_prev": true
+ },
+ {
+  "q": "top 10 thành phố có nhiều khách nhất",
+  "label": "data",
+  "has_prev": false
+ },
+ {
+  "q": "bảng orders có những cột nào",
+  "label": "schema",
+  "has_prev": false
+ },
+ {
+  "q": "tỷ lệ hủy đơn theo tháng",
+  "label": "data",
+  "has_prev": false
+ },
+ {
+  "q": "trung bình mỗi khách mua bao nhiêu đơn",
+  "label": "data",
+  "has_prev": false
+ },
+ {
+  "q": "chia theo danh mục",
+  "label": "data",
+  "has_prev": true
+ },
+ {
+  "q": "cảm ơn bạn nhiều",
+  "label": "chat",
+  "has_prev": false
+ },
+ {
+  "q": "bạn có thể làm những gì",
+  "label": "chat",
+  "has_prev": false
+ },
+ {
+  "q": "chào",
+  "label": "chat",
+  "has_prev": false
+ },
+ {
+  "q": "viết cho tôi một bài thơ",
+  "label": "other",
+  "has_prev": false
+ },
+ {
+  "q": "thời tiết hôm nay thế nào",
+  "label": "other",
+  "has_prev": false
+ },
+ {
+  "q": "nên tăng giá sản phẩm không",
+  "label": "other",
+  "has_prev": true
+ },
+ {
+  "q": "so don huy nam 2018",
+  "label": "data",
+  "has_prev": false
+ },
+ {
+  "q": "sao lai ra so nay",
+  "label": "explain",
+  "has_prev": true
+ },
+ {
+  "q": "vi sao thang 12 giam",
+  "label": "why",
+  "has_prev": false
+ },
+ {
+  "q": "vì sao doanh thu quý 3 thấp hơn quý 2",
+  "label": "why",
+  "has_prev": true
+ },
+ {
+  "q": "doanh thu thấp vậy là do đâu",
+  "label": "why",
+  "has_prev": true
+ },
+ {
+  "q": "tháng này có ổn không",
+  "label": "why",
+  "has_prev": true
+ },
+ {
+  "q": "tai sao don huy nhieu the",
+  "label": "why",
+  "has_prev": false
+ },
+ {
+  "q": "số đơn giảm mạnh là vì sao",
+  "label": "why",
+  "has_prev": true
+ },
+ {
+  "q": "con số này lấy từ đâu ra",
+  "label": "explain",
+  "has_prev": true
+ },
+ {
+  "q": "có tính phí ship không",
+  "label": "explain",
+  "has_prev": true
+ },
+ {
+  "q": "đây là số của năm nào",
+  "label": "explain",
+  "has_prev": true
+ },
+ {
+  "q": "cách tính số này",
+  "label": "explain",
+  "has_prev": true
+ },
+ {
+  "q": "kết quả trên đã loại đơn test chưa",
+  "label": "explain",
+  "has_prev": true
+ },
+ {
+  "q": "so nay lay tu bang nao",
+  "label": "explain",
+  "has_prev": true
+ },
+ {
+  "q": "doanh thu năm 2017 theo tháng",
+  "label": "data",
+  "has_prev": false
+ },
+ {
+  "q": "bao nhiêu đơn được giao đúng hạn",
+  "label": "data",
+  "has_prev": false
+ },
+ {
+  "q": "còn bang RJ thì sao",
+  "label": "data",
+  "has_prev": true
+ },
+ {
+  "q": "top 3 người bán doanh thu cao nhất",
+  "label": "data",
+  "has_prev": false
+ },
+ {
+  "q": "có bao nhiêu sản phẩm",
+  "label": "data",
+  "has_prev": false
+ },
+ {
+  "q": "bảng nào lưu thanh toán",
+  "label": "schema",
+  "has_prev": false
+ },
+ {
+  "q": "giá trị trung bình mỗi đơn năm 2018",
+  "label": "data",
+  "has_prev": false
+ },
+ {
+  "q": "so luong don theo phuong thuc thanh toan",
+  "label": "data",
+  "has_prev": false
+ },
+ {
+  "q": "thêm cột số lượng",
+  "label": "data",
+  "has_prev": true
+ },
+ {
+  "q": "cảm ơn, rất hữu ích",
+  "label": "chat",
+  "has_prev": false
+ },
+ {
+  "q": "hello bạn",
+  "label": "chat",
+  "has_prev": false
+ },
+ {
+  "q": "tôi nên hỏi gì",
+  "label": "chat",
+  "has_prev": false
+ },
+ {
+  "q": "bạn dùng mô hình gì",
+  "label": "chat",
+  "has_prev": false
+ },
+ {
+  "q": "dịch câu này sang tiếng anh",
+  "label": "other",
+  "has_prev": false
+ },
+ {
+  "q": "viết email báo cáo doanh thu cho sếp",
+  "label": "other",
+  "has_prev": true
+ },
+ {
+  "q": "dự báo doanh thu tháng sau",
+  "label": "other",
+  "has_prev": false
+ },
+ {"q": "đơn vị là j", "label": "explain", "has_prev": true},
+ {"q": "so sánh doanh thu 2 tháng gần nhất", "label": "data", "has_prev": false},
+ {"q": "GMV được tính như thế nào", "label": "metric_def", "has_prev": false},
+ {"q": "doanh thu gộp và doanh thu thuần khác gì nhau", "label": "metric_def", "has_prev": false},
+ {"q": "chỉ số AOV có lọc trạng thái đơn không", "label": "metric_def", "has_prev": false},
+ {"q": "fct_order_items mỗi dòng là gì", "label": "schema", "has_prev": false},
+ {"q": "nối fct_payments với fct_orders bằng khóa nào", "label": "schema", "has_prev": false},
+ {"q": "cột review_score nằm ở bảng nào", "label": "schema", "has_prev": false},
+ {"q": "cột purchased_at lấy từ đâu ra", "label": "lineage", "has_prev": false},
+ {"q": "nếu đổi kiểu cột price thì chỉ số nào bị ảnh hưởng", "label": "lineage", "has_prev": false},
+ {"q": "dim_customers được dựng từ những bảng raw nào", "label": "lineage", "has_prev": false},
+ {"q": "cột delivered_at trống bao nhiêu phần trăm", "label": "quality", "has_prev": false},
+ {"q": "customer_unique_id có bị trùng không", "label": "quality", "has_prev": false},
+ {"q": "bảng fct_orders cập nhật mới nhất đến ngày nào", "label": "quality", "has_prev": false},
+ {"q": "có đơn nào giao trước ngày mua không", "label": "quality", "has_prev": false},
+ {"q": "viết giúp tôi SQL đếm số đơn theo tháng", "label": "sql", "has_prev": false},
+ {"q": "câu SQL vừa rồi có đúng không", "label": "sql", "has_prev": true},
+ {"q": "query của tôi ra số khác dashboard, sao vậy", "label": "sql", "has_prev": false}
+]

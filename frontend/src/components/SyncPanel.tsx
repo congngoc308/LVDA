@@ -5,10 +5,11 @@ import { api, ApiError } from "../api";
 import {
   ENV_LABEL, type Environment, fmtMark, type Inspect, KIND_LABEL, MODE_LABEL, num, type Picks, type SourceTableInfo, SCHEDULES, STATUS_LABEL, type SyncRun, progressOf, totals, TRIGGER_LABEL, useSource, type RunTable,
 } from "../sources";
+import { CancelSyncButton } from "./CancelSync";
 import { TablePicker } from "./TablePicker";
 import { Button, cx, ErrorNote, fmtDate, Modal, Pill, timeAgo } from "./ui";
 
-const tone = (s: SyncRun["status"]) => (s === "ok" ? "good" : s === "running" ? "accent" : s === "partial" ? "warn" : "bad") as "good" | "accent" | "warn" | "bad";
+const tone = (s: SyncRun["status"]) => (s === "ok" ? "good" : s === "running" ? "accent" : s === "partial" || s === "cancelled" ? "warn" : "bad") as "good" | "accent" | "warn" | "bad";
 
 function TableIcon({ t }: { t: RunTable }) {
   if (t.status === "running") return <Loader2 size={14} className="animate-spin text-accent" aria-label="Đang chép" />;
@@ -62,8 +63,8 @@ function RunRow({ run }: { run: SyncRun }) {
         {open ? <ChevronDown size={14} className="text-muted" /> : <ChevronRight size={14} className="text-muted" />}
         <span className="w-[118px] shrink-0 text-ink-2">{fmtDate(run.started_at)}</span>
         <Pill tone={tone(run.status)}>{STATUS_LABEL[run.status]}</Pill>
-        <span className="text-muted">{TRIGGER_LABEL[run.trigger]}{run.full_refresh ? " · làm mới toàn bộ" : ""}</span>
-        <span className="num ml-auto text-muted">đọc {num(t.read)} · thêm {num(t.inserted)} · sửa {num(t.updated)}{run.ms != null ? ` · ${(run.ms / 1000).toFixed(1)} s` : ""}</span>
+        <span className="text-muted">{TRIGGER_LABEL[run.trigger]}{run.full_refresh ? " (làm mới toàn bộ)" : ""}</span>
+        <span className="num ml-auto text-muted">đọc {num(t.read)}, thêm {num(t.inserted)}, sửa {num(t.updated)}{run.ms != null ? ` trong ${(run.ms / 1000).toFixed(1)} s` : ""}</span>
       </button>
       {open && (
         <div className="pb-3 pl-6">
@@ -172,7 +173,7 @@ export function CopyProgress({ run, title }: { run: SyncRun; title?: React.React
         <div><div className="text-[12px] text-muted">Bảng xong</div><div className="num text-[22px] font-medium">{p.done}/{p.rows.length}</div></div>
         <div><div className="text-[12px] text-muted">Dòng đã chép</div><div className="num text-[22px] font-medium">{num(p.read)}</div></div>
         <div><div className="text-[12px] text-muted">Còn lại ước tính</div>
-          <div className="text-[22px] font-medium">{finished ? (run.status === "failed" ? "Dừng" : "Xong") : p.eta != null ? fmtEta(p.eta) : "…"}</div></div>
+          <div className="text-[22px] font-medium">{finished ? (run.status === "failed" ? "Dừng" : run.status === "cancelled" ? "Đã hủy" : "Xong") : p.eta != null ? fmtEta(p.eta) : "…"}</div></div>
       </div>
       <div className="h-2 overflow-hidden rounded-full bg-sunk" role="progressbar" aria-label="Tiến độ sao chép" aria-valuenow={finished ? 100 : p.pct} aria-valuemin={0} aria-valuemax={100}>
         <div className={cx("h-full rounded-full transition-[width] duration-500", run.status === "failed" ? "bg-bad" : "bg-accent")} style={{ width: `${finished ? 100 : Math.max(p.pct, 2)}%` }} />
@@ -245,7 +246,8 @@ export function SourceDetail({ dbId, canAdmin, onChanged, onDisconnected, onOpen
   };
   const last = state.runs.find((r) => r.status !== "running");
   const drifted = state.tables.filter((t) => t.drift);
-  const status = state.running ? "running" : last && last.status !== "ok" ? "error" : state.paused ? "paused" : last ? "ok" : "never";
+  const status = state.running ? "running" : last && (last.status === "failed" || last.status === "partial") ? "error"
+    : last?.status === "cancelled" ? "cancelled" : state.paused ? "paused" : last ? "ok" : "never";
   const settingsDirty = form.name.trim() !== state.name || form.environment !== state.environment
     || form.schedule !== state.schedule_minutes || form.lookback !== state.lookback_minutes;
   const host = state.dsn_masked.split("@")[1] ?? state.dsn_masked;
@@ -255,17 +257,19 @@ export function SourceDetail({ dbId, canAdmin, onChanged, onDisconnected, onOpen
       <header className="flex flex-col gap-2 border-b border-line px-5 py-4">
         <div className="flex items-center gap-1.5 text-[11.5px] text-muted">
           <span className="rounded bg-sunk px-1 font-mono text-[10.5px]">{state.kind === "postgres" ? "PG" : "MY"}</span>
-          {ENV_LABEL[state.environment].toLowerCase()} · {KIND_LABEL[state.kind]}
+          {ENV_LABEL[state.environment].toLowerCase()}, {KIND_LABEL[state.kind]}
         </div>
         <h2 className="text-[18px] font-semibold tracking-tight">{state.name}</h2>
-        <div className="font-mono text-[12px] text-muted">{host.replace(/:\d+\//, " / ").replace(/:\d+$/, "")} · schema {state.source_schema}</div>
+        <div className="font-mono text-[12px] text-muted">{host.replace(/:\d+\//, " / ").replace(/:\d+$/, "")}, schema {state.source_schema}</div>
         <div className="flex flex-wrap items-center gap-2">
           <Pill tone={status === "ok" ? "good" : status === "running" ? "accent" : status === "error" ? "bad" : "neutral"}>
             {status === "running" ? <Loader2 size={12} className="animate-spin" /> : null}
-            {status === "ok" ? "Đã đồng bộ" : status === "running" ? "Đang sao chép" : status === "error" ? "Lỗi lần gần nhất" : status === "paused" ? "Lịch tạm dừng" : "Chưa đồng bộ"}
+            {status === "ok" ? "Đã đồng bộ" : status === "running" ? "Đang đồng bộ" : status === "error" ? "Lỗi lần gần nhất"
+              : status === "cancelled" ? "Lần gần nhất đã hủy" : status === "paused" ? "Lịch tạm dừng" : "Chưa đồng bộ"}
           </Pill>
           {last && !state.running && <span className="text-[12px] text-muted">{timeAgo(last.finished_at ?? last.started_at)}</span>}
-          <span className="ml-auto flex gap-1.5">
+          <span className="ml-auto flex flex-wrap items-center gap-1.5">
+            {state.running && <CancelSyncButton dbId={dbId} onDone={reload} />}
             <Button size="sm" variant="primary" disabled={busy || !!state.running} onClick={() => run(false)}><RefreshCcw size={13} /> Đồng bộ ngay</Button>
             <Button size="sm" onClick={onOpenData}>Mở dữ liệu</Button>
             <Button size="sm" variant="ghost" className="text-bad hover:bg-bad-soft" disabled={!!state.running} title="Xóa nguồn này khỏi LVDA"
@@ -285,7 +289,7 @@ export function SourceDetail({ dbId, canAdmin, onChanged, onDisconnected, onOpen
           {note && <p role="status" className="rounded-md border border-good/30 bg-good-soft px-3 py-2 text-[12.5px] text-good">{note}</p>}
           {state.running && tab !== "settings" && (
             <section className="rounded-lg border border-accent/30 bg-accent-soft/30 p-4">
-              <CopyProgress run={state.running} title={<h3 className="text-[13px] font-semibold">{state.running.trigger === "initial" ? "Đang sao chép lần đầu" : "Đang đồng bộ"}</h3>} />
+              <CopyProgress run={state.running} title={<h3 className="text-[13px] font-semibold">{state.running.trigger === "initial" ? "Đang đồng bộ lần đầu" : "Đang đồng bộ"}</h3>} />
             </section>
           )}
 
@@ -303,7 +307,7 @@ export function SourceDetail({ dbId, canAdmin, onChanged, onDisconnected, onOpen
                     : t.last_synced_at ? <CheckCircle2 size={14} className="text-good" /> : <span className="size-2 justify-self-center rounded-full bg-line-strong" />}
                   <span className="min-w-0">
                     <span className="font-mono">{t.name}</span>
-                    <span className="block text-[11.5px] text-muted">{t.mode === "incremental" ? `tăng dần theo ${t.cursor_column}` : "làm mới toàn bộ"}{t.watermark_label ? ` · mốc ${fmtMark(t.watermark_label)}` : ""}</span>
+                    <span className="block text-[11.5px] text-muted">{t.mode === "incremental" ? `tăng dần theo ${t.cursor_column}` : "làm mới toàn bộ"}{t.watermark_label ? `, mốc ${fmtMark(t.watermark_label)}` : ""}</span>
                     {t.last_status === "failed" && <span className="block text-[12px] text-bad">{t.last_error}</span>}
                   </span>
                   <span className={cx("num text-right", t.drift ? "text-warn" : "")} title={t.drift ? `nguồn ${num(t.source_rows)} dòng` : undefined}>{num(t.target_rows)}</span>
@@ -423,11 +427,13 @@ export function SourceBar({ dbId, onSynced }: { dbId: number; onSynced: () => vo
     if (prevRunning.current && !running && state) {
       onSynced();
       const last = state.runs.find((r) => r.status !== "running");
-      if (last) {
+      // lần đầu đã có thông báo nổi riêng (FirstSyncToast): không báo hai lần
+      if (last && last.trigger !== "initial") {
         const t = totals(last);
-        setToast({ tone: last.status === "ok" ? "good" : last.status === "partial" ? "warn" : "bad",
+        setToast({ tone: last.status === "ok" ? "good" : last.status === "partial" || last.status === "cancelled" ? "warn" : "bad",
           text: last.status === "failed" ? `Đồng bộ thất bại: ${last.error ?? "xem chi tiết"}`
-            : `Đồng bộ xong · ${last.tables.length} bảng · đọc ${num(t.read)} dòng, thêm ${num(t.inserted)}, sửa ${num(t.updated)}` });
+            : last.status === "cancelled" ? `Đã hủy đồng bộ, ${last.tables.filter((x) => x.status === "ok").length} bảng đã xong`
+            : `Đồng bộ xong ${last.tables.length} bảng: đọc ${num(t.read)} dòng, thêm ${num(t.inserted)}, sửa ${num(t.updated)}` });
       }
     }
     prevRunning.current = !!running;
@@ -455,15 +461,16 @@ export function SourceBar({ dbId, onSynced }: { dbId: number; onSynced: () => vo
           <span><b>{KIND_LABEL[state.kind]}</b> <span className="font-mono text-[12px] text-muted">{state.dsn_masked}</span></span>
           {running ? (
             <span className="inline-flex items-center gap-1.5 text-accent"><Loader2 size={13} className="animate-spin" />
-              {running.trigger === "initial" ? "Đang chép lần đầu" : "Đang đồng bộ"}{running.current_table ? <> bảng <span className="font-mono">{running.current_table}</span></> : "…"}
+              {running.trigger === "initial" ? "Đang đồng bộ lần đầu" : "Đang đồng bộ"}{running.current_table ? <> bảng <span className="font-mono">{running.current_table}</span></> : "…"}
               <span className="num text-muted">({Math.max(doneTables, 0)}/{state.tables.length} bảng)</span></span>
           ) : last ? (
-            <span className="text-muted">Lần cuối {timeAgo(last.finished_at ?? last.started_at)}: <span className={cx(last.status === "ok" ? "text-good" : last.status === "partial" ? "text-warn" : "text-bad")}>{STATUS_LABEL[last.status].toLowerCase()}</span>
-              {" "}· đọc {num(totals(last).read)} dòng</span>
+            <span className="text-muted">Lần cuối {timeAgo(last.finished_at ?? last.started_at)}: <span className={cx(last.status === "ok" ? "text-good" : last.status === "partial" || last.status === "cancelled" ? "text-warn" : "text-bad")}>{STATUS_LABEL[last.status].toLowerCase()}</span>
+              {", "}đọc {num(totals(last).read)} dòng</span>
           ) : <span className="text-muted">Chưa đồng bộ</span>}
-          <span className="text-muted">· {state.paused ? "lịch đang tạm dừng" : SCHEDULES.find(([v]) => v === state.schedule_minutes)?.[1].toLowerCase()}</span>
+          <span className="text-muted">{state.paused ? "lịch đang tạm dừng" : SCHEDULES.find(([v]) => v === state.schedule_minutes)?.[1].toLowerCase()}</span>
           {drift > 0 && !running && <Pill tone="warn">{drift} bảng lệch số dòng</Pill>}
           <span className="ml-auto flex gap-1.5">
+            {running && <CancelSyncButton dbId={dbId} onDone={reload} />}
             <Button size="sm" onClick={syncNow} disabled={busy || !!running}><RefreshCcw size={13} /> Đồng bộ ngay</Button>
             <Button size="sm" variant="ghost" onClick={() => nav(`/sources?id=${dbId}`)}>Chi tiết</Button>
           </span>

@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5179 --strictPort",
     "build": "tsc -b && vite build",
-    "typecheck": "tsc -b --noEmit"
+    "typecheck": "tsc -b --noEmit",
+    "build:charts": "esbuild src/charts/standalone.ts --bundle --format=iife --minify --target=es2019 --outfile=../backend/eval/assets/lvda-charts.js"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.3.0",

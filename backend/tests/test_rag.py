@@ -99,7 +99,9 @@ def test_graph_metric_path_no_llm(graph_ask):
     assert r["status"] == "answered" and r["final_verdict"] == "green"
     assert r["usage"]["llm_calls"] == 0
     steps = [s["step"] for s in r["usage"]["steps"]]
-    assert steps[0].startswith("M0") and any(s.startswith("M3") for s in steps) and not any(s.startswith("M10") for s in steps)
+    assert steps[0].startswith("T1") and steps[1].startswith("M0") and any(s.startswith("M3") for s in steps)
+    assert not any(s.startswith("M10") for s in steps)
+    assert r["interpretation"]["turn"]["stage"] == "local"  # câu hỏi số rõ ràng: tự quyết trên máy, không hỏi mạng
 
 
 def test_graph_followup_slot_delta(graph_ask):

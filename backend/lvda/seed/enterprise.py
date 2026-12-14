@@ -19,7 +19,7 @@ from psycopg.types.json import Jsonb
 
 from lvda import config
 
-DB_NAME = "Bán lẻ đa kênh · 500 bảng"
+DB_NAME = "Bán lẻ đa kênh (500 bảng)"
 SCHEMAS = ["ent_raw", "ent_stg", "ent_mart"]
 SOURCES = ["erp", "pos", "web"]
 ROWS = 40

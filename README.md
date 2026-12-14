@@ -93,7 +93,7 @@ Một ô nhập cho cả câu hỏi và SQL: gõ `SELECT`/`WITH` thì ô tự ch
 - **Trước khi gửi:** ô nhập cho thấy câu hỏi được hiểu thế nào, và đưa ra các chỉ số khác nếu câu hỏi mơ hồ.
 - **Trang đầu:** câu hỏi mẫu, câu SQL mẫu có lỗi thường gặp và lịch sử hỏi.
 - **Câu trả lời:** con số, phán quyết, kết quả đối chiếu với SQL chuẩn, các giả định.
-- **Phiếu kiểm** (gập lại với câu Xanh) có chuỗi các lần thử (Lần 0 · LLM viết · Đỏ → Lần 1 · Tự sửa · Xanh) và bốn tab:
+- **Phiếu kiểm** (gập lại với câu Xanh) có chuỗi các lần thử (Lần 0: LLM viết, Đỏ → Lần 1: Tự sửa, Xanh) và bốn tab:
   - **Lineage:** đồ thị nguồn → mart → phép tính → kết quả; nút sai tô đỏ, bộ lọc thiếu vẽ nét đứt.
   - **Phát hiện:** lỗi theo từng luật, kèm cách sửa.
   - **SQL:** so sánh giữa các vòng sửa.
@@ -147,7 +147,7 @@ Các đường dẫn cũ vẫn mở được:
 
 ## Hai database: Olist và một warehouse 500 bảng
 
-Bootstrap dựng thêm **"Bán lẻ đa kênh · 500 bảng"**, một warehouse bán lẻ tổng hợp để thử catalog ở quy mô doanh nghiệp:
+Bootstrap dựng thêm **"Bán lẻ đa kênh (500 bảng)"**, một warehouse bán lẻ tổng hợp để thử catalog ở quy mô doanh nghiệp:
 - 10 miền × (20 bảng nguồn + 16 view staging + 14 view mart);
 - 237 join được khai báo, 225 cột dữ liệu cá nhân, một khóa cố tình bị trùng, 20 bảng đã ngừng dùng, và join giữa các miền.
 

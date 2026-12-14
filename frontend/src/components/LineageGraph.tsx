@@ -172,7 +172,7 @@ export function buildAnswerGraph(ln: RunLineage, findings: Finding[], resultLabe
     edges.push({ from: `op:${i}`, to: RESULT, kind: "data" });
   });
   ln.measures.forEach((m) => {
-    add({ id: `mart:${m.column}`, col: 1, label: colOf(m.column), sub: `${tableOf(m.column)} · cột đo`, tone: "mart", tip: m.column });
+    add({ id: `mart:${m.column}`, col: 1, label: colOf(m.column), sub: `cột đo, ${tableOf(m.column)}`, tone: "mart", tip: m.column });
     linkRaw(m.column, m.raw);
     ln.measure_sql.slice(0, 3).forEach((_, i) => edges.push({ from: `mart:${m.column}`, to: `op:${i}`, kind: "data" }));
   });
@@ -189,8 +189,8 @@ export function buildAnswerGraph(ln: RunLineage, findings: Finding[], resultLabe
     used.add(i);
     const bad = wrongTime.has(f.column) || badFilterCols.has(f.column);
     const id = `cond:${i}`;
-    add({ id, col: 2, label, sub: bad ? "sai so với định nghĩa" : `bộ lọc · ${tableOf(f.column)}`, tone: bad ? "bad" : "cond", tip: f.sql });
-    add({ id: `mart:${f.column}`, col: 1, label: colOf(f.column), sub: `${tableOf(f.column)} · cột lọc`, tone: "mart", tip: f.column });
+    add({ id, col: 2, label, sub: bad ? "sai so với định nghĩa" : `bộ lọc, ${tableOf(f.column)}`, tone: bad ? "bad" : "cond", tip: f.sql });
+    add({ id: `mart:${f.column}`, col: 1, label: colOf(f.column), sub: `cột lọc, ${tableOf(f.column)}`, tone: "mart", tip: f.column });
     linkRaw(f.column, f.raw ?? []);
     edges.push({ from: `mart:${f.column}`, to: id, kind: "control" });
     edges.push({ from: id, to: RESULT, kind: "control" });
@@ -208,7 +208,7 @@ export function buildAnswerGraph(ln: RunLineage, findings: Finding[], resultLabe
     const bad = g.columns.some((c) => wrongTime.has(c));
     add({ id, col: 2, label: `chia theo ${g.columns.map(colOf).join(", ")}`, sub: bad ? "sai cột thời gian" : "chiều chia", tone: bad ? "bad" : "group", tip: g.sql });
     g.columns.forEach((c) => {
-      add({ id: `mart:${c}`, col: 1, label: colOf(c), sub: `${tableOf(c)} · cột chia`, tone: "mart", tip: c });
+      add({ id: `mart:${c}`, col: 1, label: colOf(c), sub: `cột chia, ${tableOf(c)}`, tone: "mart", tip: c });
       edges.push({ from: `mart:${c}`, to: id, kind: "control" });
     });
     edges.push({ from: id, to: RESULT, kind: "control" });

@@ -156,6 +156,15 @@ def sync_now(db_id: int, body: SyncBody, request: Request, m: Member = Depends(e
     return {"run_id": run_id}
 
 
+@router.post("/db/{db_id}/source/cancel")
+def cancel_sync(db_id: int, request: Request, m: Member = Depends(engineer)):
+    run_id = sources.cancel(db_id)
+    if run_id is None:
+        raise HTTPException(409, "Không có lần đồng bộ nào đang chạy.")
+    audit(db_id, m.user.id, "source.cancel", "", {"run_id": run_id}, request_id(request))
+    return {"run_id": run_id}
+
+
 @router.put("/db/{db_id}/source")
 def save_schedule(db_id: int, body: ScheduleBody, request: Request, m: Member = Depends(engineer)):
     before = _described(db_id)

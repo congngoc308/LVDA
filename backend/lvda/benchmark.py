@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 
 from lvda import config
-from lvda.agent import mock_llm
+from lvda.agent import metric_sql
 from lvda.agent.nlu import interpret, strip_accents
 
 OUT_OF_SCOPE = [
@@ -42,17 +42,17 @@ def build(metrics: list[dict]) -> list[dict]:
     for i, m in enumerate(sorted((x for x in metrics if x["status"] != "deprecated"), key=lambda x: x["id"])):
         for text, category in _templates(m["name_vi"], i):
             interp = interpret(text, metrics)
-            if interp["kind"] != "metric" or interp["metric_id"] != m["id"] or not mock_llm.supports(m, interp.get("dimension")):
+            if interp["kind"] != "metric" or interp["metric_id"] != m["id"] or not metric_sql.supports(m, interp.get("dimension")):
                 continue
-            traps = mock_llm.mistake_rules(m["id"], interp)
-            if interp.get("dimension") == "payment_type" and mock_llm.needs_unique_payment(m["canonical_sql"]):
+            traps = metric_sql.mistake_rules(m["id"], interp)
+            if interp.get("dimension") == "payment_type" and metric_sql.needs_unique_payment(m["canonical_sql"]):
                 traps.append("V05")
             if traps and category in ("đơn giản", "thời gian", "chia nhóm"):
                 category = "bẫy"
             n_parts = sum(bool(interp.get(k)) for k in ("time", "dimension", "top"))
             difficulty = "khó" if len(traps) >= 2 or n_parts >= 2 else "vừa" if n_parts or traps else "dễ"
             items.append({"question": text, "category": category, "difficulty": difficulty, "metric_id": m["id"],
-                          "traps": sorted(set(traps)), "gold_sql": mock_llm.reference_sql(m, interp)})
+                          "traps": sorted(set(traps)), "gold_sql": metric_sql.reference_sql(m, interp)})
     for text in OUT_OF_SCOPE:
         items.append({"question": text, "category": "ngoài phạm vi", "difficulty": "dễ", "metric_id": None, "traps": [],
                       "expect": "refuse", "gold_sql": None})

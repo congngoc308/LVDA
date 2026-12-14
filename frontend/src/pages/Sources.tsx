@@ -11,7 +11,7 @@ type Filter = "all" | "error" | "running" | "stale";
 const FILTERS: [Filter, string][] = [["all", "Tất cả"], ["error", "Lỗi"], ["running", "Đang sao chép"], ["stale", "Dữ liệu cũ"]];
 const GROUPS = ["prod", "staging", "dev", "builtin"] as const;
 
-/** Số dòng gọn: 5,72 tr · 940 N · 120. */
+/** Số dòng gọn: 5,72 tr, 940 N, 120. */
 function compact(n: number | null) {
   if (n == null) return "—";
   if (n >= 1e6) return `${(n / 1e6).toLocaleString("vi-VN", { maximumFractionDigits: 2 })} tr`;
@@ -21,10 +21,10 @@ function compact(n: number | null) {
 
 function SyncCell({ s }: { s: SourceListItem }) {
   if (s.status === "running") return <span className="text-accent">Đang chép {s.progress ? `${s.progress.done}/${s.progress.total}` : "…"}</span>;
-  if (s.status === "error") return <span className="text-bad" title={s.error ?? undefined}>Lỗi{s.last_at ? ` · ${timeAgo(s.last_at)}` : ""}</span>;
+  if (s.status === "error") return <span className="text-bad" title={s.error ?? undefined}>Lỗi{s.last_at ? `, ${timeAgo(s.last_at)}` : ""}</span>;
   if (s.status === "builtin") return <span className="text-muted">Có sẵn</span>;
   if (s.status === "never") return <span className="text-muted">Chưa đồng bộ</span>;
-  if (s.status === "paused") return <span className="text-muted">Tạm dừng{s.last_ok_at ? ` · ${timeAgo(s.last_ok_at)}` : ""}</span>;
+  if (s.status === "paused") return <span className="text-muted">Tạm dừng{s.last_ok_at ? `, ${timeAgo(s.last_ok_at)}` : ""}</span>;
   return <span className={s.status === "stale" ? "text-warn" : "text-good"}>{s.last_ok_at ? timeAgo(s.last_ok_at) : "—"}</span>;
 }
 
@@ -80,7 +80,6 @@ export default function SourcesPage() {
     <div className="flex h-full flex-col">
       <div className="flex flex-wrap items-center gap-3 border-b border-line bg-paper px-6 py-4">
         <h1 className="text-[20px] font-semibold tracking-tight">Nguồn dữ liệu</h1>
-        <span className="num rounded-full bg-sunk px-2 text-[12px] text-muted">{list?.counts.all ?? "…"}</span>
         <Button variant="primary" className="ml-auto" onClick={() => nav("/sources/connect")}><Plus size={15} /> Kết nối database</Button>
       </div>
       <div className="flex flex-wrap items-center gap-2 border-b border-line bg-paper px-6 py-2.5">
@@ -93,7 +92,7 @@ export default function SourcesPage() {
           {FILTERS.map(([k, l]) => (
             <button key={k} role="tab" aria-selected={filter === k} onClick={() => setFilter(k)}
               className={cx("rounded px-2.5 py-1 text-[12.5px]", filter === k ? "bg-sunk font-medium text-ink" : "text-muted hover:text-ink")}>
-              {l} <span className={cx("num", k === "error" && list?.counts.error ? "text-bad" : "")}>{list ? list.counts[k] : ""}</span>
+              {l}
             </button>
           ))}
         </div>
@@ -112,7 +111,7 @@ export default function SourcesPage() {
                 if (!rows.length) return null;
                 return (
                   <tbody key={g}>
-                    <tr><td colSpan={6} className="px-6 pb-1 pt-4 text-[11.5px] font-semibold uppercase tracking-wider text-muted">{ENV_LABEL[g]} · {rows.length}</td></tr>
+                    <tr><td colSpan={6} className="px-6 pb-1 pt-4 text-[11.5px] font-semibold uppercase tracking-wider text-muted">{ENV_LABEL[g]}</td></tr>
                     {rows.map((s) => (
                       <tr key={s.id} onClick={() => select(s.id)} aria-selected={s.id === selected}
                         className={cx("cursor-pointer border-t border-line hover:bg-sunk/50", s.id === selected && "bg-accent-soft/50 shadow-[inset_3px_0_0_var(--color-accent)]")}>

@@ -53,7 +53,7 @@ export function SearchBox({ autoFocus = false }: { autoFocus?: boolean }) {
             <span className={cx("font-mono text-[12.5px]", i.deprecated && "line-through decoration-faint")}>{i.kind === "column" ? i.column : i.name}</span>
             {i.kind === "column" && <span className="truncate font-mono text-[11px] text-muted">trong {i.name}</span>}
             {(i.kind === "column" ? i.pii : i.pii > 0) && <span className="rounded bg-warn-soft px-1 text-[10px] text-warn">PII</span>}
-            <span className="ml-auto shrink-0 text-[11px] text-muted">{i.domain_label}{i.uses ? ` · ${i.uses} câu hỏi` : ""}</span>
+            <span className="ml-auto shrink-0 text-[11px] text-muted">{i.domain_label}{i.uses ? `, ${i.uses} câu hỏi` : ""}</span>
           </span>
           {i.description && <span className="line-clamp-1 pl-[19px] text-[11.5px] text-muted">{i.description}</span>}
         </button>
@@ -66,7 +66,7 @@ export function SearchBox({ autoFocus = false }: { autoFocus?: boolean }) {
       <label className="flex h-[34px] items-center gap-2 rounded-lg border border-line-strong bg-surface px-3 focus-within:border-accent">
         <Search size={14} className="shrink-0 text-dim" />
         <input ref={box} value={q} autoFocus={autoFocus} onChange={(e) => setQ(e.target.value)} role="combobox" aria-expanded={!!res}
-          aria-label="Tìm bảng hoặc cột (phím /)" placeholder="Tìm bảng, cột hoặc mô tả" title="Không cần gõ dấu · phím / để nhảy vào ô tìm"
+          aria-label="Tìm bảng hoặc cột (phím /)" placeholder="Tìm bảng, cột hoặc mô tả" title="Không cần gõ dấu. Nhấn / để nhảy vào ô tìm"
           onKeyDown={(e) => {
             if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(a + 1, ordered.length - 1)); }
             if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }

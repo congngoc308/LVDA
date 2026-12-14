@@ -72,7 +72,7 @@ export function LineageChain({ run }: { run: Run }) {
 const SEV_LABEL: Record<string, string> = { high: "Cao", medium: "Trung bình", low: "Thấp", info: "Ghi chú" };
 const SEV_TONE: Record<string, string> = { high: "text-bad", medium: "text-warn", low: "text-muted", info: "text-muted" };
 
-/** Một dòng phiếu kiểm: loại · mã luật · nội dung. */
+/** Một dòng phiếu kiểm: loại, mã luật, nội dung. */
 function FindingRow({ kind, tone, code, children }: { kind: string; tone: string; code: string; children: React.ReactNode }) {
   return (
     <div className="grid grid-cols-[72px_48px_minmax(0,1fr)] items-baseline gap-3 border-b border-line-soft py-2.5 text-[13px] last:border-b-0">
@@ -105,7 +105,7 @@ export function FindingsList({ findings, compact = false, fixes = [], notes: ext
 const SOURCE_LABEL: Record<string, string> = { llm: "LLM viết", fix: "Tự sửa", verified: "Truy vấn mẫu", user: "Bạn nhập", metric: "SQL chuẩn" };
 const DOT: Record<string, string> = { green: "bg-good", yellow: "bg-warn", red: "bg-bad", blocked: "bg-bad" };
 
-/** Các lần thử trên một dòng: Lần 0 · LLM viết · Đỏ V05 → Lần 1 · Tự sửa · Xanh. Bấm để xem lần đó. */
+/** Các lần thử trên một dòng: "Lần 0: LLM viết, Đỏ V05" → "Lần 1: Tự sửa, Xanh". Bấm để xem lần đó. */
 export function AttemptChips({ attempts, active, onSelect }: { attempts: Attempt[]; active: number; onSelect: (n: number) => void }) {
   return (
     <ol className="flex flex-wrap items-center gap-2.5" aria-label="Các lần thử">
@@ -119,7 +119,7 @@ export function AttemptChips({ attempts, active, onSelect }: { attempts: Attempt
               className={cx("flex items-center gap-1.5 whitespace-nowrap rounded-[5px] border px-2 py-[3px] text-[12px] transition-colors",
                 active === i ? "border-edge-2 text-ink" : "border-raised text-faint hover:text-ink-2")}>
               <span className={cx("size-1.5 rounded-full", DOT[a.verdict] ?? "bg-line-strong")} />
-              Lần {a.no} · {SOURCE_LABEL[a.source] ?? a.source} · {meta.label}
+              Lần {a.no}: {SOURCE_LABEL[a.source] ?? a.source}, {meta.label}
               {rules.slice(0, 3).map((f) => <span key={f.rule} className={cx("font-mono", f.severity === "high" ? "text-bad" : f.severity === "medium" ? "text-warn" : "text-muted")}>{f.rule}</span>)}
             </button>
           </li>

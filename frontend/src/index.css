@@ -75,6 +75,13 @@
   --diff-del-line: oklch(0.72 0.17 22 / 0.5);
   --selection: oklch(0.42 0.1 255);
   --switch-knob: var(--color-ink);
+  /* màu chuỗi của biểu đồ nhiều đường: thứ tự cố định, đã kiểm mù màu trên nền surface (4 màu + xám cho “Khác”) */
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-other: #6e7393;
 }
 
 /* Bản sáng: cùng một màu nhấn xanh dương, đậm hơn cho đủ tương phản trên nền trắng.
@@ -131,6 +138,13 @@
   --color-accent-ring: oklch(0.55 0.18 255 / 0.25);
   --color-info-soft: #eef3ff;
 
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-other: #8d93ab;
+
   --sql-kw: oklch(0.47 0.17 300);
   --sql-hl: oklch(0.92 0.08 85);
   --diff-add: #e2eaff;
@@ -177,6 +191,21 @@
 @keyframes lv-bob { from { transform: translateY(-8px); } to { transform: translateY(8px); } }
 @media (prefers-reduced-motion: reduce) { .lv-bob { animation: none; } }
 
+/* Đồng bộ lần đầu: ô bảng đang chép nhấp nháy, xong thì sóng xanh lan qua lưới, dấu tích tự vẽ, thông báo nổi lên */
+@keyframes lv-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@keyframes lv-wave { 0% { transform: scale(1); background: var(--color-accent); } 35% { transform: scale(1.9); background: #b8f5cf; } 100% { transform: scale(1); background: var(--color-teal); } }
+@keyframes lv-draw { from { stroke-dashoffset: var(--len); } to { stroke-dashoffset: 0; } }
+@keyframes lv-fade-up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes lv-toast-in { 0% { opacity: 0; transform: translateY(16px) scale(.96); } 60% { opacity: 1; transform: translateY(-3px) scale(1.01); } 100% { transform: none; } }
+@keyframes lv-pop { 0% { transform: scale(.4); } 60% { transform: scale(1.15); } 100% { transform: scale(1); } }
+.lv-pulse { animation: lv-pulse 1s ease-in-out infinite; }
+.lv-fade-up { animation: lv-fade-up .3s ease both; }
+.lv-toast-in { animation: lv-toast-in .5s cubic-bezier(.2,.8,.2,1) both; }
+.lv-pop { animation: lv-pop .5s ease both; }
+@media (prefers-reduced-motion: reduce) {
+  .lv-pulse, .lv-fade-up, .lv-toast-in, .lv-pop, .lv-anim { animation: none !important; }
+}
+
 /* canvas lineage (React Flow, cả hai chế độ) dùng cùng bộ màu */
 .react-flow.dark, .react-flow.light {
   --xy-background-color: var(--color-paper);
@@ -198,3 +227,7 @@
 .diff-del { background: var(--diff-del); text-decoration: line-through; text-decoration-color: var(--diff-del-line); }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* nhảy tới một lượt cũ (bấm “Nối với #N”): viền nháy nhẹ để mắt tìm ra lượt đó */
+@keyframes lv-flash { 0% { box-shadow: 0 0 0 0 var(--color-accent-ring); } 30% { box-shadow: 0 0 0 6px var(--color-accent-ring); } 100% { box-shadow: 0 0 0 0 transparent; } }
+.lv-flash article { animation: lv-flash 1.3s ease-out; }

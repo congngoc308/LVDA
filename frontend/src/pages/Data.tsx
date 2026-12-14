@@ -156,8 +156,6 @@ function ListView({ dbId, home, domain, q }: { dbId: number; home: Home; domain:
   }, [dbId, domain, q, layer, tags, limit]);
   const label = domain && !q ? home.domains.find((d) => d.key === domain)?.label ?? domain : `Kết quả cho “${q}”`;
   const items = res?.items ?? [];
-  const byLayer = res?.by_layer ?? {};
-  const all = Object.values(byLayer).reduce((a, n) => a + n, 0);
   const ml = home.max_layer;
 
   return (
@@ -186,7 +184,6 @@ function ListView({ dbId, home, domain, q }: { dbId: number; home: Home; domain:
               <button key={String(l)} role="tab" aria-selected={layer === l} onClick={() => setLayer(l)}
                 className={cx("flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap text-[13px]", layer === l ? "text-ink shadow-[inset_0_-2px_0_var(--color-accent)]" : "text-faint hover:text-ink")}>
                 {l === null ? "Mọi lớp" : layerLabel(l, ml)}
-                <span className="font-mono text-[11.5px] text-dim">{res ? fmt(l === null ? all : byLayer[String(l)] ?? 0) : ""}</span>
               </button>
             ))}
           </div>
@@ -344,10 +341,10 @@ export default function DataPage() {
           {reload && (
             <div className="flex items-start justify-between gap-3 text-[13px]">
               <span>
-                Đã đọc lại {reload.views} view · khóa {reload.keys_ok ? <span className="text-good">đều duy nhất</span> : <span className="text-bad">có khóa trùng</span>} ·{" "}
+                Đã đọc lại {reload.views} view; khóa {reload.keys_ok ? <span className="text-good">đều duy nhất</span> : <span className="text-bad">có khóa trùng</span>};{" "}
                 {reload.stale_metrics.length ? <span className="text-warn">{reload.stale_metrics.length} chỉ số cần chứng nhận lại: {reload.stale_metrics.map((s) => (
                   <button key={s.id} onClick={() => nav(`/metrics/${s.id}`)} className="mx-0.5 underline underline-offset-2">{s.name_vi}</button>
-                ))}</span> : "không chỉ số nào đổi lineage"} ·{" "}
+                ))}</span> : "không chỉ số nào đổi lineage"};{" "}
                 {reload.disabled_queries.length ? <span className="text-warn">{reload.disabled_queries.length} truy vấn mẫu bị tạm ẩn</span> : "truy vấn mẫu vẫn Xanh"}
               </span>
               <button onClick={() => setReload(null)} className="rounded p-1 text-muted hover:bg-sunk" aria-label="Đóng"><X size={14} /></button>

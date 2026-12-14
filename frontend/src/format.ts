@@ -18,7 +18,8 @@ export function formatValue(v: unknown, fmt?: string | null, unit?: string | nul
 export function formatDim(v: unknown): string {
   if (v === null || v === undefined) return "(không có)";
   const s = String(v);
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return `${Number(s.slice(5, 7))}/${s.slice(0, 4)}`;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s) || /^\d{4}-\d{2}$/.test(s)) return `${Number(s.slice(5, 7))}/${s.slice(0, 4)}`;
+  if (/^\d{4}-Q[1-4]$/.test(s)) return `${s.slice(5)}/${s.slice(0, 4)}`;
   return s;
 }
 

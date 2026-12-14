@@ -43,7 +43,7 @@ export const STATUS_DOT: Record<SourceStatus, string> = {
   running: "bg-accent", error: "bg-bad", stale: "bg-warn", paused: "bg-line-strong", ok: "bg-good", never: "bg-line-strong", builtin: "bg-navy/40",
 };
 export const SOURCE_STATUS_LABEL: Record<SourceStatus, string> = {
-  running: "Đang sao chép", error: "Lỗi", stale: "Dữ liệu cũ", paused: "Tạm dừng", ok: "Đã đồng bộ", never: "Chưa đồng bộ", builtin: "Có sẵn",
+  running: "Đang đồng bộ", error: "Lỗi", stale: "Dữ liệu cũ", paused: "Tạm dừng", ok: "Đã đồng bộ", never: "Chưa đồng bộ", builtin: "Có sẵn",
 };
 /** Tiến độ một lần chép theo kế hoạch: bảng xong, dòng đã chép, ước tính tổng và thời gian còn lại (theo tốc độ thực tế). */
 export function progressOf(run: SyncRun) {
@@ -168,13 +168,13 @@ export function attention(tables: SourceTableInfo[], picks: Picks) {
   };
 }
 export const needsAttention = (t: SourceTableInfo, picks: Picks) => !t.readable || !t.primary_key.length || (picks[t.name]?.on && !picks[t.name]?.cursor);
-export type RunMode = "incremental" | "initial" | "refresh" | "full";
+export type RunMode = "incremental" | "initial" | "refresh" | "full" | "unchanged";
 export interface RunTable {
   table: string; mode: RunMode; read: number; inserted: number; updated: number; from: string | null; to: string | null;
   status: "ok" | "failed" | "running"; error?: string; source_rows?: number; target_rows?: number; drift?: number; ms?: number;
 }
 export interface SyncRun {
-  id: number; trigger: "initial" | "manual" | "schedule"; full_refresh: boolean; status: "running" | "ok" | "partial" | "failed";
+  id: number; trigger: "initial" | "manual" | "schedule"; full_refresh: boolean; status: "running" | "ok" | "partial" | "failed" | "cancelled";
   current_table: string | null; tables: RunTable[]; plan: { table: string; estimate: number | null }[] | null;
   error: string | null; started_at: string; finished_at: string | null;
   ms: number | null; started_by_name: string | null;
@@ -194,10 +194,10 @@ export interface SourceState {
 export const KIND_LABEL: Record<SourceKind, string> = { postgres: "PostgreSQL", mysql: "MySQL" };
 export const SCHEDULES: [number, string][] = [[0, "Tắt, chỉ bấm tay"], [15, "Mỗi 15 phút"], [60, "Mỗi giờ"], [1440, "Mỗi ngày"]];
 export const MODE_LABEL: Record<RunMode, string> = {
-  incremental: "Tăng dần", initial: "Chép lần đầu", refresh: "Làm mới toàn bộ", full: "Làm mới toàn bộ",
+  incremental: "Tăng dần", initial: "Đồng bộ lần đầu", refresh: "Làm mới toàn bộ", full: "Làm mới toàn bộ", unchanged: "Không đổi",
 };
 export const TRIGGER_LABEL: Record<SyncRun["trigger"], string> = { initial: "Lần đầu", manual: "Bấm tay", schedule: "Theo lịch" };
-export const STATUS_LABEL: Record<SyncRun["status"], string> = { running: "Đang chạy", ok: "Thành công", partial: "Một phần lỗi", failed: "Thất bại" };
+export const STATUS_LABEL: Record<SyncRun["status"], string> = { running: "Đang chạy", ok: "Thành công", partial: "Một phần lỗi", failed: "Thất bại", cancelled: "Đã hủy" };
 export const num = (n: number | null | undefined) => (n == null ? "—" : n.toLocaleString("vi-VN"));
 /** Mốc đồng bộ: thời điểm có múi giờ thì hiện theo giờ máy người xem; thời điểm không múi giờ (MySQL DATETIME) và số giữ nguyên. */
 export function fmtMark(v: string | null | undefined) {

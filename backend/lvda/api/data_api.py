@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from lvda import db, explorer, settings, warehouse
+from lvda import db, explorer, llm_keys, settings, warehouse
 from lvda.catalog import get_catalog, is_catalog_only, rebuild_catalog
 from lvda.security import Member, audit, direct_engineer, engineer, member, request_id
 
@@ -111,19 +111,167 @@ def save_rules(db_id: int, body: RulesBody, request: Request, m: Member = Depend
     return settings.describe(db_id)
 
 
-class ModelBody(BaseModel):
-    model: str = Field(..., max_length=100)
+class LlmKeyBody(BaseModel):
+    # chỉ cần api_key: nhà cung cấp nhận theo định dạng khóa, model lấy từ nhà cung cấp và xếp mạnh → yếu
+    provider: str | None = Field(None, max_length=40)  # khi không nhận ra định dạng khóa
+    model: str | None = Field(None, max_length=100)  # model muốn dùng trước (tùy chọn)
+    api_key: str | None = Field(None, max_length=300)  # để trống: giữ khóa đã lưu
+    scope: Literal["database", "shared"] = "database"  # shared: dùng cho mọi database chưa có khóa riêng
 
 
-@router.put("/settings/llm")
-def save_model(db_id: int, body: ModelBody, request: Request, m: Member = Depends(direct_engineer)):
-    before = settings.get_settings(db_id).get("llm_model")
+@router.get("/settings/llm-key")
+def get_llm_key(db_id: int, m: Member = Depends(engineer)):
+    return llm_keys.describe(db_id)
+
+
+@router.put("/settings/llm-key")
+def save_llm_key(db_id: int, body: LlmKeyBody, request: Request, m: Member = Depends(direct_engineer)):
     try:
-        settings.save_model(db_id, body.model)
-    except ValueError as e:
-        raise HTTPException(422, str(e)) from e
-    audit(db_id, m.user.id, "settings.llm", "llm_model", {"from": before, "to": body.model}, request_id(request))
-    return settings.describe(db_id)
+        llm_keys.save(db_id, body.provider, body.model, body.api_key, m.user.id, shared=body.scope == "shared")
+    except llm_keys.LlmKeyError as e:
+        raise HTTPException(422, str(e)) from None
+    # nhật ký chỉ ghi nhà cung cấp, model và phạm vi, không ghi khóa
+    k = llm_keys.get(db_id)
+    audit(db_id, m.user.id, "settings.llm_key", (k.provider if k else body.provider) or "",
+          {"model": (k.model if k else body.model), "key_changed": bool(body.api_key), "scope": body.scope}, request_id(request))
+    return llm_keys.describe(db_id)
+
+
+class ModelsBody(BaseModel):
+    provider: str = Field(..., max_length=40)
+    api_key: str | None = Field(None, max_length=300)  # để trống: dùng khóa đã lưu của nhà cung cấp này
+    scope: Literal["database", "shared"] = "database"
+
+
+@router.post("/settings/llm-models")
+def list_llm_models(db_id: int, body: ModelsBody, m: Member = Depends(direct_engineer)):
+    """Model mà khóa gọi được, lấy thẳng từ nhà cung cấp. POST để khóa không nằm trên URL hay nhật ký truy cập."""
+    try:
+        return llm_keys.available_models(db_id, body.provider, body.api_key, body.scope == "shared")
+    except llm_keys.LlmKeyError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+@router.delete("/settings/llm-key")
+def delete_llm_key(db_id: int, request: Request, scope: Literal["database", "shared"] = "database",
+                   m: Member = Depends(direct_engineer)):
+    llm_keys.remove(db_id, shared=scope == "shared")
+    audit(db_id, m.user.id, "settings.llm_key_removed", "", {"scope": scope}, request_id(request))
+    return llm_keys.describe(db_id)
+
+
+class JevKeyBody(BaseModel):
+    api_key: str = Field(..., max_length=300)
+    scope: Literal["database", "shared"] = "database"
+
+
+@router.get("/settings/jev-key")
+def get_jev_key(db_id: int, m: Member = Depends(engineer)):
+    return llm_keys.jev_describe(db_id)
+
+
+@router.put("/settings/jev-key")
+def save_jev_key(db_id: int, body: JevKeyBody, request: Request, m: Member = Depends(direct_engineer)):
+    try:
+        llm_keys.jev_save(db_id, body.api_key, m.user.id, shared=body.scope == "shared")
+    except llm_keys.LlmKeyError as e:
+        raise HTTPException(422, str(e)) from None
+    audit(db_id, m.user.id, "settings.jev_key", "jev", {"key_changed": True, "scope": body.scope}, request_id(request))
+    return llm_keys.jev_describe(db_id)
+
+
+@router.delete("/settings/jev-key")
+def delete_jev_key(db_id: int, request: Request, scope: Literal["database", "shared"] = "database",
+                   m: Member = Depends(direct_engineer)):
+    llm_keys.jev_remove(db_id, shared=scope == "shared")
+    audit(db_id, m.user.id, "settings.jev_key_removed", "", {"scope": scope}, request_id(request))
+    return llm_keys.jev_describe(db_id)
+
+
+class CalendarBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    aliases: list[str] = Field(default_factory=list, max_length=20)
+    kind: Literal["solar", "lunar", "months", "ranges", "fiscal_year"]
+    month: int | None = Field(None, ge=1, le=12)
+    day: int | None = Field(None, ge=1, le=31)
+    days: int = Field(1, ge=1, le=120)
+    months: list[int] = Field(default_factory=list, max_length=12)
+    ranges: list[dict[str, str]] = Field(default_factory=list, max_length=50)
+
+
+def _calendar_rule(b: CalendarBody) -> dict:
+    from datetime import date
+
+    if b.kind in ("solar", "lunar"):
+        if not b.month or not b.day:
+            raise HTTPException(422, "Cần tháng và ngày.")
+        return {"type": b.kind, "month": b.month, "day": b.day, "days": b.days, "holiday": [0, b.days]}
+    if b.kind == "months":
+        ms = sorted({m for m in b.months if 1 <= m <= 12})
+        if not ms or ms != list(range(ms[0], ms[-1] + 1)):
+            raise HTTPException(422, "Chọn các tháng liền nhau.")
+        return {"type": "months", "months": ms}
+    if b.kind == "fiscal_year":
+        if not b.month:
+            raise HTTPException(422, "Cần tháng bắt đầu năm tài khóa.")
+        return {"type": "fiscal_year", "start_month": b.month}
+    out = []
+    for r in b.ranges:
+        try:
+            s, e = date.fromisoformat(r["start"]), date.fromisoformat(r["end"])
+        except (KeyError, ValueError):
+            raise HTTPException(422, "Khoảng ngày không hợp lệ.") from None
+        if e < s:
+            raise HTTPException(422, "Ngày kết thúc trước ngày bắt đầu.")
+        out.append({"start": s.isoformat(), "end": e.isoformat()})
+    if not out:
+        raise HTTPException(422, "Cần ít nhất một khoảng ngày.")
+    return {"type": "ranges", "ranges": out}
+
+
+def _calendar(db_id: int) -> dict:
+    from lvda.rag import calendar_vn
+
+    own = db.fetch_all("""SELECT c.key, c.name, c.aliases, c.rule, c.updated_at, u.name AS updated_by FROM app.business_calendar c
+                          LEFT JOIN app.users u ON u.id = c.updated_by WHERE c.database_id = %s ORDER BY c.name""", (db_id,))
+    return {"events": own, "builtin": [{"key": k, "name": v["name"]} for k, v in calendar_vn.BUILTIN.items()]}
+
+
+@router.get("/calendar")
+def get_calendar(db_id: int, m: Member = Depends(member)):
+    return _calendar(db_id)
+
+
+@router.put("/calendar/{key}")
+def save_calendar(db_id: int, key: str, body: CalendarBody, request: Request, m: Member = Depends(engineer)):
+    """Dịp riêng của database (mùa cao điểm, năm tài khóa, chiến dịch). key mới thì tạo, đã có thì sửa."""
+    import re
+
+    from lvda.rag import calendar_vn
+
+    if not re.fullmatch(r"[a-z0-9_]{1,40}", key):
+        raise HTTPException(422, "Khóa chỉ gồm chữ thường không dấu, số và dấu gạch dưới.")
+    rule = _calendar_rule(body)
+    aliases = [a.strip() for a in body.aliases if a.strip()][:20]
+    scope = "month" if body.kind == "months" else "holiday"
+    db.execute("""INSERT INTO app.business_calendar (database_id, key, name, aliases, rule, scope, updated_by)
+                  VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (database_id, key) DO UPDATE SET name = EXCLUDED.name,
+                  aliases = EXCLUDED.aliases, rule = EXCLUDED.rule, scope = EXCLUDED.scope, updated_by = EXCLUDED.updated_by,
+                  updated_at = now()""", (db_id, key, body.name.strip(), aliases, db.jsonb(rule), scope, m.user.id))
+    calendar_vn.clear(db_id)
+    audit(db_id, m.user.id, "calendar.save", key, {"name": body.name, "rule": rule}, request_id(request))
+    return _calendar(db_id)
+
+
+@router.delete("/calendar/{key}")
+def delete_calendar(db_id: int, key: str, request: Request, m: Member = Depends(engineer)):
+    from lvda.rag import calendar_vn
+
+    db.execute("DELETE FROM app.business_calendar WHERE database_id = %s AND key = %s", (db_id, key))
+    db.execute("DELETE FROM app.time_phrases WHERE database_id = %s AND ir->>'event' = %s", (db_id, key))
+    calendar_vn.clear(db_id)
+    audit(db_id, m.user.id, "calendar.delete", key, {}, request_id(request))
+    return _calendar(db_id)
 
 
 @router.get("/trace/{req_id}")

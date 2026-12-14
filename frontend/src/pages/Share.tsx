@@ -38,9 +38,9 @@ export default function SharePage() {
   const names = useMemo(() => new Map((members ?? []).map((m) => [m.user_id, m.name])), [members]);
   if (!db) return null;
 
-  const tabs: [Tab, string, number | undefined][] = [
-    ...(canManage ? [["links", "Link chia sẻ", links.filter((l) => l.state === "active").length] as [Tab, string, number]] : []),
-    ["members", "Thành viên", members?.length], ["audit", "Nhật ký", events?.length],
+  const tabs: [Tab, string][] = [
+    ...(canManage ? [["links", "Link chia sẻ"] as [Tab, string]] : []),
+    ["members", "Thành viên"], ["audit", "Nhật ký"],
   ];
   const loading = <div className="flex flex-col gap-2 rounded-[10px] border border-line bg-surface p-5">{[0, 1, 2, 3].map((i) => <div key={i} className="h-9 animate-pulse rounded bg-sunk" />)}</div>;
 
@@ -52,10 +52,10 @@ export default function SharePage() {
           <ErrorNote>{error}</ErrorNote>
 
           <div role="tablist" className="flex flex-wrap items-center gap-6 border-b border-line">
-            {tabs.map(([k, l, n]) => (
+            {tabs.map(([k, l]) => (
               <button key={k} role="tab" aria-selected={tab === k} onClick={() => go(k)}
                 className={cx("flex h-[42px] items-center gap-[7px] whitespace-nowrap text-[14px]", tab === k ? "text-ink shadow-[inset_0_-2px_0_var(--color-accent)]" : "text-faint hover:text-ink")}>
-                {l}<span className="font-mono text-[12px] text-dim">{n ?? ""}</span>
+                {l}
               </button>
             ))}
           </div>

@@ -1,8 +1,8 @@
 """M4 Chỉ mục tri thức warehouse (offline) + bộ từ vựng trong RAM cho M0.
 
 6 loại thẻ trong app.rag_cards (mỗi thẻ có tsvector trên bản không dấu, trigram, vector BGE-M3 1024 chiều):
-  table · column (M4.1 làm giàu: bảng, miền, vai trò, lineage, mô tả đã duyệt) · metric (tầng 1 của Metric Skill)
-  · join (cạnh + cardinality) · value (giá trị cột phân loại, đã loại cột PII) · example (truy vấn mẫu đã duyệt).
+  table, column (M4.1 làm giàu: bảng, miền, vai trò, lineage, mô tả đã duyệt), metric (tầng 1 của Metric Skill),
+  join (cạnh + cardinality), value (giá trị cột phân loại, đã loại cột PII, example (truy vấn mẫu đã duyệt).
 Chỉ tính lại embedding cho thẻ có signature_hash đổi (nhóm cache IV).
 
 Lexicon: Aho-Corasick trên cả bản có dấu và không dấu (M0.2) + MinHash LSH cho giá trị (M0.4), dựng lại khi
@@ -103,7 +103,7 @@ def metric_ver(database_id: int) -> str:
 
 
 def sync_mark(database_id: int) -> str | None:
-    r = db.fetch_one("SELECT max(finished_at) AS t FROM app.sync_runs WHERE database_id = %s AND status = 'success'", (database_id,))
+    r = db.fetch_one("SELECT max(finished_at) AS t FROM app.sync_runs WHERE database_id = %s AND status IN ('ok', 'partial')", (database_id,))
     return r["t"].isoformat() if r and r["t"] else None
 
 
@@ -215,8 +215,12 @@ def _value_cards(cat: Catalog) -> list[dict[str, Any]]:
     return out
 
 
-def build(database_id: int, full: bool = False) -> dict[str, Any]:
-    """Dựng/cập nhật 6 chỉ mục. Chỉ nhúng lại thẻ có signature_hash mới."""
+def build(database_id: int, full: bool = False, background_embed: bool = False) -> dict[str, Any]:
+    """Dựng/cập nhật 6 chỉ mục. Chỉ nhúng lại thẻ có signature_hash mới.
+
+    Hai pha: ghi thẻ (tìm theo từ khóa dùng được ngay) rồi mới nhúng vector theo từng lô, lô nào xong ghi lô đó.
+    background_embed=True: pha nhúng chạy nền để câu hỏi đầu tiên trên warehouse lớn không phải chờ hàng chục phút.
+    """
     ensure_schema()
     t0 = time.perf_counter()
     cat = catalog_for(database_id)
@@ -228,26 +232,23 @@ def build(database_id: int, full: bool = False) -> dict[str, Any]:
         c["ascii"] = strip_accents(f"{c['title']} {c['body']}")
         c["signature_hash"] = _sig(c["kind"], c["key"], c["body"], onnx_models.EMBED_MODEL_ID if emb else None)
     todo = [c for c in cards if full or old.get((c["kind"], c["key"])) != c["signature_hash"]]
-    if emb is not None and todo:
-        vecs = emb.embed([c["body"] for c in todo])
-        for c, v in zip(todo, vecs, strict=True):
-            c["embedding"] = onnx_models.vec_literal(v)
     with db.app_conn() as conn:
         keep = {(c["kind"], c["key"]) for c in cards}
-        for kind, key in set(old) - keep:
+        stale = [(k, key) for k, key in {(r["kind"], r["key"]) for r in db.fetch_all(
+            "SELECT kind, key FROM app.rag_cards WHERE database_id = %s", (database_id,))} - keep]
+        for kind, key in stale:
             conn.execute("DELETE FROM app.rag_cards WHERE database_id = %s AND kind = %s AND key = %s", (database_id, kind, key))
-        for c in todo:
-            conn.execute(
+        with conn.cursor() as cur:
+            cur.executemany(
                 """INSERT INTO app.rag_cards (database_id, kind, key, domain, title, body, ascii, meta, trust, signature_hash,
                      embedding, embedding_model, tsv)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::vector,%s, to_tsvector('simple', %s))
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,NULL, to_tsvector('simple', %s))
                    ON CONFLICT (database_id, kind, key) DO UPDATE SET domain = EXCLUDED.domain, title = EXCLUDED.title,
                      body = EXCLUDED.body, ascii = EXCLUDED.ascii, meta = EXCLUDED.meta, trust = EXCLUDED.trust,
-                     signature_hash = EXCLUDED.signature_hash, embedding = EXCLUDED.embedding,
-                     embedding_model = EXCLUDED.embedding_model, tsv = EXCLUDED.tsv, updated_at = now()""",
-                (database_id, c["kind"], c["key"], c["domain"], c["title"], c["body"], c["ascii"], db.jsonb(c["meta"]),
-                 c["trust"], c["signature_hash"], c.get("embedding"), onnx_models.EMBED_MODEL_ID if c.get("embedding") else None,
-                 c["ascii"].replace("_", " ").replace(".", " ")))
+                     signature_hash = EXCLUDED.signature_hash, embedding = NULL, embedding_model = NULL,
+                     tsv = EXCLUDED.tsv, updated_at = now()""",
+                [(database_id, c["kind"], c["key"], c["domain"], c["title"], c["body"], c["ascii"], db.jsonb(c["meta"]),
+                  c["trust"], c["signature_hash"], c["ascii"].replace("_", " ").replace(".", " ")) for c in todo])
         stats = {k: sum(1 for c in cards if c["kind"] == k) for k in ("table", "column", "metric", "join", "value", "example")}
         stats.update(embedded=len(todo) if emb else 0, seconds=round(time.perf_counter() - t0, 1), adapter="onnx" if emb else "none")
         conn.execute("""INSERT INTO app.rag_index_state (database_id, catalog_ver, metric_ver, built_at, stats)
@@ -257,20 +258,85 @@ def build(database_id: int, full: bool = False) -> dict[str, Any]:
         conn.commit()
     _lexicons.pop(database_id, None)
     log.info("rag index db=%s %s", database_id, stats)
+    if emb is not None and todo:
+        if background_embed:
+            embed_pending(database_id, wait=False)
+        else:
+            _embed(database_id)
     return stats
 
 
+EMBED_CHUNK = 64
+_embedding: set[int] = set()
+_embed_lock = threading.Lock()
+
+
+def _embed(database_id: int) -> int:
+    """Nhúng các thẻ chưa có vector, ghi theo từng lô (dừng giữa chừng thì lần sau làm tiếp)."""
+    emb = onnx_models.embedder()
+    if emb is None:
+        return 0
+    done = 0
+    while True:
+        rows = db.fetch_all("""SELECT id, body FROM app.rag_cards WHERE database_id = %s AND embedding IS NULL
+                               ORDER BY CASE kind WHEN 'metric' THEN 0 WHEN 'table' THEN 1 WHEN 'example' THEN 2 ELSE 3 END, id
+                               LIMIT %s""", (database_id, EMBED_CHUNK))
+        if not rows:
+            return done
+        vecs = emb.embed([r["body"] for r in rows])
+        with db.app_conn() as conn:
+            with conn.cursor() as cur:
+                cur.executemany("UPDATE app.rag_cards SET embedding = %s::vector, embedding_model = %s WHERE id = %s",
+                                [(onnx_models.vec_literal(v), onnx_models.EMBED_MODEL_ID, r["id"]) for r, v in zip(rows, vecs, strict=True)])
+            conn.commit()
+        done += len(rows)
+
+
+def embed_pending(database_id: int, wait: bool = False) -> None:
+    """Chạy pha nhúng (mỗi database tối đa một luồng)."""
+    with _embed_lock:
+        if database_id in _embedding:
+            return
+        _embedding.add(database_id)
+
+    def work() -> None:
+        try:
+            n = _embed(database_id)
+            if n:
+                log.info("rag embed db=%s cards=%s", database_id, n)
+        except Exception:  # noqa: BLE001
+            log.exception("rag embed db=%s", database_id)
+        finally:
+            with _embed_lock:
+                _embedding.discard(database_id)
+
+    if wait:
+        work()
+    else:
+        threading.Thread(target=work, name=f"rag-embed-{database_id}", daemon=True).start()
+
+
 _build_lock = threading.Lock()
+_checked: set[int] = set()
 
 
 def ensure_index(database_id: int) -> None:
-    """Dựng chỉ mục nếu chưa có hoặc catalog/chỉ số đã đổi phiên bản."""
+    """Dựng chỉ mục nếu chưa có hoặc catalog/chỉ số đã đổi phiên bản. Vector được nhúng nền, không chặn câu hỏi."""
     ensure_schema()
-    st = db.fetch_one("SELECT catalog_ver, metric_ver FROM app.rag_index_state WHERE database_id = %s", (database_id,))
-    if st and st["catalog_ver"] == catalog_ver(catalog_for(database_id)) and st["metric_ver"] == metric_ver(database_id):
+    if _current(database_id):
+        if database_id not in _checked:  # lần đầu trong tiến trình: nhúng nốt phần còn dở của lần trước
+            _checked.add(database_id)
+            if db.fetch_one("SELECT 1 AS x FROM app.rag_cards WHERE database_id = %s AND embedding IS NULL LIMIT 1", (database_id,)):
+                embed_pending(database_id)
         return
     with _build_lock:
-        build(database_id)
+        if not _current(database_id):  # luồng khác vừa dựng xong
+            build(database_id, background_embed=True)
+
+
+def _current(database_id: int) -> bool:
+    st = db.fetch_one("SELECT catalog_ver, metric_ver FROM app.rag_index_state WHERE database_id = %s", (database_id,))
+    return bool(st and st["catalog_ver"] == catalog_ver(catalog_for(database_id)) and st["metric_ver"] == metric_ver(database_id))
 
 
 # ------------------------------------------------------------------ lexicon cho M0 (Aho-Corasick + LSH)

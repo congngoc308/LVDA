@@ -33,8 +33,14 @@ def _label(v) -> str:
     if v is None:
         return "(không có)"
     s = str(v)
+    # “2017-11-01T00:00:00” (SQL tự viết trả kiểu timestamp) đọc như ngày, không hiện giờ 00:00:00 cho người đọc
+    s = re.sub(r"^(\d{4}-\d{2}-\d{2})[T ]00:00:00(?:\.0+)?(?:[+-]00(?::?00)?|Z)?$", r"\1", s)
     if len(s) == 10 and s[4] == "-" and s[7] == "-":  # tháng
         return f"{int(s[5:7])}/{s[:4]}"
+    if re.fullmatch(r"\d{4}-\d{2}", s):  # TO_CHAR(…, 'YYYY-MM')
+        return f"{int(s[5:])}/{s[:4]}"
+    if re.fullmatch(r"\d{4}-Q[1-4]", s):  # quý: “2024-Q2” → “Q2/2024”
+        return f"{s[5:]}/{s[:4]}"
     return s
 
 
@@ -73,9 +79,11 @@ def compose(metric: dict, interp: dict, result: dict) -> dict:
                 "format": None if c in DIMENSIONS else fmt, "unit": None if c in DIMENSIONS else unit}
                for c in result["columns"]]
     if not rows:
-        return {"text": f"Không có dữ liệu cho {name.lower()}{when}.", "headline": None, "columns": columns}
+        return {"text": f"Không có dữ liệu cho {name.lower()}{when}.", "headline": None, "columns": columns, "empty": True}
     if not dim:
         value = rows[0][-1]
+        if value is None:  # SUM/AVG trên tập rỗng: không có dữ liệu, không phải số "—"
+            return {"text": f"Không có dữ liệu cho {name.lower()}{when}.", "headline": None, "columns": columns, "empty": True}
         return {"text": f"{name}{when}: {format_value(value, fmt, unit)}.", "headline": format_value(value, fmt, unit),
                 "headline_raw": value, "columns": columns}
     dim_label = DIMENSIONS[dim]["label"].lower()
@@ -84,11 +92,34 @@ def compose(metric: dict, interp: dict, result: dict) -> dict:
         peak = max(valid, key=lambda r: r[-1]) if valid else rows[0]
         text = (f"{name} theo tháng{when}: {len(rows)} tháng, từ {_label(rows[0][0])} đến {_label(rows[-1][0])}; "
                 f"cao nhất {_label(peak[0])} với {format_value(peak[-1], fmt, unit)}.")
-        return {"text": text, "headline": format_value(peak[-1], fmt, unit), "headline_note": f"cao nhất · {_label(peak[0])}",
-                "columns": columns}
+        points = []
+        if len(valid) >= 3:
+            # ý chính của chuỗi tháng: đáy, đầu kỳ so với cuối kỳ, tổng cả kỳ (khi số cộng được)
+            low = min(valid, key=lambda r: r[-1])
+            points.append(f"Thấp nhất {_label(low[0])}: {format_value(low[-1], fmt, unit)}")
+            a, b = valid[0], valid[-1]
+            if a[-1]:
+                pct = f"{(b[-1] - a[-1]) / abs(a[-1]) * 100:+.1f}".replace(".", ",").replace("-", "−")
+                points.append(f"{_label(b[0])} so với {_label(a[0])}: {format_value(a[-1], fmt, unit)} → {format_value(b[-1], fmt, unit)} ({pct}%)")
+            if fmt in ("currency", "integer"):
+                points.append(f"Tổng {len(valid)} tháng: {format_value(sum(r[-1] for r in valid), fmt, unit)}")
+        return {"text": text, "headline": format_value(peak[-1], fmt, unit), "headline_note": f"cao nhất, {_label(peak[0])}",
+                "columns": columns, "points": points}
     first = rows[0]
     order = (interp.get("top") or {}).get("order", "desc")
     word = "cao nhất" if order == "desc" else "thấp nhất"
-    text = f"{name} theo {dim_label}{when}: {word} là {_label(first[0])} với {format_value(first[-1], fmt, unit)} ({len(rows)} nhóm)."
-    return {"text": text, "headline": format_value(first[-1], fmt, unit), "headline_note": f"{word} · {_label(first[0])}",
-            "columns": columns}
+    unit_word = dim_label.split(" của ")[0]  # “bang của khách” → “bang”: “trong 16 bang”
+    text = f"{name} theo {dim_label}{when}: {word} là {_label(first[0])} với {format_value(first[-1], fmt, unit)}, trong {len(rows)} {unit_word}."
+    points = []
+    if len(valid) >= 4:
+        # ý chính: ba nhóm đầu, nhóm cuối bảng, và nhóm đầu chiếm bao nhiêu nếu số cộng được
+        points.append("Đứng đầu: " + ", ".join(f"{_label(r[0])} {format_value(r[-1], fmt, unit)}" for r in valid[:3]))
+        last = valid[-1]
+        points.append(f"{'Thấp' if order == 'desc' else 'Cao'} nhất trong bảng: {_label(last[0])} {format_value(last[-1], fmt, unit)}")
+        if fmt in ("currency", "integer") and not interp.get("top") and len(rows) < 30:  # bảng đủ (chưa bị cắt ở 30 nhóm)
+            total = sum(r[-1] for r in valid)
+            if total:
+                share = f"{first[-1] / total * 100:.1f}".replace(".", ",")
+                points.append(f"{_label(first[0])} chiếm {share}% tổng của {len(valid)} {unit_word}")
+    return {"text": text, "headline": format_value(first[-1], fmt, unit), "headline_note": f"{word}, {_label(first[0])}",
+            "columns": columns, "points": points}

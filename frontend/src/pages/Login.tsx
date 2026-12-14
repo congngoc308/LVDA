@@ -137,7 +137,7 @@ export function LoginForm({ onDone, onPending }: AuthFormProps) {
       <div className="mt-4 space-y-1.5">
         <div className="flex items-center justify-between">
           <span className="text-[10px] font-bold uppercase tracking-wider text-dim">Tài khoản dùng thử</span>
-          <span className="rounded border border-accent/30 bg-accent-soft px-1.5 py-0.5 font-mono text-[9px] font-semibold text-accent">{DEMO_DOMAIN} · {DEMO_PASSWORD}</span>
+          <span className="rounded border border-accent/30 bg-accent-soft px-1.5 py-0.5 font-mono text-[9px] font-semibold text-accent">{DEMO_DOMAIN} / {DEMO_PASSWORD}</span>
         </div>
         <div className="grid grid-cols-3 gap-2">
           {DEMO.map((d) => (
@@ -251,7 +251,7 @@ export default function LoginPage() {
   const [gone, setGone] = useState(false);
   useEffect(() => {
     const prev = document.title;
-    document.title = `${signUp ? "Tạo tài khoản" : "Đăng nhập"} · LVDA`;
+    document.title = `${signUp ? "Tạo tài khoản" : "Đăng nhập"} | LVDA`;
     return () => { document.title = prev; };
   }, [signUp]);
   useEffect(() => {
@@ -328,7 +328,7 @@ export default function LoginPage() {
             action={<button type="button" onClick={() => setMode("login")} className={ghostBtn}><ArrowLeft size={14} />Quay lại đăng nhập</button>} />
           <div className="absolute inset-x-0 bottom-12 text-center">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-white/60">
-              {signUp ? "Truy cập an toàn · Quyền theo từng database" : "Mỗi con số đều kèm phiếu kiểm"}
+              {signUp ? "Truy cập an toàn, quyền theo từng database" : "Mỗi con số đều kèm phiếu kiểm"}
             </span>
           </div>
         </div>

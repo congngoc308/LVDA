@@ -212,7 +212,7 @@ function Footer() {
         <div>
           <div className="flex items-center gap-2.5"><LogoMark size={26} /><span className="text-[15px] font-bold">LVDA</span></div>
           <p className="mt-4 max-w-[300px] text-[14px] leading-[1.6] text-muted">Agent dữ liệu kiểm từng con số trước khi trả lời.</p>
-          <p className="mt-4 text-[13px] text-dim">MVP mã nguồn mở · dữ liệu tổng hợp · model giả lập</p>
+          <p className="mt-4 text-[13px] text-dim">MVP mã nguồn mở, dữ liệu tổng hợp, model giả lập</p>
         </div>
         {col("Sản phẩm", PRODUCT)}
         {col("Tài nguyên", [...RESOURCES, PROJECT[0]])}

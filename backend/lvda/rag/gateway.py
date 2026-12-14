@@ -1,9 +1,14 @@
 """ModelGateway: mọi lời gọi LLM sinh chữ đi qua đây (mục 4, 9.3).
 
-- Giao diện OpenAI-compatible, base_url theo nhà cung cấp (Groq, DeepSeek, Mistral, Cerebras, OpenRouter).
+- Giao diện OpenAI-compatible, base_url theo nhà cung cấp (Groq, DeepSeek, Gemini, Mistral, Cerebras, OpenRouter, OpenAI).
 - Hai vai trò: fast (đa số bước) và strong (sửa SQL khó ở vòng cuối). Mỗi vai trò là một chuỗi provider:model.
-- Quota Coordinator: đếm RPM/RPD theo từng khóa, xoay khóa (KEY=a,b,c) và chuyển nhà cung cấp trước khi chạm 429.
-- Thử lại có backoff khi gặp 429/5xx; lỗi vĩnh viễn thì sang mục kế tiếp của chuỗi.
+- Quota Coordinator: đếm RPM/RPD theo từng khóa và từng model, xoay khóa (KEY=a,b,c).
+- Khóa cắm từ giao diện mang theo danh sách model xếp từ yếu tới mạnh: dùng model đầu; model nào hết hạn mức (429) hay không
+  gọi được thì tạm bỏ qua (hết theo ngày: nghỉ lâu, theo phút: nghỉ ngắn) và chuyển ngay sang model kế tiếp, giữa cuộc trò chuyện.
+- Danh sách model dùng được của mỗi khóa đặt lại theo ngày: model hết hạn mức trong ngày hoặc không gọi được bị loại tới mốc
+  đặt lại hạn mức kế tiếp (nửa đêm giờ Thái Bình Dương với Gemini, nửa đêm UTC với nơi khác), lưu vào app.llm_model_state để
+  khởi động lại hay lưu lại khóa không phải thử lại. Mỗi lời gọi dùng model ĐẦU TIÊN (yếu nhất) còn trong danh sách.
+- 503/quá tải, lỗi mạng: chuyển ngay sang model kế tiếp (model đó tạm nghỉ vài phút), không thử lại cùng model.
 - Structured output: JSON + kiểm bằng Pydantic, sai lược đồ thì gửi lại kèm lỗi (1 lần).
 """
 
@@ -32,6 +37,9 @@ PROVIDERS: dict[str, dict[str, Any]] = {
     "mistral": {"url": "https://api.mistral.ai/v1", "env": "MISTRAL_API_KEY", "rpm": 2, "rpd": 0, "price": (0.0, 0.0)},
     "cerebras": {"url": "https://api.cerebras.ai/v1", "env": "CEREBRAS_API_KEY", "rpm": 30, "rpd": 0, "price": (0.0, 0.0)},
     "openrouter": {"url": "https://openrouter.ai/api/v1", "env": "OPENROUTER_API_KEY", "rpm": 20, "rpd": 50, "price": (0.0, 0.0)},
+    "openai_cloud": {"url": "https://api.openai.com/v1", "env": "OPENAI_API_KEY", "rpm": 0, "rpd": 0, "price": (0.0, 0.0)},
+    "gemini": {"url": "https://generativelanguage.googleapis.com/v1beta/openai", "env": "GEMINI_API_KEY", "rpm": 0, "rpd": 0,
+               "price": (0.0003, 0.0025)},
     # bất kỳ endpoint OpenAI-compatible nào (Ollama, vLLM, LM Studio…): LVDA_LLM_BASE_URL + LVDA_LLM_API_KEY
     "openai": {"url": config.LLM_BASE_URL.rstrip("/"), "env": "LVDA_LLM_API_KEY", "rpm": 0, "rpd": 0, "price": (0.0, 0.0)},
 }
@@ -83,13 +91,21 @@ class _Quota:
 
 
 def _keys(provider: str) -> list[str]:
+    from lvda import llm_keys
+
+    cfg = llm_keys.active()  # khóa cắm từ giao diện cho database đang hỏi: dùng trước khóa trong biến môi trường
+    if cfg and cfg.provider == provider:
+        return [cfg.key]
     raw = os.getenv(PROVIDERS[provider]["env"], "") or os.getenv(PROVIDERS[provider]["env"] + "S", "")
     return [k.strip() for k in raw.split(",") if k.strip()]
 
 
 def _chain(role: str) -> list[tuple[str, str]]:
+    from lvda import llm_keys
+
     spec = config.LLM_STRONG_CHAIN if role == "strong" else config.LLM_FAST_CHAIN
-    out = []
+    cfg = llm_keys.active()
+    out = [(cfg.provider, m) for m in (cfg.models or (cfg.model,))] if cfg and cfg.provider in PROVIDERS else []
     for item in spec.split(","):
         prov, _, model = item.strip().partition(":")
         if prov in PROVIDERS and model:
@@ -97,12 +113,77 @@ def _chain(role: str) -> list[tuple[str, str]]:
     return out
 
 
+BUSY_SECONDS = 180  # 503: model đang quá tải, nghỉ ngắn rồi thử lại ở câu sau
+SLOW_SECONDS = 1800  # quá thời gian chờ: model chậm hẳn (hàng chục giây mỗi lần), nghỉ lâu hơn để câu sau không chờ lại
+STATE_DDL = """CREATE TABLE IF NOT EXISTS app.llm_model_state (
+    key_hash text NOT NULL, provider text NOT NULL, model text NOT NULL, reason text, until timestamptz NOT NULL,
+    PRIMARY KEY (key_hash, provider, model))"""
+
+
+def _key_hash(key: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(key.encode()).hexdigest()[:24]  # không lưu khóa, chỉ lưu dấu băm để nhận lại đúng khóa
+
+
+def next_reset(provider: str, now: float | None = None) -> float:
+    """Mốc hạn mức theo ngày được đặt lại: Gemini tính theo nửa đêm giờ Thái Bình Dương, nơi khác theo nửa đêm UTC."""
+    from datetime import UTC, datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("America/Los_Angeles") if provider == "gemini" else UTC
+    t = datetime.fromtimestamp(now if now is not None else time.time(), tz)
+    nxt = (t + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return nxt.timestamp()
+
+
 class ModelGateway:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._quotas: dict[str, _Quota] = {}
         self._rr: dict[str, int] = {}
+        self._reasons: dict[str, str] = {}
+        self._loaded: set[str] = set()  # khóa (dấu băm) đã nạp danh sách model bị loại từ database
         self.stats = {"calls": 0, "failures": 0}
+
+    def _load_state(self, provider: str, key: str) -> None:
+        """Nạp các model đang bị loại của khóa này (lưu từ lần chạy trước) một lần mỗi tiến trình."""
+        kh = _key_hash(key)
+        if kh in self._loaded:
+            return
+        self._loaded.add(kh)
+        try:
+            from lvda import db
+
+            db.execute(STATE_DDL)
+            rows = db.fetch_all("""SELECT model, reason, extract(epoch FROM until) AS until FROM app.llm_model_state
+                                   WHERE key_hash = %s AND provider = %s AND until > now()""", (kh, provider))
+        except Exception:  # noqa: BLE001 - không đọc được thì coi như mọi model còn dùng được
+            return
+        with self._lock:
+            for r in rows:
+                qk = self._qkey(provider, key, r["model"])
+                q = self._quotas.setdefault(qk, _Quota(PROVIDERS[provider]["rpm"], PROVIDERS[provider]["rpd"]))
+                q.blocked_until = max(q.blocked_until, float(r["until"]))
+                self._reasons[qk] = r["reason"]
+
+    def _save_state(self, provider: str, key: str, model: str, until: float, reason: str) -> None:
+        try:
+            from lvda import db
+
+            db.execute(STATE_DDL)
+            db.execute("""INSERT INTO app.llm_model_state (key_hash, provider, model, reason, until)
+                          VALUES (%s, %s, %s, %s, to_timestamp(%s))
+                          ON CONFLICT (key_hash, provider, model) DO UPDATE SET reason = EXCLUDED.reason, until = EXCLUDED.until
+                          RETURNING model""", (_key_hash(key), provider, model, reason, until))
+        except Exception:  # noqa: BLE001 - không ghi được: vẫn loại trong tiến trình này
+            log.warning("không lưu được trạng thái model %s/%s", provider, model)
+
+    def _exclude_today(self, provider: str, key: str, model: str, reason: str) -> None:
+        """Loại model khỏi danh sách dùng được tới khi hạn mức ngày được đặt lại (lưu lại qua các lần khởi động)."""
+        until = next_reset(provider)
+        self._block(provider, key, until - time.time(), model, reason)
+        self._save_state(provider, key, model, until, reason)
 
     def available(self, role: str = "fast") -> bool:
         return any(_keys(p) for p, _ in _chain(role))
@@ -111,25 +192,51 @@ class ModelGateway:
         return [{"role": r, "provider": p, "model": m, "has_key": bool(_keys(p))}
                 for r in ("fast", "strong") for p, m in _chain(r)]
 
-    def _pick_key(self, provider: str) -> str | None:
+    def _pick_key(self, provider: str, model: str = "") -> str | None:
+        """Khóa còn hạn mức cho model này. Hạn mức tính theo khóa và model: Gemini, Groq… giới hạn riêng từng model, model này
+        hết thì model khác của cùng khóa vẫn dùng được."""
         keys = _keys(provider)
+        for k in keys:
+            self._load_state(provider, k)
         now = time.time()
         with self._lock:
             start = self._rr.get(provider, 0)
             for i in range(len(keys)):
                 k = keys[(start + i) % len(keys)]
-                q = self._quotas.setdefault(f"{provider}:{k[-6:]}", _Quota(PROVIDERS[provider]["rpm"], PROVIDERS[provider]["rpd"]))
+                q = self._quotas.setdefault(self._qkey(provider, k, model), _Quota(PROVIDERS[provider]["rpm"], PROVIDERS[provider]["rpd"]))
                 if q.available(now):
                     q.hit(now)
                     self._rr[provider] = (start + i + 1) % len(keys)
                     return k
         return None
 
-    def _block(self, provider: str, key: str, seconds: float) -> None:
+    @staticmethod
+    def _qkey(provider: str, key: str, model: str) -> str:
+        return f"{provider}:{_key_hash(key)}:{model}"
+
+    def _block(self, provider: str, key: str, seconds: float, model: str = "", reason: str = "") -> None:
         with self._lock:
-            q = self._quotas.get(f"{provider}:{key[-6:]}")
-            if q:
-                q.blocked_until = time.time() + seconds
+            q = self._quotas.setdefault(self._qkey(provider, key, model), _Quota(PROVIDERS[provider]["rpm"], PROVIDERS[provider]["rpd"]))
+            q.blocked_until = time.time() + seconds
+            self._reasons[self._qkey(provider, key, model)] = reason
+        log.info(json.dumps({"gateway": "model_skipped", "provider": provider, "model": model, "seconds": round(seconds),
+                             "reason": reason}))
+
+    def model_states(self, provider: str, key: str, models: list[str]) -> dict:
+        """Model nào đang dùng được, model nào tạm bỏ qua (và tới khi nào), theo thứ tự ưu tiên."""
+        self._load_state(provider, key)
+        now = time.time()
+        out, current = [], None
+        with self._lock:
+            for m in models:
+                q = self._quotas.get(self._qkey(provider, key, m))
+                until = q.blocked_until if q and q.blocked_until > now else None
+                state = "skipped" if until else "ready"
+                if state == "ready" and current is None:
+                    current = m
+                out.append({"model": m, "state": state, "until": until, "reason": self._reasons.get(self._qkey(provider, key, m))
+                            if until else None})
+        return {"current": current, "models": out}
 
     def chat_json(self, role: str, task: str, user: str, schema: type[BaseModel], *, system: str = SYSTEM,
                   max_tokens: int = 900, temperature: float = 0.0) -> GatewayResult:
@@ -137,40 +244,55 @@ class ModelGateway:
         errors: list[str] = []
         retries = 0
         for provider, model in _chain(role):
-            key = self._pick_key(provider)
+            key = self._pick_key(provider, model)
             if key is None:
-                errors.append(f"{provider}: chưa có khóa hoặc hết hạn mức")
+                errors.append(f"{provider}/{model}: chưa có khóa hoặc đang tạm bỏ qua")
                 continue
             schema_hint = json.dumps(schema.model_json_schema(), ensure_ascii=False)
             messages = [{"role": "system", "content": f"{system}\nLược đồ JSON đầu ra: {schema_hint}"},
                         {"role": "user", "content": user}]
-            for attempt in range(3):
+            payload = {"model": model, "temperature": temperature, "max_tokens": max_tokens,
+                       "response_format": {"type": "json_object"}, "messages": messages}
+            if provider == "gemini":
+                # Gemini 2.5 mặc định "suy nghĩ" trước khi trả lời (~10–15 s mỗi lần gọi): tắt với Flash, giảm tối thiểu với Pro
+                payload["reasoning_effort"] = "none" if "flash" in model else "low"
+            for _attempt in range(3):  # chỉ để sửa tham số (400) hay sửa JSON sai lược đồ; lỗi phía máy chủ thì sang model kế
                 t0 = time.perf_counter()
                 try:
                     self.stats["calls"] += 1
-                    r = httpx.post(f"{PROVIDERS[provider]['url']}/chat/completions", timeout=45,
-                                   headers={"Authorization": f"Bearer {key}"},
-                                   json={"model": model, "temperature": temperature, "max_tokens": max_tokens,
-                                         "response_format": {"type": "json_object"}, "messages": messages})
+                    r = httpx.post(f"{PROVIDERS[provider]['url']}/chat/completions",
+                                   timeout=httpx.Timeout(config.LLM_TIMEOUT_S, connect=10),
+                                   headers={"Authorization": f"Bearer {key}"}, json=payload)
                 except httpx.HTTPError as e:
-                    errors.append(f"{provider}: {type(e).__name__}")
+                    # mạng lỗi, quá thời gian chờ: model đang chậm, sang model kế tiếp ngay
+                    errors.append(f"{provider}/{model}: {type(e).__name__}")
+                    self._block(provider, key, SLOW_SECONDS, model, "phản hồi quá chậm")
                     retries += 1
-                    time.sleep(0.5 * (2 ** attempt))
-                    continue
+                    break
                 if r.status_code == 429:
-                    wait = float(r.headers.get("retry-after", "0") or 0) or 2.0 * (2 ** attempt)
-                    errors.append(f"{provider}: 429")
-                    self._block(provider, key, min(wait, 60))
+                    seconds, why = _quota_wait(r)
+                    errors.append(f"{provider}/{model}: 429")
+                    if seconds >= 3600:
+                        self._exclude_today(provider, key, model, why)  # hết hạn mức ngày: loại tới khi đặt lại
+                    else:
+                        self._block(provider, key, seconds, model, why)
                     retries += 1
-                    break  # sang nhà cung cấp kế tiếp thay vì chờ
+                    break  # sang model kế tiếp (cùng khóa hoặc khóa khác) thay vì chờ
                 if r.status_code >= 500:
-                    errors.append(f"{provider}: {r.status_code}")
+                    # 503 quá tải: không thử lại cùng model (mỗi lần có thể chờ hàng chục giây), sang model kế tiếp ngay
+                    errors.append(f"{provider}/{model}: {r.status_code}")
+                    self._block(provider, key, BUSY_SECONDS, model, "đang quá tải")
                     retries += 1
-                    time.sleep(0.5 * (2 ** attempt))
-                    continue
+                    break
+                if r.status_code == 400 and _adapt(payload, r.text):
+                    retries += 1
+                    continue  # model không nhận tham số (max_tokens, response_format, reasoning_effort): gửi lại bản đã sửa
                 if r.status_code >= 400:
-                    errors.append(f"{provider}: {r.status_code} {r.text[:160]}")
-                    break  # lỗi vĩnh viễn (sai model, sai khóa): sang mục kế tiếp
+                    errors.append(f"{provider}/{model}: {r.status_code} {r.text[:160]}")
+                    if r.status_code in (400, 403, 404) and _model_unusable(r.text, r.status_code):
+                        # khóa không dùng được model này (không tồn tại, không có quyền, không hỗ trợ chat): bỏ qua 24 giờ
+                        self._exclude_today(provider, key, model, "không gọi được model này bằng khóa hiện tại")
+                    break  # lỗi vĩnh viễn: sang model kế tiếp
                 body = r.json()
                 raw = str(body["choices"][0]["message"]["content"] or "")
                 usage = body.get("usage") or {}
@@ -191,6 +313,45 @@ class ModelGateway:
                                      ms, retries, errors)
         self.stats["failures"] += 1
         raise GatewayUnavailable("; ".join(errors[-4:]) or "Chưa cấu hình nhà cung cấp LLM nào")
+
+
+def _quota_wait(r: httpx.Response) -> tuple[float, str]:
+    """Bao lâu thì thử lại model vừa trả 429: hết hạn mức theo ngày (hay hạn mức 0) thì nghỉ 6 giờ, còn lại theo retry-after."""
+    text = (r.text or "").lower()
+    if "perday" in text or "per day" in text or "per_day" in text or "daily" in text or "limit: 0" in text or "limit:0" in text:
+        return 6 * 3600, "hết hạn mức trong ngày"
+    wait = float(r.headers.get("retry-after", "0") or 0)
+    return max(min(wait or 60, 900), 20), "hết hạn mức theo phút"
+
+
+def _adapt(payload: dict, text: str) -> bool:
+    """Sửa yêu cầu theo lỗi 400 của model (mỗi tham số một lần). True khi đã sửa và nên gửi lại."""
+    t = (text or "").lower()
+    if "max_tokens" in t and "max_tokens" in payload:
+        payload["max_completion_tokens"] = payload.pop("max_tokens")  # model suy luận của OpenAI (o-series, gpt-5)
+        payload.pop("temperature", None)
+        return True
+    if "temperature" in t and "temperature" in payload:
+        payload.pop("temperature")
+        return True
+    if "response_format" in t and "response_format" in payload:
+        payload.pop("response_format")  # model không có chế độ JSON: vẫn đọc JSON từ câu trả lời và kiểm lược đồ
+        return True
+    if ("reasoning" in t or "thinking" in t) and "reasoning_effort" in payload:
+        payload.pop("reasoning_effort")
+        return True
+    if "invalid argument" in t and "reasoning_effort" in payload:
+        # Gemini báo chung chung “Request contains an invalid argument” khi model (3.5-flash-lite, flash-lite-latest) không
+        # nhận mức suy nghĩ “none”: bỏ tham số này, gửi lại
+        payload.pop("reasoning_effort")
+        return True
+    return False
+
+
+def _model_unusable(text: str, status: int) -> bool:
+    t = (text or "").lower()
+    return status == 404 or any(w in t for w in ("not found", "does not exist", "not supported", "unsupported model", "invalid model",
+                                                 "not available", "permission", "no access", "decommissioned", "deprecated"))
 
 
 def _extract_json(raw: str) -> str:

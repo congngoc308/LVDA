@@ -27,7 +27,7 @@ export default function StartPage() {
           <div>
             <SectionHead className="!mb-6" eyebrow="1. Khởi động" title="Dựng stack bằng Docker Compose" />
             <Code>{`docker compose up -d --build
-# db :5460 · api :8020 · web :5179 · Postgres mẫu :5461
+# db :5460, api :8020, web :5179, Postgres mẫu :5461
 
 docker compose --profile mysql up -d
 # tùy chọn: MySQL mẫu :3307`}</Code>

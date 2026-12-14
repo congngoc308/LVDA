@@ -52,7 +52,7 @@ export default function HowPage() {
           <SectionHead className="!mb-0" eyebrow="Dấu vân tay lineage" title="Bộ kiểm so từng phần của câu SQL với định nghĩa"
             lead="sqlglot tìm bảng gốc của từng cột, kể cả cột trong CTE, rồi ghi lại sáu phần dưới đây. Ví dụ là chỉ số gmv v1." />
           <div className="overflow-hidden rounded-2xl border border-line bg-panel">
-            <div className="border-b border-line px-5 py-3 text-[13px] text-faint">Doanh thu gộp · gmv v1</div>
+            <div className="border-b border-line px-5 py-3 text-[13px] text-faint">Doanh thu gộp (gmv v1)</div>
             <dl className="divide-y divide-line">
               {PRINT.map(([k, v]) => (
                 <div key={k} className="grid gap-1 px-5 py-3 sm:grid-cols-[130px_1fr] sm:gap-4">

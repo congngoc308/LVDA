@@ -71,7 +71,7 @@ services:
       LVDA_JWT_SECRET: ${LVDA_JWT_SECRET:-dev-only-change-me}
       LVDA_SECRET_KEY: ${LVDA_SECRET_KEY:-}
       LVDA_IN_DOCKER: "1"
-      LVDA_DEMO_SOURCES: "Postgres mẫu · shop|postgres|postgresql://lvda_ro:lvda_ro@demo-pg:5432/shop;MySQL mẫu · shop|mysql|mysql://lvda_ro:lvda_ro@demo-mysql:3306/shop"
+      LVDA_DEMO_SOURCES: "Postgres mẫu (shop)|postgres|postgresql://lvda_ro:lvda_ro@demo-pg:5432/shop;MySQL mẫu (shop)|mysql|mysql://lvda_ro:lvda_ro@demo-mysql:3306/shop"
       LVDA_DEMO_ADMIN_PG: postgresql://shop:shop@demo-pg:5432/shop
       LVDA_DEMO_ADMIN_MYSQL: mysql://shop:shop@demo-mysql:3306/shop
       LVDA_MODELS_DIR: /models

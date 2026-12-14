@@ -1,5 +1,8 @@
+import { CircleHelp } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api } from "../api";
+import { BusinessCalendar } from "../components/BusinessCalendar";
+import { JevKeyPanel, LlmKeyPanel } from "../components/LlmKey";
 import { SqlView } from "../components/Sql";
 import { Button, cx, ErrorNote, fmtDate, Pill } from "../components/ui";
 import { useSession } from "../session";
@@ -20,13 +23,24 @@ const SEV = [["high", "Cao"], ["medium", "Trung bình"], ["low", "Thấp"]] as c
 const SEV_ON: Record<string, string> = { high: "bg-[oklch(0.52_0.18_25)] text-white", medium: "bg-[oklch(0.58_0.13_70)] text-white", low: "bg-neutral-solid text-white" };
 const nf = (n: number) => n.toLocaleString("vi-VN");
 
-/** Một nhóm cài đặt: cột trái là tên + giải thích, cột phải là nội dung. */
-function Group({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
+/** Dấu ? cạnh tiêu đề: rê chuột hoặc focus để xem giải thích. */
+function Help({ children }: { children: ReactNode }) {
   return (
-    <section className="flex flex-wrap gap-x-10 gap-y-4 border-t border-line py-6">
+    <span className="group relative inline-flex">
+      <button type="button" aria-label="Giải thích" className="rounded text-faint hover:text-ink focus-visible:text-ink"><CircleHelp size={14} /></button>
+      <span role="tooltip" className="pointer-events-none invisible absolute left-0 top-6 z-20 w-[280px] rounded-lg border border-line bg-raised px-3 py-2 text-[12.5px] font-normal leading-relaxed text-ink-2 opacity-0 shadow-[0_8px_24px_rgba(0,0,0,.4)] transition-opacity group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100">
+        {children}
+      </span>
+    </span>
+  );
+}
+
+/** Một nhóm cài đặt: cột trái là tên (giải thích nằm sau dấu ?), cột phải là nội dung. */
+function Group({ id, title, note, children }: { id?: string; title: string; note?: ReactNode; children: ReactNode }) {
+  return (
+    <section id={id} className="flex flex-wrap gap-x-10 gap-y-4 border-t border-line py-6 first-of-type:border-t-0 first-of-type:pt-1">
       <div className="flex flex-[0_0_200px] flex-col gap-1.5">
-        <h4 className="text-[14px] font-medium">{title}</h4>
-        {note && <p className="text-[12.5px] leading-relaxed text-faint">{note}</p>}
+        <h4 className="flex items-center gap-1.5 text-[14px] font-medium">{title}{note && <Help>{note}</Help>}</h4>
       </div>
       <div className="flex min-w-0 flex-[1_1_460px] flex-col gap-2.5">{children}</div>
     </section>
@@ -49,6 +63,12 @@ export default function SettingsPage() {
     api<VQ[]>(`/db/${db.id}/verified-queries`).then(setVq).catch(() => {});
   }, [db]);
   useEffect(load, [load]);
+  // /settings#llm (từ thông báo "chưa cắm API key"): cuộn thẳng tới phần cắm khóa
+  useEffect(() => {
+    if (window.location.hash !== "#llm") return;
+    const t = setTimeout(() => document.getElementById("llm")?.scrollIntoView({ behavior: "smooth", block: "start" }), 300);
+    return () => clearTimeout(t);
+  }, [data]);
 
   const dirty = !!data && JSON.stringify(rules) !== JSON.stringify(data.rules);
   const save = async () => {
@@ -58,12 +78,6 @@ export default function SettingsPage() {
       const d = await api<SettingsData>(`/db/${db.id}/settings/rules`, { method: "PUT", body: { rules } });
       setData(d); setRules(d.rules); setSaved(true); setTimeout(() => setSaved(false), 2000);
     } catch (e) { setError(e instanceof Error ? e.message : "Không lưu được."); }
-  };
-  const saveModel = async (model: string) => {
-    if (!db || !canEdit || model === data?.llm.model) return;
-    setError(null);
-    try { const d = await api<SettingsData>(`/db/${db.id}/settings/llm`, { method: "PUT", body: { model } }); setData(d); }
-    catch (e) { setError(e instanceof Error ? e.message : "Không lưu được."); }
   };
   const update = (rule: string, patch: Partial<RuleRow>) => setRules((rs) => rs.map((r) => (r.rule === rule ? { ...r, ...patch } : r)));
   const sevLabel = (v: string) => SEV.find((s) => s[0] === v)?.[1] ?? v;
@@ -79,11 +93,13 @@ export default function SettingsPage() {
   return (
     <div className="flex h-full flex-col">
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-7 pb-6">
-        <p className="py-5 text-[13px] text-muted">
-          Áp cho riêng database {db?.name.split(" · ")[0]}.
-          {!canEdit && " Chỉ engineer được gán trực tiếp mới đổi được."}
-          {saved && <span className="ml-2 text-good">Đã lưu.</span>}
-        </p>
+        <div className="h-5" />
+        {(!canEdit || saved) && (
+          <p className="pb-4 text-[13px] text-muted">
+            {!canEdit && "Chỉ engineer được gán trực tiếp mới đổi được."}
+            {saved && <span className="text-good">Đã lưu.</span>}
+          </p>
+        )}
         <ErrorNote>{error}</ErrorNote>
 
         <Group title="Luật kiểm định" note="Cao làm câu trả lời Đỏ và kích hoạt tự sửa. Trung bình cho Vàng. Thấp chỉ ghi chú. Trang Đánh giá luôn dùng cấu hình mặc định.">
@@ -93,7 +109,7 @@ export default function SettingsPage() {
                 <span className={cx("font-mono text-[12px] text-faint", !r.enabled && "opacity-45")}>{r.rule}</span>
                 <span className={cx("flex min-w-0 flex-col gap-px", !r.enabled && "opacity-45")}>
                   <span className="text-[13px] text-ink">{r.title}</span>
-                  {r.severity !== r.default_severity && <span className="text-[11.5px] text-warn">đã đổi · mặc định {sevLabel(r.default_severity)}</span>}
+                  {r.severity !== r.default_severity && <span className="text-[11.5px] text-warn">đã đổi, mặc định {sevLabel(r.default_severity)}</span>}
                 </span>
                 <div className={cx("flex gap-0.5 rounded-md border border-raised p-0.5", !r.enabled && "opacity-45")} role="radiogroup" aria-label={`Mức độ ${r.rule}`}>
                   {SEV.map(([v, l]) => (
@@ -109,27 +125,20 @@ export default function SettingsPage() {
           </div>
         </Group>
 
-        {data && (
-          <Group title="Mô hình ngôn ngữ" note={<>Model thật (OpenAI-compatible: OpenRouter, Ollama) bật bằng biến môi trường, không cần sửa code. Đang dùng: <span className="font-mono">{data.llm.provider}</span>.</>}>
-            <div className="grid gap-2.5 [grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))]" role="radiogroup" aria-label="Chọn model">
-              {data.llm.models.map((m) => {
-                const on = data.llm.model === m.id;
-                return (
-                  <button key={m.id} role="radio" aria-checked={on} disabled={!canEdit} onClick={() => saveModel(m.id)}
-                    className={cx("flex flex-col gap-1 rounded-lg border p-3 text-left disabled:cursor-not-allowed", on ? "border-accent bg-selected" : "border-line-strong enabled:hover:bg-hover")}>
-                    <span className="flex w-full items-center gap-2">
-                      <span className="flex-1 font-mono text-[13px] text-ink">{m.id}</span>
-                      <span className={cx("grid size-3.5 place-items-center rounded-full border", on ? "border-accent" : "border-line-strong")}>
-                        {on && <span className="size-1.5 rounded-full bg-accent" />}
-                      </span>
-                    </span>
-                    <span className="text-[12.5px] text-ink-2">{m.label}</span>
-                    <span className="text-[11.5px] text-faint">giá tham khảo {m.price_in.toLocaleString("vi-VN", { maximumFractionDigits: 6 })} / {m.price_out.toLocaleString("vi-VN", { maximumFractionDigits: 6 })} USD mỗi 1.000 token vào / ra</span>
-                  </button>
-                );
-              })}
-            </div>
-            <code className="font-mono text-[11.5px] leading-[1.7] text-faint">LVDA_LLM_PROVIDER · LVDA_LLM_BASE_URL · LVDA_LLM_API_KEY</code>
+        {db && (
+          <Group id="llm" title="Mô hình ngôn ngữ" note="Khóa được mã hóa khi lưu và không hiển thị lại, chỉ thấy 4 ký tự cuối. LVDA thử khóa với nhà cung cấp trước khi lưu. Khóa dùng chung cho mọi database hoặc riêng database này, chọn khi lưu. Chưa có khóa nào thì dùng khóa trong biến môi trường của máy chủ, nếu có.">
+            <LlmKeyPanel dbId={db.id} canEdit={canEdit} />
+          </Group>
+        )}
+        {db && (
+          <Group id="jev" title="Bộ phân loại JEV" note="Không bắt buộc. Câu hỏi được phân loại bằng câu mẫu trên máy trước; câu nào chưa chắc mới hỏi JEV, JEV cũng chưa chắc thì mới hỏi LLM. JEV trả xác suất đã hiệu chỉnh nên nhanh và rẻ hơn hỏi LLM. Lấy khóa ở trang API Keys của TypeSafe. LVDA thử khóa trước khi lưu; khóa được mã hóa như khóa LLM.">
+            <JevKeyPanel dbId={db.id} canEdit={canEdit} />
+          </Group>
+        )}
+
+        {db && (
+          <Group title="Lịch nghiệp vụ" note="Câu hỏi nhắc tới tên dịp (ví dụ “doanh thu mùa cao điểm 2025”) thì được hiểu thành khoảng ngày đã khai báo. Đã có sẵn Tết Nguyên đán, Trung thu, Giỗ Tổ, Valentine, 8/3, 30/4–1/5, 2/9, 20/10, 20/11, Black Friday, Cyber Monday, 11/11, 12/12, Giáng sinh; ngày âm lịch được tính theo từng năm.">
+            <BusinessCalendar dbId={db.id} canEdit={db.role === "engineer"} />
           </Group>
         )}
 
@@ -147,17 +156,16 @@ export default function SettingsPage() {
           </Group>
         )}
 
+        {vq.length > 0 && (
         <Group title="Truy vấn mẫu đã duyệt">
-          {vq.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-line-strong p-5 text-center text-[13px] text-faint">Chưa có. Duyệt một câu trả lời ở trang Đánh giá để tạo truy vấn mẫu.</div>
-          ) : (
+          {(
             <ul className="flex flex-col">
               {vq.map((v) => (
                 <li key={v.id} className="border-b border-line-soft last:border-b-0">
                   <button onClick={() => setOpen(open === v.id ? null : v.id)} className="flex w-full items-center gap-3 py-2.5 text-left hover:text-ink">
                     <span className="flex-1 text-[13px] text-ink-2">{v.question}</span>
                     {v.active ? <Pill tone="good">đang dùng</Pill> : <Pill tone="warn">tạm ẩn</Pill>}
-                    <span className="whitespace-nowrap text-[12px] text-faint">{v.approved_by_name} · {fmtDate(v.created_at)}</span>
+                    <span className="whitespace-nowrap text-[12px] text-faint">{v.approved_by_name}, {fmtDate(v.created_at)}</span>
                   </button>
                   {open === v.id && (
                     <div className="pb-3">
@@ -170,6 +178,7 @@ export default function SettingsPage() {
             </ul>
           )}
         </Group>
+        )}
       </div>
       {dirty && canEdit && (
         <div className="flex shrink-0 items-center gap-2 border-t border-line-strong bg-selected px-7 py-3">

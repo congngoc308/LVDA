@@ -30,12 +30,10 @@ WEB_ORIGIN = os.getenv("LVDA_WEB_ORIGIN", "http://localhost:5179")
 SECRET_KEY = os.getenv("LVDA_SECRET_KEY", "")
 # Nguồn mẫu cho nút "Dùng nguồn mẫu": "nhãn|kind|dsn" cách nhau bởi ";". Role lvda_ro chỉ có SELECT.
 DEMO_SOURCES = os.getenv("LVDA_DEMO_SOURCES",
-                         "Postgres mẫu · shop|postgres|postgresql://lvda_ro:lvda_ro@localhost:5461/shop;"
-                         "MySQL mẫu · shop|mysql|mysql://lvda_ro:lvda_ro@localhost:3307/shop")
+                         "Postgres mẫu (shop)|postgres|postgresql://lvda_ro:lvda_ro@localhost:5461/shop;"
+                         "MySQL mẫu (shop)|mysql|mysql://lvda_ro:lvda_ro@localhost:3307/shop")
 
-# US-12 / NFR-06: chọn LLM bằng cấu hình. MVP chỉ chạy được "mock"; openrouter/ollama là bước tiếp theo.
-LLM_PROVIDER = os.getenv("LVDA_LLM_PROVIDER", "mock")
-LLM_MODEL = os.getenv("LVDA_LLM_MODEL", "mock-small")
+# Endpoint OpenAI-compatible tự dựng (Ollama, vLLM…): provider "openai" trong LVDA_LLM_FAST/LVDA_LLM_STRONG
 LLM_BASE_URL = os.getenv("LVDA_LLM_BASE_URL", "")
 LLM_API_KEY = os.getenv("LVDA_LLM_API_KEY", "")
 MAX_AGENT_STEPS = 8
@@ -58,17 +56,29 @@ def mart_files() -> list[Path]:
 
 
 # ---- Pipeline RAG (LangGraph, M0–M14) ----
-# graph = pipeline mới cho câu hỏi; legacy = luồng mock cũ (bộ đánh giá vẫn dùng luồng cũ để so sánh)
-ASK_ENGINE = os.getenv("LVDA_ASK_ENGINE", "graph")
 MODELS_DIR = Path(os.getenv("LVDA_MODELS_DIR", str(BASE_DIR / "models")))
 EMBED_ADAPTER = os.getenv("LVDA_EMBED_ADAPTER", "onnx")  # onnx | none (chỉ FTS + trigram + Aho-Corasick)
 ONNX_THREADS = int(os.getenv("LVDA_ONNX_THREADS", "4"))
+# rerank bảng (M5): quá ngân sách thì dùng điểm truy xuất, không để người dùng chờ cross-encoder trên CPU
+RERANK_BUDGET_S = float(os.getenv("LVDA_RERANK_BUDGET_S", "3"))
+# thời gian chờ tối đa một lần gọi LLM; quá thì sang model kế tiếp
+LLM_TIMEOUT_S = float(os.getenv("LVDA_LLM_TIMEOUT_S", "30"))
 # Chuỗi nhà cung cấp theo vai trò: "provider:model,provider:model" — thử lần lượt, hết hạn mức/lỗi thì sang cái sau
 LLM_FAST_CHAIN = os.getenv("LVDA_LLM_FAST", "groq:llama-3.3-70b-versatile,deepseek:deepseek-v4-flash")
 LLM_STRONG_CHAIN = os.getenv("LVDA_LLM_STRONG", "deepseek:deepseek-v4-pro,groq:llama-3.3-70b-versatile")
 # Ngưỡng ba vùng của DecisionPort
 TAU_HIGH = float(os.getenv("LVDA_TAU_HIGH", "0.80"))
 TAU_LOW = float(os.getenv("LVDA_TAU_LOW", "0.45"))
+# JEV của TypeSafe (bộ phân loại có xác suất hiệu chỉnh): địa chỉ cố định, giao diện chỉ nhận khóa. Ghim phiên bản model
+# (jev-latest đổi theo bản phát hành mới nên ngưỡng xác suất có thể lệch mà không đổi code)
+JEV_BASE_URL = os.getenv("LVDA_JEV_BASE_URL", "https://api.typesafe.ai").rstrip("/")
+JEV_MODEL = os.getenv("LVDA_JEV_MODEL", "jev-1.14.0")
+JEV_API_KEY = os.getenv("LVDA_JEV_API_KEY", "")
+# Phân loại lượt hội thoại bằng câu mẫu (BGE-M3): độ giống tối thiểu và khoảng cách tối thiểu với nhãn thứ hai
+TURN_MIN_SIM = float(os.getenv("LVDA_TURN_MIN_SIM", "0.70"))
+TURN_MIN_MARGIN = float(os.getenv("LVDA_TURN_MIN_MARGIN", "0.03"))
+# câu mẫu chỉ tự quyết khi gần như trùng (cache); thấp hơn thì hỏi JEV/LLM
+TURN_CACHE_SIM = float(os.getenv("LVDA_TURN_CACHE_SIM", "0.90"))
 SEMANTIC_CACHE_SIM = float(os.getenv("LVDA_SEMANTIC_CACHE_SIM", "0.94"))
 CACHE_TTL_HOURS = int(os.getenv("LVDA_CACHE_TTL_HOURS", "24"))
 # M12.1 cổng EXPLAIN

@@ -9,7 +9,7 @@ export const BASE = "/gioi-thieu";
 export const L = (p = "") => (p ? `${BASE}/${p}` : BASE);
 
 export function usePageTitle(title: string) {
-  useEffect(() => { document.title = `${title} · LVDA`; }, [title]);
+  useEffect(() => { document.title = `${title} | LVDA`; }, [title]);
 }
 
 /** Ảnh chụp thật của app, mỗi chế độ sáng/tối một bản; landing.css ẩn bản không khớp data-theme. */

@@ -23,6 +23,7 @@ TITLES = {
     "V10": "Lộ cột nhạy cảm",
     "V11": "Dùng đối tượng ngừng dùng",
     "V12": "Không phân tích được SQL",
+    "Q01": "Lệch đối tượng câu hỏi", "Q02": "Lệch số đo câu hỏi", "Q03": "Thiếu lọc thời gian", "Q04": "Thiếu ngưỡng của câu hỏi",
     "I01": "Có bộ lọc thêm",
     "I02": "Lọc để còn 1 dòng mỗi đơn",
     "I03": "Chưa có định nghĩa để so",

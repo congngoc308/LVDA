@@ -10,14 +10,14 @@ import psycopg
 import sqlglot
 
 from lvda import config, db
-from lvda.catalog import get_catalog, refresh_catalog
+from lvda.catalog import catalog_for, get_catalog, refresh_catalog
 from lvda.verifier import metric_analysis, verify
 from lvda.verifier.fingerprint import analyze
 
 
-def fingerprint_hash(metric: dict) -> str | None:
+def fingerprint_hash(metric: dict, database_id: int | None = None) -> str | None:
     """Hash phần lineage quyết định ý nghĩa chỉ số: cột đo (tới raw), bộ lọc, join, cột thời gian."""
-    cat = get_catalog()
+    cat = catalog_for(database_id) if database_id is not None else get_catalog()
     try:
         an = analyze(sqlglot.parse_one(metric["canonical_sql"], read="postgres"), cat)
     except Exception:

@@ -1,5 +1,5 @@
-﻿import { ArrowUp, Code2, CornerDownRight, X } from "lucide-react";
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { ArrowUp, Code2, CornerDownRight, X } from "lucide-react";
+import { forwardRef, type ReactNode, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { api } from "../api";
 import { useSession } from "../session";
 import type { Interpretation, MetricLite, Run } from "../types";
@@ -10,19 +10,23 @@ export interface ComposerHandle { focus: () => void; fill: (text: string) => voi
 const isSqlText = (t: string) => /^\s*(select|with)\b/i.test(t);
 
 export const Composer = forwardRef<ComposerHandle, {
-  onSubmit: (text: string, opts: { simulate: boolean; metricId: string | null }) => void;
+  onSubmit: (text: string, opts: { metricId: string | null }) => void;
   busy: boolean; context: Run | null; clearContext: () => void; metrics: MetricLite[];
   /** ô hỏi ở cuối phiên đang mở: lời gợi ý ngắn hơn, bỏ phím tắt "/" */
   followUp?: boolean;
-}>(function Composer({ onSubmit, busy, context, clearContext, metrics, followUp = false }, ref) {
+  /** câu hỏi ví dụ của database đang chọn, dùng trong lời gợi ý của ô hỏi */
+  example?: string;
+  /** chưa hỏi được (ví dụ chưa cắm API key): câu hỏi không gửi, hiện lý do ngay trên ô hỏi; dán SQL vẫn gửi được */
+  blocked?: ReactNode;
+}>(function Composer({ onSubmit, busy, context, clearContext, metrics, followUp = false, example, blocked }, ref) {
   const { db } = useSession();
   const [text, setText] = useState("");
-  const [simulate, setSimulate] = useState(true);
   const [metricId, setMetricId] = useState<string>("");
   const [override, setOverride] = useState<string | null>(null);
   const [interp, setInterp] = useState<Interpretation | null>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const sql = isSqlText(text);
+  const stopped = !!blocked && !sql;
 
   useImperativeHandle(ref, () => ({
     focus: () => ta.current?.focus(),
@@ -39,16 +43,17 @@ export const Composer = forwardRef<ComposerHandle, {
   // Diễn giải trực tiếp: agent hiểu câu hỏi thế nào, trước khi gửi
   useEffect(() => {
     if (!db || sql || !text.trim()) { setInterp(null); return; }
+    let alive = true;  // câu đã gửi hoặc đã sửa thì bỏ kết quả xem trước về muộn
     const t = setTimeout(() => {
       api<Interpretation>(`/db/${db.id}/interpret`, { body: { question: text, context_run_id: context?.id ?? null, metric_id: override } })
-        .then(setInterp).catch(() => setInterp(null));
+        .then((r) => alive && setInterp(r)).catch(() => alive && setInterp(null));
     }, 220);
-    return () => clearTimeout(t);
+    return () => { alive = false; clearTimeout(t); };
   }, [text, db, sql, context, override]);
 
   const submit = () => {
-    if (!text.trim() || busy) return;
-    onSubmit(text.trim(), { simulate, metricId: sql ? (metricId || null) : override });
+    if (!text.trim() || busy || stopped) return;
+    onSubmit(text.trim(), { metricId: sql ? (metricId || null) : override });
     setText("");
     setInterp(null);
     setOverride(null);
@@ -56,7 +61,10 @@ export const Composer = forwardRef<ComposerHandle, {
 
   return (
     <div className="flex flex-col rounded-[14px] border border-edge bg-surface focus-within:border-edge-focus">
-      {(context || interp || sql) && (
+      {stopped && (
+        <div className="rounded-t-[13px] border-b border-warn/30 bg-warn-soft px-4 py-2.5 text-[13px] text-warn">{blocked}</div>
+      )}
+      {!stopped && (context || interp || sql) && (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-line px-4 py-2 text-[12.5px]">
           {context && !sql && (
             <span className="inline-flex items-center gap-1 rounded bg-raised px-1.5 py-0.5 text-ink-2">
@@ -67,7 +75,7 @@ export const Composer = forwardRef<ComposerHandle, {
           {sql ? (
             <>
               <span className="inline-flex items-center gap-1 font-medium text-accent"><Code2 size={13} /> Kiểm SQL</span>
-              <span className="text-faint">· so với</span>
+              <span className="text-faint">so với</span>
               <select value={metricId} onChange={(e) => setMetricId(e.target.value)} className="rounded border border-line-strong bg-surface px-1 py-0.5" aria-label="So với chỉ số">
                 <option value="">chỉ số tự nhận ra</option>
                 {metrics.map((m) => <option key={m.id} value={m.id}>{m.name_vi}</option>)}
@@ -82,13 +90,13 @@ export const Composer = forwardRef<ComposerHandle, {
                 <span key={c} className={cx("rounded px-1.5 py-0.5", c === "chưa có chỉ số chuẩn" ? "bg-warn-soft text-warn"
                   : i === 0 ? "bg-accent-soft font-medium text-accent" : "bg-raised text-ink-2")}>{c}</span>
               ))}
-              {interp.metric_status && interp.metric_status !== "certified" && <span className="text-warn">· chỉ số chưa chứng nhận</span>}
-              {interp.kind === "definition" && <span className="text-faint">· hỏi định nghĩa</span>}
-              {interp.kind === "adhoc" && <span className="text-warn">· sẽ viết SQL riêng, tối đa Vàng</span>}
-              {override && <button onClick={() => setOverride(null)} className="text-faint underline-offset-2 hover:underline">· bỏ chọn tay</button>}
+              {interp.metric_status && interp.metric_status !== "certified" && <span className="text-warn">chỉ số chưa chứng nhận</span>}
+              {interp.kind === "definition" && <span className="text-faint">hỏi định nghĩa</span>}
+              {interp.kind === "adhoc" && <span className="text-warn">sẽ viết SQL riêng, tối đa Vàng</span>}
+              {override && <button onClick={() => setOverride(null)} className="text-faint underline-offset-2 hover:underline">bỏ chọn tay</button>}
               {!override && interp.alternatives && interp.alternatives.length > 0 && (
                 <span className="flex flex-wrap items-center gap-1.5 text-faint">
-                  · “{interp.matched_text}” cũng có thể là
+                  “{interp.matched_text}” cũng có thể là
                   {interp.alternatives.map((a) => (
                     <button key={a.id} onClick={() => setOverride(a.id)} className="h-[22px] rounded-[5px] border border-edge px-2 text-ink hover:bg-line">{a.name_vi}</button>
                   ))}
@@ -103,22 +111,18 @@ export const Composer = forwardRef<ComposerHandle, {
           onKeyDown={(e) => {
             if (e.key === "Enter" && ((!sql && !e.shiftKey) || e.ctrlKey || e.metaKey)) { e.preventDefault(); submit(); }
           }}
-          placeholder={followUp ? "Hỏi tiếp, hoặc dán một câu SQL để kiểm" : "Hỏi một con số, ví dụ “Doanh thu theo bang tháng 3/2018”, hoặc dán một câu SQL để kiểm"}
+          placeholder={followUp ? "Hỏi tiếp, hoặc dán một câu SQL để kiểm"
+            : example ? `Hỏi một con số, ví dụ “${example}”, hoặc dán một câu SQL để kiểm` : "Hỏi một con số, hoặc dán một câu SQL để kiểm"}
           aria-label="Câu hỏi hoặc câu SQL"
           className={cx("scroll-thin max-h-80 min-h-[44px] flex-1 resize-none bg-transparent outline-none focus-visible:outline-none",
             sql ? "font-mono text-[13px] leading-[1.55]" : "text-[14.5px] leading-[1.55]")} />
-        <button onClick={submit} disabled={!text.trim() || busy} aria-label="Gửi" title="Gửi"
-          className={cx("grid size-10 shrink-0 place-items-center rounded-[10px] transition-colors", text.trim() && !busy ? "bg-accent text-on-accent hover:bg-accent-2" : "bg-line text-dim")}>
+        <button onClick={submit} disabled={!text.trim() || busy || stopped} aria-label="Gửi" title="Gửi"
+          className={cx("grid size-10 shrink-0 place-items-center rounded-[10px] transition-colors", text.trim() && !busy && !stopped ? "bg-accent text-on-accent hover:bg-accent-2" : "bg-line text-dim")}>
           <ArrowUp size={17} strokeWidth={2.2} />
         </button>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-line px-4 py-2.5 text-[12px] text-muted">
-        <label className="inline-flex cursor-pointer items-center gap-2 whitespace-nowrap" title="Bật để LLM giả lập mắc các lỗi điển hình của text-to-SQL ở lần thử đầu, nhằm thấy bộ kiểm định và vòng tự sửa làm việc.">
-          <input type="checkbox" className="peer sr-only" checked={simulate} onChange={(e) => setSimulate(e.target.checked)} />
-          <span data-on={simulate} className="lv-switch peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-accent data-[on=true]:bg-warn" />
-          LLM mô phỏng hay mắc lỗi
-        </label>
-        <span className="hidden whitespace-nowrap text-[11px] text-dim sm:inline">{sql ? "Ctrl+Enter để kiểm" : followUp ? "Enter gửi · Shift+Enter xuống dòng" : "Enter gửi · Shift+Enter xuống dòng · / để gõ"}</span>
+      <div className="hidden justify-end border-t border-line px-4 py-2 sm:flex">
+        <span className="whitespace-nowrap text-[11px] text-dim">{sql ? "Ctrl+Enter để kiểm" : followUp ? "Enter để gửi, Shift+Enter để xuống dòng" : "Enter để gửi, Shift+Enter để xuống dòng, / để gõ"}</span>
       </div>
     </div>
   );

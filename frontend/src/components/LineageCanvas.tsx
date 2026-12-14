@@ -62,7 +62,7 @@ function TableNode({ data }: NodeProps<Node<TableData>>) {
       style={data.selectedTable ? { boxShadow: "0 0 0 3px var(--color-accent-ring)" } : undefined}>
       <button type="button" style={{ height: HEAD }} onClick={(e) => { e.stopPropagation(); data.handlers.onTable(data.name); }}
         className="flex w-full flex-col justify-center gap-px rounded-t-md border-b border-line px-3 text-left hover:bg-sunk">
-        <span className={cx("truncate text-[11px]", data.center ? "text-accent" : "text-dim")}>{data.name.split(".")[0]}{data.deprecated && " · ngừng dùng"}{data.center && " · đang xem"}</span>
+        <span className={cx("truncate text-[11px]", data.center ? "text-accent" : "text-dim")}>{data.name.split(".")[0]}{data.deprecated && " (ngừng dùng)"}{data.center && " (đang xem)"}</span>
         <span className={cx("truncate font-mono text-[12.5px] font-medium", data.deprecated && "line-through decoration-faint")}>{data.title}</span>
       </button>
       {data.rows.map((r, i) => (
@@ -77,7 +77,7 @@ function TableNode({ data }: NodeProps<Node<TableData>>) {
       ))}
       {data.more > 0 && (
         <button type="button" style={{ height: FOOT }} onClick={(e) => { e.stopPropagation(); data.handlers.onShowAll(data.name); }}
-          className="w-full border-t border-line text-[11.5px] text-warn hover:bg-hover">Đang ẩn {data.more} bảng ít dùng · xem hết</button>
+          className="w-full border-t border-line text-[11.5px] text-warn hover:bg-hover">Đang ẩn {data.more} bảng ít dùng. Xem hết</button>
       )}
       {data.hidden > 0 && (
         <button type="button" style={{ height: FOOT }} onClick={(e) => { e.stopPropagation(); data.handlers.onExpand(data.name); }}
@@ -94,7 +94,7 @@ function MetricNode({ data }: NodeProps<Node<MetricData>>) {
       className={cx("flex w-[200px] flex-col justify-center gap-px rounded-md border bg-surface px-3 text-left hover:bg-sunk",
         data.selected ? "border-accent" : ok ? "border-accent-line" : "border-warn/60", data.dim && "opacity-35")}>
       <span className="block w-full truncate text-[13px] font-medium">{data.name}</span>
-      <span className={cx("block text-[11px]", ok ? "text-faint" : "text-warn")}>chỉ số · {ok ? "đã chứng nhận" : data.status}</span>
+      <span className={cx("block text-[11px]", ok ? "text-faint" : "text-warn")}>chỉ số {ok ? "đã chứng nhận" : data.status}</span>
       <Handle type="target" position={Position.Left} id="in" style={{ top: METRIC_H / 2, ...ANCHOR }} />
     </button>
   );

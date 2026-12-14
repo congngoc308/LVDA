@@ -62,12 +62,12 @@ export function DatabaseSwitcher({ open, onClose }: { open: boolean; onClose: ()
         </label>
         {mine.length > 0 && (
           <section>
-            <h3 className="mb-1 text-[11.5px] font-semibold uppercase tracking-wider text-muted">Của bạn · {mine.length}</h3>
+            <h3 className="mb-1 text-[11.5px] font-semibold uppercase tracking-wider text-muted">Của bạn</h3>
             <ul>
               {mine.map((d) => {
                 const s = status.get(d.id);
                 const meta = s ? <span className={s.status === "error" ? "text-bad" : undefined}>
-                  {SOURCE_STATUS_LABEL[s.status]}{s.last_ok_at && s.status !== "builtin" ? ` · ${timeAgo(s.last_ok_at)}` : ""}</span>
+                  {SOURCE_STATUS_LABEL[s.status]}{s.last_ok_at && s.status !== "builtin" ? `, ${timeAgo(s.last_ok_at)}` : ""}</span>
                   : d.has_source ? "Đồng bộ từ nguồn" : "Có sẵn trong LVDA";
                 return <Row key={d.id} d={d} current={d.id === db?.id} dot={s ? STATUS_DOT[s.status] : "bg-line-strong"} meta={meta} onOpen={() => openData(d.id)} />;
               })}
@@ -76,11 +76,11 @@ export function DatabaseSwitcher({ open, onClose }: { open: boolean; onClose: ()
         )}
         {shared.length > 0 && (
           <section>
-            <h3 className="mb-1 text-[11.5px] font-semibold uppercase tracking-wider text-muted">Được chia sẻ · {shared.length}</h3>
+            <h3 className="mb-1 text-[11.5px] font-semibold uppercase tracking-wider text-muted">Được chia sẻ</h3>
             <ul>
               {shared.map((d) => (
                 <Row key={d.id} d={d} current={d.id === db?.id} dot="border border-line-strong"
-                  meta={<>{d.granted_by_name ? `Chia sẻ bởi ${d.granted_by_name.split(/\s*\(/)[0]}` : "Được cấp trực tiếp"} · {expiry(d)}</>} onOpen={() => openData(d.id)} />
+                  meta={<>{d.granted_by_name ? `Chia sẻ bởi ${d.granted_by_name.split(/\s*\(/)[0]}` : "Được cấp trực tiếp"}, {expiry(d)}</>} onOpen={() => openData(d.id)} />
               ))}
             </ul>
           </section>

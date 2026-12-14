@@ -231,8 +231,8 @@ flowchart TD
 **Phía người dùng**
 1. Chọn câu hỏi mẫu hoặc tự gõ. Trước khi gửi, ô nhập hiện câu hỏi được hiểu thế nào và gợi ý chỉ số khác nếu mơ hồ.
 2. Enter để gửi.
-3. Đọc thẻ trả lời: con số, nhãn, chỉ số và phiên bản (`gmv · v1`), kết quả đối chiếu, giả định.
-4. Mở **Phiếu kiểm**: chuỗi các lần thử (Lần 0 · LLM viết · Đỏ → Lần 1 · Tự sửa · Xanh) và bốn tab Lineage, Phát hiện,
+3. Đọc thẻ trả lời: con số, nhãn, chỉ số và phiên bản (`gmv v1`), kết quả đối chiếu, giả định.
+4. Mở **Phiếu kiểm**: chuỗi các lần thử (Lần 0: LLM viết, Đỏ → Lần 1: Tự sửa, Xanh) và bốn tab Lineage, Phát hiện,
    SQL, Trace.
 5. Hỏi tiếp hoặc bấm Phiên mới.
 
@@ -378,7 +378,7 @@ flowchart TD
   I --> J["Đánh dấu chỉ số<br/>cần chứng nhận lại"]
 ```
 
-Hai database có sẵn: **Olist** (26 bảng, hỏi được) và **Bán lẻ đa kênh · 500 bảng** (chỉ catalog, crawl 1,4 giây).
+Hai database có sẵn: **Olist** (26 bảng, hỏi được) và **Bán lẻ đa kênh (500 bảng)** (chỉ catalog, crawl 1,4 giây).
 
 ### F12. Kết nối database và đồng bộ tăng dần
 

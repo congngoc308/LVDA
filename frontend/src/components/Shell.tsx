@@ -1,11 +1,19 @@
-﻿import { ChevronDown, LogOut, Moon, SlidersHorizontal, Sun } from "lucide-react";
+import { ChevronDown, LogOut, Moon, SlidersHorizontal, Sun } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api";
+import { useLlmStatus } from "../llmStatus";
 import { useSession } from "../session";
 import { useTheme } from "../theme";
 import { DatabaseSwitcher } from "./DatabaseSwitcher";
+import { FirstSyncToast } from "./FirstSync";
 import { cx } from "./ui";
+
+/** "Olist (Thương mại điện tử)" → ["Olist", "Thương mại điện tử"]. */
+export const splitName = (n: string): [string, string | undefined] => {
+  const m = n.match(/^(.*?)\s*\(([^()]*)\)$/);
+  return m ? [m[1], m[2]] : [n, undefined];
+};
 
 /** Dấu logo: vân tay dạng vòm, đầu đường vân là nút dữ liệu, kèm huy hiệu tích xanh (lineage đã kiểm). */
 export function LogoMark({ size = 30 }: { size?: number }) {
@@ -50,7 +58,7 @@ export function ThemeToggle() {
 }
 
 /** Menu tài khoản ở góc phải: vai trò, trạng thái LLM, giao diện sáng/tối, đăng xuất. */
-function UserMenu({ llm }: { llm: string | null }) {
+function UserMenu() {
   const { user, db, logout } = useSession();
   const [theme, setTheme] = useTheme();
   const [open, setOpen] = useState(false);
@@ -63,7 +71,7 @@ function UserMenu({ llm }: { llm: string | null }) {
     return () => { window.removeEventListener("mousedown", away); window.removeEventListener("keydown", esc); };
   }, [open]);
   const [name, role] = (user?.name ?? "").split(/\s*\(/);
-  const mock = !llm || llm === "mock";
+  const llm = useLlmStatus(db?.id);
   const item = "flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] text-ink-2 hover:bg-hover hover:text-ink";
   return (
     <div ref={box} className="relative">
@@ -77,11 +85,13 @@ function UserMenu({ llm }: { llm: string | null }) {
         <div role="menu" className="absolute right-0 top-[calc(100%+6px)] z-40 w-[260px] rounded-xl border border-line bg-surface p-1.5 shadow-2xl">
           <div className="flex flex-col gap-0.5 px-2.5 pb-2.5 pt-2">
             <span className="text-[13.5px] font-semibold">{name}</span>
-            <span className="truncate text-[12px] text-faint">{role ? `${role.replace(/\)$/, "")} · ` : ""}{user?.email}</span>
-            {db && <span className="text-[12px] text-faint">Quyền trên {db.name.split(/\s*·\s*/)[0]}: <span className="font-mono text-ink-2">{db.role}</span></span>}
+            {role && <span className="truncate text-[12px] text-faint">{role.replace(/\)$/, "")}</span>}
+            <span className="truncate text-[12px] text-faint">{user?.email}</span>
+            {db && <span className="text-[12px] text-faint">Quyền trên {splitName(db.name)[0]}: <span className="font-mono text-ink-2">{db.role}</span></span>}
           </div>
           <div className="flex items-center gap-2 border-y border-line px-2.5 py-2 text-[12px] text-muted">
-            <span className={cx("size-1.5 rounded-full", mock ? "bg-warn" : "bg-accent")} />LLM: {mock ? "mô phỏng" : llm}
+            <span className={cx("size-1.5 rounded-full", llm?.ready ? "bg-accent" : "bg-warn")} />
+            <span className="truncate">LLM: {!llm ? "…" : llm.ready ? `${llm.provider ?? ""} (${llm.model ?? ""})` : "chưa cắm API key"}</span>
           </div>
           <div className="pt-1.5">
             <button role="menuitem" className={item} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
@@ -98,9 +108,7 @@ function UserMenu({ llm }: { llm: string | null }) {
 export function Shell({ children }: { children: ReactNode }) {
   const { db, canConnect } = useSession();
   const nav = useNavigate();
-  const [pending, setPending] = useState<number | null>(null);
   const [stale, setStale] = useState<number | null>(null);
-  const [llm, setLlm] = useState<string | null>(null);
   const eng = db?.role === "engineer";
   const [switcher, setSwitcher] = useState(false);
   // số nguồn đang lỗi: hiện trên ô database để thấy ngay mà không phải mở trang
@@ -113,14 +121,13 @@ export function Shell({ children }: { children: ReactNode }) {
     const t = setInterval(load, 30000);
     return () => { alive = false; clearInterval(t); };
   }, [canConnect]);
-  useEffect(() => { api<{ llm?: string }>("/health").then((h) => setLlm(h.llm ?? null)).catch(() => {}); }, []);
   const { pathname } = useLocation();
 
   useEffect(() => {
     if (!db) return;
     let alive = true;
-    const load = () => api<{ pending_reviews: number | null; stale_metrics: number }>(`/db/${db.id}/overview`)
-      .then((o) => { if (alive) { setPending(o.pending_reviews); setStale(o.stale_metrics); } }).catch(() => {});
+    const load = () => api<{ stale_metrics: number }>(`/db/${db.id}/overview`)
+      .then((o) => { if (alive) setStale(o.stale_metrics); }).catch(() => {});
     load();
     const t = setInterval(load, 15000);
     window.addEventListener("lvda:reviews-changed", load);
@@ -130,12 +137,12 @@ export function Shell({ children }: { children: ReactNode }) {
   // `also`: đường dẫn khác vẫn thuộc mục này (lần hỏi cũ nằm trong Hỏi & kiểm)
   const items: { to: string; label: string; end?: boolean; also?: string[]; badge?: number | null; show: boolean }[] = [
     { to: "/", label: "Hỏi & kiểm", end: true, also: ["/runs", "/metrics", "/settings"], badge: eng ? stale : null, show: true },
-    { to: "/eval", label: "Đánh giá", badge: pending, show: eng },
+    { to: "/eval", label: "Đánh giá", show: eng },
     { to: "/data", label: "Dữ liệu", show: true },
     { to: "/share", label: "Chia sẻ & nhật ký", show: eng },
   ];
 
-  const [dbName, dbSub] = (db?.name ?? "").split(/\s*·\s*/);
+  const [dbName, dbSub] = splitName(db?.name ?? "");
   const configOpen = pathname.startsWith("/metrics") || pathname.startsWith("/settings");
   return (
     <div className="flex h-full flex-col">
@@ -157,7 +164,7 @@ export function Shell({ children }: { children: ReactNode }) {
         </nav>
         <div className="flex shrink-0 items-center gap-2.5">
           {/* cho biết đang ở database nào; bấm để mở cửa sổ chọn database (và lối vào trang quản lý nguồn) */}
-          <button type="button" onClick={() => setSwitcher(true)} aria-haspopup="dialog" title={`${db?.name ?? ""} · bấm để đổi database`}
+          <button type="button" onClick={() => setSwitcher(true)} aria-haspopup="dialog" title={`${db?.name ?? ""}. Bấm để đổi database`}
             className={cx("flex h-9 max-w-[220px] items-center gap-2 rounded-lg border bg-surface px-3 hover:border-edge",
               pathname.startsWith("/sources") ? "border-accent" : "border-line")}>
             {sourceErrors
@@ -166,18 +173,19 @@ export function Shell({ children }: { children: ReactNode }) {
             <span className="truncate text-[13px] font-semibold">{dbName}</span>
             {dbSub && <span className="hidden truncate text-[12px] text-faint xl:inline">{dbSub}</span>}
           </button>
-          {db && !db.catalog_only && (
+          {db && (
             <button onClick={() => nav("/metrics")} title="Chỉ số & cấu hình agent"
               className={cx("hidden h-9 items-center gap-2 rounded-lg border bg-surface px-3 text-[13px] font-medium hover:bg-hover md:flex", configOpen ? "border-accent" : "border-line")}>
               <SlidersHorizontal size={14} /> Chỉ số &amp; cấu hình
             </button>
           )}
           <span className="h-6 w-px bg-line" />
-          <UserMenu llm={llm} />
+          <UserMenu />
         </div>
       </header>
       <DatabaseSwitcher open={switcher} onClose={() => setSwitcher(false)} />
       <main className="min-h-0 flex-1 overflow-hidden bg-paper">{children}</main>
+      <FirstSyncToast />
     </div>
   );
 }

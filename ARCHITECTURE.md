@@ -74,6 +74,7 @@ M0 normalize/parse ─▶ M1 cache ──hit──▶ M14
 
 | Module | File | What runs |
 |---|---|---|
+| T1 | `rag/turn.py` | turn type before the data pipeline: `data` (→ M0–M14); text replies in `rag/replies.py`, where facts come from data and the LLM only phrases them (numbers and quotes not found in the facts make the reply fall back to the template): `explain` (facts from the previous run's SQL and metric definition; formula/source/period answered from a template with 0 LLM, "does it include X" answered by the LLM with verbatim quotes), `why` (drill-down built from the metric definition and run in parallel: period vs previous period, 12-month series, change per allowed dimension, partial-period detection; LLM summary), `chat` (canned for thanks/greetings/capabilities, LLM with system facts otherwise), `other` (fast LLM text reply). Cascade: rules → BGE-M3 exemplar similarity (min sim + margin to the second label; `data` also accepted with a lexicon hit) → DecisionPort.classify (JEV → fast LLM). High-confidence JEV/LLM decisions are stored in `app.turn_examples` and become exemplars. Text replies keep the previous turn's memory |
 | M0 | `rag/m0.py` | NFC/ASCII dual stream (equal length), Aho-Corasick longest-span scan over metric aliases, dimensions, closed values; Vietnamese temporal grammar (grain + offset + to-date + YoY/PoP, anchored at the warehouse's latest data date); MinHash-LSH value spotter + PII regex; follow-up resolver (slot-delta, or LLM standalone rewrite); canonical form for the cache key |
 | M1 | `rag/m1_cache.py` | exact tier on sha256(canonical, db, metric_ver, catalog_ver, sync_mark, perm group); semantic tier on pgvector HNSW ≥ 0.94 with parameter-signature check before DecisionPort; negative cache 5 min; jittered TTL; red/held never cached |
 | M2/M3 | `rag/m2_m3.py` | rules first, DecisionPort for unclear intent; top-5 metrics (lexicon + hybrid search on skill tier 1) → cross-encoder choose with a "none" option and three zones; tier-2 load, allowlisted dimensions/filters, deterministic compile. Skills exported to `metrics/skills/<id>/` |
@@ -83,12 +84,15 @@ M0 normalize/parse ─▶ M1 cache ──hit──▶ M14
 | M10/M11 | `rag/generate.py`, `graph.py` | prefix-cache friendly prompt, Pydantic JSON, invented-table and param checks; 12-rule verifier, repair ladder |
 | M12/M13 | `rag/execute.py` | EXPLAIN (FORMAT JSON) 3 criteria, driver-side binding, main + reference in parallel, YoY/PoP comparison query, numeric guard, freshness |
 | M14 | `rag/feedback.py` | `app.rag_outbox` processed by a background thread: cache writes, metric-skill drafts for yellow/red ad-hoc answers (`app.rag_suggestions`, engineer review) |
-| Ports | `rag/gateway.py`, `rag/decision.py`, `rag/onnx_models.py` | ModelGateway (Groq → DeepSeek → …, key rotation, RPM/RPD, backoff, schema retry); DecisionPort (ONNX cross-encoder for closed-list choices, fast LLM for calibrated classification — JEV replaced, see below); EmbeddingPort (BGE-M3 ONNX INT8, adapter "none" falls back to FTS + trigram) |
+| Ports | `rag/gateway.py`, `rag/decision.py`, `rag/onnx_models.py` | ModelGateway (Groq → DeepSeek → …, key rotation, RPM/RPD, backoff, schema retry); DecisionPort (ONNX cross-encoder for closed-list choices, asking JEV when the cross-encoder is unsure; classification goes JEV → fast LLM → cross-encoder); EmbeddingPort (BGE-M3 ONNX INT8, adapter "none" falls back to FTS + trigram) |
 
 Checkpoints: `langgraph-checkpoint-postgres` tables in the public schema, keyed by `thread_id` (stored in
 `qa_runs.interpretation.thread_id`); the previous turn's `turn_memory` drives M0.5.
-Not implemented from the design: JEV (no access; its role is taken by the fast LLM with a confidence field, falling back
-to the cross-encoder), LangSmith tracing (trace steps are stored on each run instead), blocking `interrupt()` (clarifying
+JEV (TypeSafe) is optional: engineers paste a TypeSafe key per database (`app.jev_keys`, Fernet-encrypted, checked with
+`GET /v1/models` before saving). Calls follow the official API (https://docs.typesafe.ai/api): `POST
+https://api.typesafe.ai/v1/systemone` with a `choice` question whose `criteria` are the labels; the answer's `confidence`
+is the calibrated probability. The model is pinned (`LVDA_JEV_MODEL`, default `jev-1.14.0`) because `jev-latest` moves.
+Not implemented from the design: LangSmith tracing (trace steps are stored on each run instead), blocking `interrupt()` (clarifying
 questions are returned as a refused answer and resolved by the next turn on the same thread).
 
 ## Life of a question (legacy mock flow)
