@@ -234,7 +234,7 @@ def percent_scale(result: dict[str, Any], labels: dict[str, str], sql: str) -> t
 
 
 def distribution(result: dict[str, Any], labels: dict[str, str] | None = None) -> dict[str, Any] | None:
-    """Kết quả câu hỏi PHÂN BỐ (luật 17: mỗi khoảng một dòng, cột số đầu khoảng, cuối khoảng, số dòng): đổi thành bảng
+    """Kết quả câu hỏi PHÂN BỐ (luật 12: mỗi khoảng một dòng, cột số đầu khoảng, cuối khoảng, số dòng): đổi thành bảng
     “khoảng → số dòng” với nhãn số kiểu Việt (29,28–118,17), và câu trả lời lấy ĐẠI LƯỢNG được chia làm chủ ngữ (giá trị đơn
     hàng), không lấy cột đếm (“số đơn: tổng 8.811…” đọc như trả lời câu hỏi khác). Không phải dạng này thì None."""
     labels = labels or {}

@@ -19,14 +19,6 @@ def login(email: str) -> dict:
     return {"Authorization": f"Bearer {tok}"}
 
 
-@pytest.fixture
-def runs():
-    ids: list[str] = []
-    yield ids
-    if ids:
-        db.execute("DELETE FROM app.qa_runs WHERE id = ANY(%s)", (ids,))
-
-
 @pytest.mark.parametrize("q,label,has_prev", [
     ("sao doanh thu thấp thế", "why", True),
     ("vì sao doanh thu giảm", "why", False),

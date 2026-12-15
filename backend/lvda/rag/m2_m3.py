@@ -18,17 +18,6 @@ from lvda.agent import metric_sql
 from lvda.agent.nlu import DIMENSIONS
 from lvda.rag import decision
 
-INTENTS = {
-    "metric": "hỏi một con số/chỉ số kinh doanh đã có định nghĩa (doanh thu, số đơn, điểm đánh giá…), có thể kèm kỳ, chiều chia",
-    "adhoc": "hỏi số liệu cần điều kiện hoặc cách tính chưa có trong định nghĩa chỉ số (ngưỡng, lọc đặc biệt, kết hợp nhiều bảng)",
-    "definition": "hỏi định nghĩa, cách tính, nguồn gốc, bảng/cột nào chứa dữ liệu (metadata)",
-    "sql": "dán một câu SQL để kiểm",
-    # "ngoài phạm vi" chỉ là câu không hỏi về dữ liệu. Bước này không thấy schema nên không đoán được warehouse có dữ liệu
-    # gì (liệt kê “chi phí, lợi nhuận” ở đây từng làm “chi phí vận chuyển” bị từ chối dù có cột freight_value): câu hỏi về
-    # dữ liệu mà warehouse không có do M10 kết luận trên schema thật (luật 11, nói rõ thiếu gì)
-    "out_of_scope": "không phải câu hỏi về dữ liệu (chào hỏi, kiến thức chung, nhờ làm việc khác)",
-}
-INTENTS_CUSTOM = INTENTS
 # Cột lọc được phép cho đường chỉ số chuẩn → biểu thức trong SQL chuẩn (alias o/i/p/s của bộ biên dịch)
 FILTER_ALLOWLIST = {
     "mart.fct_orders.customer_state": "o.customer_state", "mart.dim_customers.state": "o.customer_state",
@@ -69,9 +58,8 @@ def route(st: dict[str, Any]) -> dict[str, Any]:
     a, hits = st["question_ascii"], st["lexicon_hits"]
     types = {h["type"] for h in hits}
     metric_hits = [h for h in hits if h["type"] == "metric"]
-    custom = is_custom(st)
     # Không còn danh sách chủ đề cấm (“chi phí”, “lợi nhuận”…): nó chặn cả “chi phí vận chuyển” là dữ liệu có thật. Chủ đề
-    # không có dữ liệu do M10 kết luận trên schema thật (luật 11: answerable=false, nói rõ thiếu gì). Chỉ còn kiểm năm hỏi có
+    # không có dữ liệu do M10 kết luận trên schema thật (luật 7: answerable=false, nói rõ thiếu gì). Chỉ còn kiểm năm hỏi có
     # nằm ngoài khoảng dữ liệu thật của warehouse không
     reason = _years_outside_data(st)
     rule: str | None = None
@@ -79,20 +67,26 @@ def route(st: dict[str, Any]) -> dict[str, Any]:
         rule = "out_of_scope"
     elif "meta" in types and not st["time_ctx"].get("main") and not any(h["type"] == "dimension" for h in hits):
         rule = "definition"
-    elif st.get("threshold") or COND.search(a.replace(" ngay qua", "")):
+    elif _threshold(st, a):
         rule = "adhoc"  # điều kiện so sánh mà định nghĩa chỉ số không diễn tả được
     elif metric_hits or st["followup"].get("inherit", {}).get("metric_id"):
         rule = "metric"
     if rule:
         return {"intent": rule, "p": 1.0, "zone": "high", "adapter": "rules", "reason": reason}
-    # luật chưa đủ rõ: DecisionPort phân loại
-    hint = ", ".join(sorted(types)) or "không có thuật ngữ nào khớp từ điển"
-    d = decision.classify(st["rewritten_question"], INTENTS_CUSTOM if custom else INTENTS, hint)
-    intent = d.choice or "out_of_scope"
-    if d.zone == "low" and intent != "out_of_scope":
-        intent = "adhoc"  # không chắc: cho đi đường RAG, bộ kiểm M11 vẫn chặn
-    return {"intent": intent, "p": d.p, "zone": d.zone, "adapter": d.adapter, "tokens": d.tokens, "cost_usd": d.cost_usd,
-            "reason": None if intent != "out_of_scope" else ("Câu này không phải câu hỏi về dữ liệu." if custom else "Câu hỏi nằm ngoài dữ liệu của warehouse.")}
+    # T1 đã xếp câu vào loại số liệu (câu chào hỏi, định nghĩa, SQL đi nhánh khác từ trước), nên ở đây chỉ còn chọn đường
+    # chỉ số hay ad-hoc. Trước đây gọi thêm một lần LLM (2–5 giây) cho việc này; câu đặt ngưỡng đã đi ad-hoc ở trên, còn lại
+    # để M3 khớp chỉ số (không khớp chỉ số nào thì M3 tự chuyển sang RAG)
+    return {"intent": "metric", "p": 1.0, "zone": "high", "adapter": "jev:cues", "reason": None}
+
+
+def _threshold(st: dict[str, Any], a: str) -> bool:
+    """Câu đặt ngưỡng (“bang nào hơn 100 đơn hủy”): định nghĩa chỉ số không diễn tả được. JEV trước, không chắc mới dò chữ."""
+    from lvda.rag.generate import asks_threshold
+
+    th = asks_threshold(st.get("question_raw") or st.get("rewritten_question") or "")
+    if th is not None:
+        return th
+    return bool(st.get("threshold") or COND.search(a.replace(" ngay qua", "")))
 
 
 # ------------------------------------------------------------------ M3.5 Metric Skills

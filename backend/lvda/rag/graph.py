@@ -984,16 +984,15 @@ def n_m12(st: AskState) -> dict:
         gate = execute.explain_gate(st["sql"], params, strict=not metric_path)
     except Exception as e:  # noqa: BLE001
         gate = {"ok": True, "issues": [], "warnings": [f"Không chạy được EXPLAIN: {str(e).splitlines()[0][:120]}"]}
-    if not gate["ok"] and st.get("sql_source") in ("llm", "fix") and st.get("rounds", 0) < config.MAX_FIX_ROUNDS:
+    if not gate["ok"] and _can_rewrite(st):
         # SQL do LLM viết quá nặng (truy vấn con tương quan cho từng dòng lưới, tích Đề-các lớn): cho viết lại một vòng thay vì
         # chặn luôn; cách tính thường giữ được, chỉ đổi cách viết
         msg = ("SQL bị chặn trước khi chạy vì quá nặng: " + "; ".join(gate["issues"]) + ". Giữ nguyên cách tính và kết quả, viết "
                "lại cho nhẹ: thay truy vấn con tương quan bằng gộp một lần rồi hàm cửa sổ (SUM(...) OVER (PARTITION BY ... ORDER "
                "BY ...)) cho số cộng dồn; chỉ CROSS JOIN các tập nhỏ đã gộp (danh sách kỳ, danh sách nhóm), không CROSS JOIN bảng chi "
                "tiết.")
-        return {"exec_info": {"gate": gate}, "rounds": st.get("rounds", 0) + 1,
-                "repair": {"kind": "logic", "rules": ["E04"], "findings": [{"rule": "E04", "message": msg, "fix": None}]},
-                "trace": [_step("M12 cổng EXPLAIN → viết lại", t0, kind="tool", **gate)]}
+        return _rewrite(st, "E04", msg, exec_info={"gate": gate},
+                        trace=[_step("M12 cổng EXPLAIN → viết lại", t0, kind="tool", **gate)])
     if not gate["ok"]:
         return {"exec_info": {"gate": gate}, "outcome": {"status": "blocked", "answer": {
             "text": "Truy vấn bị chặn trước khi chạy vì quá nặng: " + "; ".join(gate["issues"]), "headline": None}},
@@ -1036,25 +1035,22 @@ def n_m12(st: AskState) -> dict:
                                            reconcile=(recon or {}).get("status"), compare=bool(compare))]}
     if err:
         out["outcome"] = {"status": "error", "answer": {"text": err, "headline": None}}
-    elif result and st.get("sql_source") in ("llm", "fix") and GROUPED.search(st["sql"]) \
-            and st.get("rounds", 0) < config.MAX_FIX_ROUNDS and (dup := _dup_groups(result)):
+    elif result and _can_rewrite(st) and GROUPED.search(st["sql"]) and (dup := _dup_groups(result)):
         # cùng một nhóm ra nhiều dòng (“Miền Trung, 2024” hai lần): SQL quên gộp ở tầng ngoài (gộp theo tỉnh rồi chỉ đổi nhãn
         # thành miền). Số như vậy sai, biểu đồ đè giá trị; bắt viết lại, không tốn LLM khi kết quả không trùng
         names, example, n = dup
         msg = (f"Kết quả có nhiều dòng cùng một nhóm ({', '.join(names)} = {example} xuất hiện {n} lần): SQL chưa gộp theo đúng các "
                f"cột nhóm ở tầng ngoài cùng. GROUP BY {', '.join(names)} ở câu SELECT cuối và tính lại số đo (SUM/COUNT) cho mỗi nhóm.")
-        out.update({"repair": {"kind": "logic", "rules": ["E02"], "findings": [{"rule": "E02", "message": msg, "fix": None}]},
-                    "rounds": st.get("rounds", 0) + 1})
-        out["trace"] = out["trace"] + [_step("M12 nhóm trùng → viết lại", t0, kind="tool", columns=names, example=str(example), times=n)]
-    elif result and st.get("sql_source") in ("llm", "fix") and GROUPED.search(st["sql"]) \
-            and st.get("rounds", 0) < config.MAX_FIX_ROUNDS and (op := _opaque_ids(st["ctx"]["database_id"], result, st["question_raw"])):
+        out.update(_rewrite(st, "E02", msg, trace=out["trace"] + [
+            _step("M12 nhóm trùng → viết lại", t0, kind="tool", columns=names, example=str(example), times=n)]))
+    elif result and _can_rewrite(st) and GROUPED.search(st["sql"]) \
+            and (op := _opaque_ids(st["ctx"]["database_id"], result, st["question_raw"])):
         # nhóm theo mã băm mà warehouse không có tên (product_id 513f5b5e…): người đọc không hiểu danh sách mã. Bắt viết lại theo
-        # cấp có tên (luật 19); hết vòng sửa thì M13 nói thẳng là không có tên và gợi ý câu hỏi theo cấp đó
+        # cấp có tên (luật 15); hết vòng sửa thì M13 nói thẳng là không có tên và gợi ý câu hỏi theo cấp đó
         msg = (f"{op['text']} Câu hỏi không xin đích danh từng mã: nhóm theo cấp có tên của đối tượng (ví dụ danh mục) thay cho mã, "
                "và ghi vào assumptions là warehouse không có tên nên thống kê theo cấp đó.")
-        out.update({"repair": {"kind": "logic", "rules": ["E03"], "findings": [{"rule": "E03", "message": msg, "fix": None}]},
-                    "rounds": st.get("rounds", 0) + 1})
-        out["trace"] = out["trace"] + [_step("M12 kết quả chỉ có mã → viết lại theo cấp có tên", t0, kind="tool")]
+        out.update(_rewrite(st, "E03", msg, trace=out["trace"] + [
+            _step("M12 kết quả chỉ có mã → viết lại theo cấp có tên", t0, kind="tool")]))
     elif result and st.get("sql_source") in ("llm", "fix"):
         r = _coverage(st, result)
         out["trace"] = out["trace"] + r.pop("trace", [])
@@ -1125,9 +1121,8 @@ def _coverage(st: AskState, result: dict) -> dict:
                    "reanchored": {"tables": names, "until": d, "from": tm.get("label"), "to": new.get("label")}}
             msg = (f"Bảng {names} chỉ có dữ liệu tới {d}. Câu hỏi dùng mốc tương đối nên tính lại kỳ là {new['label']} "
                    f"[{new['start']}, {new['end']}). Viết lại SQL lọc đúng khoảng này.")
-            return {"time_ctx": tc2, "rounds": st.get("rounds", 0) + 1,
-                    "repair": {"kind": "logic", "rules": ["E01"], "findings": [{"rule": "E01", "message": msg, "fix": None}]},
-                    "trace": [_step("M12 tính lại kỳ theo bảng được dùng", t0, kind="tool", tables=names, until=d, time=new["label"])]}
+            return _rewrite(st, "E01", msg, time_ctx=tc2, trace=[
+                _step("M12 tính lại kỳ theo bảng được dùng", t0, kind="tool", tables=names, until=d, time=new["label"])])
     sl = st.get("schema_slice") or {}
     stale = {**(sl.get("stale") or {}), **{t: d.strftime("%d/%m/%Y") for t, d in g.items()}}
     rounds_left = st.get("rounds", 0) < config.MAX_FIX_ROUNDS
@@ -1152,9 +1147,8 @@ def _coverage(st: AskState, result: dict) -> dict:
     why = "; ".join(f"{t.split('.', 1)[-1]} mới có dữ liệu tới {d}" for t, d in stale.items() if t in g)
     msg = (f"Bảng đã dùng chưa có dữ liệu cho {label} ({why}). Dùng {', '.join(alt)} có dữ liệu kỳ này." if g else
            f"Kết quả trống cho {label}. Kiểm lại điều kiện lọc, cột thời gian và bảng đã chọn; viết lại cho đúng số liệu câu hỏi hỏi.")
-    return {"schema_slice": sl2, "repair": {"kind": "logic", "rules": ["E01"], "findings": [{"rule": "E01", "message": msg, "fix": None}]},
-            "rounds": st.get("rounds", 0) + 1,
-            "trace": [_step("M12 kiểm phủ kỳ → viết lại", t0, kind="tool", gaps=stale, added=added, empty=empty)]}
+    return _rewrite(st, "E01", msg, schema_slice=sl2,
+                    trace=[_step("M12 kiểm phủ kỳ → viết lại", t0, kind="tool", gaps=stale, added=added, empty=empty)])
 
 
 RELATIVE_WORDS = re.compile(r"\b(gan day|gan nhat|moi nhat|vua qua|vua roi|hien tai|hom nay|tuan nay|thang nay|nam nay)\b")
@@ -1175,7 +1169,23 @@ def _relative(st: AskState, tm: dict[str, Any]) -> bool:
 def after_m12(st: AskState) -> str:
     if st.get("outcome"):
         return "m14"
-    return "m10" if (st.get("repair") or {}).get("rules") in (["E01"], ["E02"], ["E03"], ["E04"]) else "m13"
+    return "m10" if set((st.get("repair") or {}).get("rules") or ["-"]) <= M12_RULES else "m13"
+
+
+# Các lỗi phát hiện ở M12 (cổng EXPLAIN, sau khi chạy) quay lại M10 qua cùng một cửa và dùng chung bộ đếm vòng sửa:
+# E01 kỳ hay bảng không phủ dữ liệu, E02 nhóm trùng, E03 nhóm theo mã không tên, E04 SQL quá nặng
+M12_RULES = {"E01", "E02", "E03", "E04"}
+
+
+def _can_rewrite(st: AskState) -> bool:
+    """SQL do LLM viết và còn vòng sửa (SQL của chỉ số chuẩn không viết lại)."""
+    return st.get("sql_source") in ("llm", "fix") and st.get("rounds", 0) < config.MAX_FIX_ROUNDS
+
+
+def _rewrite(st: AskState, rule: str, msg: str, **out: Any) -> dict:
+    """Một vòng sửa từ M12: đưa lỗi về M10, tăng bộ đếm vòng chung."""
+    return {**out, "rounds": st.get("rounds", 0) + 1,
+            "repair": {"kind": "logic", "rules": [rule], "findings": [{"rule": rule, "message": msg, "fix": None}]}}
 
 
 def n_m13(st: AskState) -> dict:

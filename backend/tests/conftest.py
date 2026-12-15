@@ -2,7 +2,8 @@
 
 import pytest
 
-from lvda import llm_keys
+from lvda import db, llm_keys
+from lvda.catalog import get_catalog
 from lvda.rag import decision, timeparse
 
 
@@ -21,3 +22,18 @@ def _no_real_jev(request, monkeypatch):
     decision._cache.clear()
     yield
     decision._cache.clear()
+
+
+@pytest.fixture(scope="module")
+def cat():
+    """Catalog của warehouse mẫu (dùng chung cho các test bộ kiểm)."""
+    return get_catalog()
+
+
+@pytest.fixture
+def runs():
+    """Mã các lượt hỏi test tạo ra; xóa sau test."""
+    ids: list[str] = []
+    yield ids
+    if ids:
+        db.execute("DELETE FROM app.qa_runs WHERE id = ANY(%s)", (ids,))

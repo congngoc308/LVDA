@@ -51,14 +51,6 @@ def jev(monkeypatch):
     decision._cache.clear()
 
 
-@pytest.fixture
-def runs():
-    ids: list[str] = []
-    yield ids
-    if ids:
-        db.execute("DELETE FROM app.qa_runs WHERE id = ANY(%s)", (ids,))
-
-
 def test_one_request_many_typed_questions(jev):
     f = jev({"shape": ("compare", 0.94), "names": (False, 0.9)})
     r = understand.read(1, "so sánh doanh thu 2 tháng gần nhất", None, need_label=True, kind=None,

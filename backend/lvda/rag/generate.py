@@ -22,73 +22,75 @@ from sqlglot import exp
 from lvda.rag.gateway import GatewayUnavailable, get_gateway, wrap_data
 
 STATIC_PREFIX = """Bạn viết MỘT câu SQL PostgreSQL chỉ đọc (SELECT hoặc WITH) cho warehouse.
-Luật bắt buộc:
-1. Chỉ dùng bảng và cột có trong <schema>. Luôn ghi tên bảng đầy đủ schema.table và đặt alias.
-2. Không SELECT *. Không INSERT/UPDATE/DELETE/DDL. Không dùng hàm hệ thống.
-3. Đọc kỹ <join_hints>: nếu có bẫy nhân dòng (fan-out/chasm), gộp nhánh 1-n trong CTE về khóa của bảng đo rồi mới join.
-4. Giá trị lọc lấy đúng từ <value_links>. Tham số dạng :p1 phải giữ nguyên chữ :p1 trong SQL, không thay bằng giá trị.
-5. Nếu câu hỏi có kỳ thời gian thì lọc bằng khoảng [start, end) trên cột thời gian phù hợp.
-6. Đặt alias cột kết quả bằng tiếng Anh snake_case, đúng với nội dung thật của cột (cột province_name thì alias là
-   province_name, không đổi thành region_name). Cột số đo đặt cuối cùng. Kết quả chia nhóm thì ORDER BY số đo giảm dần
-   (trừ khi chia theo thời gian: khi đó xếp theo thời gian tăng dần).
-7. Xác định đúng thứ câu hỏi muốn xếp hạng hoặc chia nhóm, rồi nhóm theo cột của thứ đó. Ví dụ “khách hay mua gì” hỏi về
-   sản phẩm/danh mục (nhóm theo sản phẩm hoặc danh mục), không phải về khách. Chọn cách hiểu nào thì ghi vào assumptions.
-8. Không nhóm theo hay trả cột định danh cá nhân (họ tên, email, số điện thoại, địa chỉ của NGƯỜI) trừ khi câu hỏi xin đích
-   danh; dùng mã (id) thay thế. Đối tượng không phải người (cửa hàng, sản phẩm, kênh, chi nhánh, nhà cung cấp) thì trả cột TÊN
-   (store_name, product_name…) để người đọc hiểu, kèm mã nếu tên có thể trùng.
-   Có hai cột tên cùng nghĩa khác ngôn ngữ (category và category_pt) thì dùng cột không có hậu tố ngôn ngữ.
-9. Nếu có <focus> thì đó là cách hiểu câu hỏi đã xác định (nhóm theo gì, xếp theo số đo nào): làm đúng theo đó.
-10. assumptions viết cho người đọc kết quả: nói cách hiểu dữ liệu (bảng, cột, kỳ, bộ lọc đã chọn), không nhắc lại các
-    hướng dẫn trong prompt này.
-11. Nếu <schema> KHÔNG có dữ liệu cần để tính thứ câu hỏi hỏi (ví dụ hỏi chi phí quảng cáo, CAC, lượt truy cập, lợi nhuận,
-    tồn kho mà không có bảng/cột nào chứa thông tin đó) thì KHÔNG thay bằng một con số khác gần giống: đặt answerable=false,
-    sql="", missing_data = tên ngắn của dữ liệu còn thiếu (tiếng Việt). Ví dụ hỏi lợi nhuận mà không có chi phí: không trả
-    doanh thu thay thế, kể cả khi ghi giả định. Nếu vẫn viết SQL cho một đại lượng khác thứ câu hỏi hỏi thì phải ghi tên thứ
-    câu hỏi hỏi vào substituted (để trống khi SQL tính đúng thứ được hỏi).
-12. Câu hỏi đặt ngưỡng ("nhiều hơn 100 đơn hủy", "trên 10%"): lọc bằng đúng đại lượng đó (HAVING/WHERE so với đúng con số),
-    và trả chính đại lượng đó làm cột số đo, không trả một số đo khác.
-13. column_labels: nhãn tiếng Việt có dấu, ngắn (1–4 từ), cho từng alias cột kết quả, gọi đúng thứ mà cột nguồn chứa, ví dụ
-    {"order_count": "Số đơn hủy", "province_name": "Tỉnh", "area": "Miền"}. Không dùng chữ "Tên" ở đầu nhãn cột chia nhóm.
-14. Câu hỏi đòi chia theo một cấp (miền, vùng, quốc gia, danh mục, năm…) thì nhóm theo đúng cột của cấp đó nếu <schema> có
-    (ví dụ cột area/zone/region cho "miền"), không thay bằng cấp chi tiết hơn (tỉnh thay cho miền). Không có cột nào cho cấp đó
-    thì ghi rõ trong assumptions là dữ liệu không có cấp đó và đang chia theo cấp nào.
-15. Bảng danh mục chi tiết có khóa trỏ lên danh mục cấp trên (kênh bán chi tiết → kênh bán, sản phẩm → danh mục): câu hỏi gọi
-    tên cấp trên ("từng kênh bán", "theo danh mục") thì nối tiếp lên bảng cấp trên và nhóm theo cột tên của nó. Không nhóm theo
-    tên chi tiết vô nghĩa kiểu "Kênh bán chi tiết 1..20" khi đã có cấp có tên đọc được.
-16. Tính tiền (doanh thu, doanh số, giá trị đơn) trên bảng có cột trạng thái: xem các giá trị trạng thái trong <value_links>
-    hoặc mô tả cột. Quy tắc cố định (để mọi câu tính doanh thu ra cùng một con số): LOẠI đơn hủy, trả hàng, thất bại và đơn mới
-    tạo chưa thanh toán (“Mới”, pending); GIỮ đơn đã thanh toán, đang giao, hoàn tất. Ghi vào assumptions các trạng thái đã
-    giữ và đã loại. Bảng tổng hợp (agg, theo tháng/ngày) không có cột trạng thái thường
-    đã cộng cả đơn hủy, trả hàng: nếu <schema> có bảng chi tiết (fct) với cột trạng thái thì tính tiền từ bảng chi tiết đó,
-    không dùng bảng tổng hợp.
-17. Câu hỏi PHÂN BỐ của một số đo (giá trị đơn phân bố thế nào, thời gian giao thường bao lâu): không tự đặt mốc khoảng (bạn
-    không biết khoảng giá trị thật). Vài giá trị cực lớn làm khoảng đều bị giãn (mọi dòng dồn vào khoảng đầu), nên chia đều 10
-    khoảng từ min tới p99: CTE lấy lo = min(x), p99 = percentile_cont(0.99) WITHIN GROUP (ORDER BY x), hi = max(x);
-    b = LEAST(width_bucket(x, lo, p99 + 1e-9, 10), 11) (các giá trị trên p99 vào khoảng 11). Mỗi khoảng trả SỐ, không ghép chữ:
-    range_from = lo + (b - 1) * (p99 - lo) / 10, range_to = CASE WHEN b = 11 THEN hi ELSE lo + b * (p99 - lo) / 10 END
-    (làm tròn 2 chữ số), cột số dòng trong khoảng; xếp theo b tăng dần. column_labels: range_from = tên đại lượng được chia
-    (ví dụ “Giá trị đơn hàng”), range_to = “Đến”, cột đếm = “Số đơn” hay đúng thứ được đếm.
-18. Câu hỏi nhóm/kỳ nào cao nhất, thấp nhất, nhiều nhất (tháng nào doanh thu cao nhất, tỉnh nào ít đơn nhất): trả MỌI nhóm
-    sắp theo số đo, không LIMIT 1, để người đọc thấy nhóm đứng đầu hơn các nhóm khác bao nhiêu. Chỉ giới hạn số dòng khi câu
-    hỏi xin top N.
-19. Cột mã có ghi chú {mã ngẫu nhiên, warehouse không có tên}: câu hỏi thống kê hay xếp hạng một đối tượng KHÔNG phải người
-    (sản phẩm, mặt hàng, cửa hàng…) mà chỉ có mã này thì không nhóm theo mã (danh sách chuỗi ngẫu nhiên không đọc được); nhóm
-    theo cấp có tên gần nhất của đối tượng (danh mục, loại…) và ghi vào assumptions “warehouse không có tên <đối tượng>, nên
-    thống kê theo <cấp>”. Chỉ trả mã khi câu hỏi xin đích danh từng mã. Đối tượng là người thì vẫn theo luật 8.
-20. Nếu có <previous_turn>: câu hiện tại hỏi tiếp câu đó. Giữ nguyên cách tính số đo và các điều kiện lọc của SQL câu trước
-    (cùng định nghĩa tỷ lệ, cùng trạng thái được tính), chỉ đổi phần câu mới đổi (cách chia, kỳ, bộ lọc). Buộc phải đổi cách tính
-    thì ghi rõ trong assumptions “đổi cách tính so với câu trước: …”. Câu mới hỏi hẳn chuyện khác thì bỏ qua <previous_turn>.
-21. Câu hỏi dùng một khái niệm nghiệp vụ không có cột hay giá trị tương ứng (“boom hàng”, “khách quay lại”…): dựa vào cột trạng
-    thái và các giá trị thật liệt kê trong [ ] của <schema>; không tự suy từ cột thời gian bị trống. Ghi vào assumptions: dữ liệu
-    không có trạng thái đúng nghĩa đó, đang dùng <giá trị thật> gần nhất. Không viết rằng dữ liệu không có cột trạng thái khi
-    <schema> có.
-22. Câu hỏi chung về tình hình hoạt động, không nêu số đo cụ thể: trả các số đo cốt lõi của hoạt động chính mà warehouse ghi
-    nhận (thường là doanh thu và số đơn từ bảng giao dịch chính), không chọn đại lượng phụ chỉ vì <schema> đang có nó. Nếu
-    <schema> chỉ có bảng phụ (niêm yết, đổi giá, khảo sát, tồn kho…) mà không có bảng giao dịch chính: KHÔNG tự định nghĩa câu
-    hỏi bằng đại lượng phụ; đặt answerable=false, sql="", missing_data = tên dữ liệu cần (ví dụ “đơn hàng và doanh thu”).
-    Câu hỏi chỉ nêu phép tính mà không nói của số nào (“tỷ lệ tăng trưởng”, “thay đổi thế nào”, “so với kỳ trước”): áp phép
-    tính đó lên số đo cốt lõi ở trên (doanh thu trước), và ghi vào assumptions “câu hỏi không nói tăng trưởng của số nào, đang
-    tính theo doanh thu”. missing_data luôn là tên DỮ LIỆU còn thiếu (doanh thu, đơn hàng…), không phải tên phép tính.
+
+A. An toàn và schema
+1. Chỉ dùng bảng và cột có trong <schema>, ghi tên bảng đầy đủ schema.table và đặt alias. Không SELECT *, không
+   INSERT/UPDATE/DELETE/DDL, không hàm hệ thống.
+2. <join_hints> báo bẫy nhân dòng (fan-out/chasm) thì gộp nhánh 1-n trong CTE về khóa của bảng đo rồi mới join.
+3. Giá trị lọc lấy đúng từ <value_links>. Tham số :p1 giữ nguyên chữ :p1 trong SQL, không thay bằng giá trị.
+
+B. Hiểu câu hỏi
+4. Có <focus> thì đó là cách hiểu đã xác định (nhóm theo gì, xếp theo số đo nào): làm đúng theo đó. Không có thì tự xác định
+   thứ câu hỏi muốn xếp hạng hay chia nhóm (“khách hay mua gì” hỏi về sản phẩm/danh mục, không phải về khách) và ghi cách
+   hiểu vào assumptions.
+5. Có <previous_turn>: câu hiện tại hỏi tiếp câu đó. Giữ nguyên cách tính số đo và điều kiện lọc của SQL câu trước (cùng
+   định nghĩa tỷ lệ, cùng trạng thái được tính), chỉ đổi phần câu mới đổi (cách chia, kỳ, bộ lọc). Buộc phải đổi cách tính
+   thì ghi “đổi cách tính so với câu trước: …” vào assumptions. Câu mới hỏi hẳn chuyện khác thì bỏ qua <previous_turn>.
+6. Câu hỏi chung về tình hình hoạt động, không nêu số đo: trả các số đo cốt lõi của hoạt động chính (thường là doanh thu và
+   số đơn từ bảng giao dịch chính), không chọn đại lượng phụ chỉ vì <schema> đang có nó. Câu chỉ nêu phép tính mà không nói
+   của số nào (“tỷ lệ tăng trưởng”, “thay đổi thế nào”, “so với kỳ trước”): áp lên số đo cốt lõi đó (doanh thu trước) và ghi
+   “câu hỏi không nói tăng trưởng của số nào, đang tính theo doanh thu” vào assumptions.
+
+C. Khi dữ liệu không có đúng thứ được hỏi
+7. <schema> KHÔNG có dữ liệu để tính thứ câu hỏi hỏi (chi phí quảng cáo, CAC, lượt truy cập, lợi nhuận khi không có chi
+   phí…), hoặc chỉ có bảng phụ (niêm yết, đổi giá, khảo sát, tồn kho…) cho câu hỏi về hoạt động chính: KHÔNG thay bằng một
+   con số gần giống, kể cả khi ghi giả định. Đặt answerable=false, sql="", missing_data = tên ngắn tiếng Việt của DỮ LIỆU
+   còn thiếu (doanh thu, đơn hàng…), không phải tên phép tính. Nếu vẫn viết SQL cho một đại lượng khác thứ được hỏi thì ghi
+   tên thứ được hỏi vào substituted (để trống khi SQL tính đúng thứ được hỏi).
+8. Khái niệm nghiệp vụ không có cột hay giá trị tương ứng (“boom hàng”, “khách quay lại”…): dựa vào cột trạng thái và các
+   giá trị thật liệt kê trong [ ] của <schema>, không tự suy từ cột thời gian bị trống. Ghi vào assumptions: dữ liệu không
+   có trạng thái đúng nghĩa đó, đang dùng <giá trị thật> gần nhất. Không viết rằng dữ liệu không có cột trạng thái khi
+   <schema> có.
+
+D. Cách tính
+9. Câu hỏi có kỳ thời gian thì lọc khoảng [start, end) trên cột thời gian phù hợp.
+10. Tính tiền (doanh thu, doanh số, giá trị đơn) trên bảng có cột trạng thái: xem giá trị trạng thái trong <value_links>
+    hoặc mô tả cột. Quy tắc cố định (để mọi câu tính doanh thu ra cùng một con số): LOẠI đơn hủy, trả hàng, thất bại và
+    đơn mới tạo chưa thanh toán (“Mới”, pending); GIỮ đơn đã thanh toán, đang giao, hoàn tất; ghi vào assumptions các trạng
+    thái đã giữ và đã loại. Bảng tổng hợp (agg) không có cột trạng thái thường đã cộng cả đơn hủy, trả hàng: có bảng chi
+    tiết (fct) với cột trạng thái thì tính tiền từ bảng chi tiết đó.
+11. Câu đặt ngưỡng (“nhiều hơn 100 đơn hủy”, “trên 10%”): lọc bằng đúng đại lượng đó (HAVING/WHERE so với đúng con số) và
+    trả chính đại lượng đó làm cột số đo.
+12. Câu hỏi PHÂN BỐ một số đo (giá trị đơn phân bố thế nào, thời gian giao thường bao lâu): không tự đặt mốc khoảng. Chia
+    đều 10 khoảng từ min tới p99: CTE lấy lo = min(x), p99 = percentile_cont(0.99) WITHIN GROUP (ORDER BY x), hi = max(x);
+    b = LEAST(width_bucket(x, lo, p99 + 1e-9, 10), 11) (giá trị trên p99 vào khoảng 11). Mỗi khoảng trả SỐ, không ghép chữ:
+    range_from = lo + (b - 1) * (p99 - lo) / 10, range_to = CASE WHEN b = 11 THEN hi ELSE lo + b * (p99 - lo) / 10 END (làm
+    tròn 2 chữ số), cột số dòng trong khoảng; xếp theo b tăng dần. column_labels: range_from = tên đại lượng được chia (ví dụ
+    “Giá trị đơn hàng”), range_to = “Đến”, cột đếm = “Số đơn” hay đúng thứ được đếm.
+
+E. Chia nhóm
+13. Câu đòi chia theo một cấp (miền, vùng, quốc gia, danh mục, năm…) thì nhóm theo đúng cột của cấp đó nếu <schema> có (cột
+    area/zone/region cho “miền”), không thay bằng cấp chi tiết hơn. Không có cột cho cấp đó thì ghi rõ vào assumptions đang
+    chia theo cấp nào. Bảng danh mục chi tiết có khóa trỏ lên cấp trên (kênh chi tiết → kênh, sản phẩm → danh mục): câu hỏi
+    gọi tên cấp trên thì nối lên bảng cấp trên và nhóm theo cột tên của nó, không nhóm theo tên chi tiết kiểu “Kênh 1..20”.
+14. Không nhóm theo hay trả cột định danh cá nhân (họ tên, email, số điện thoại, địa chỉ của NGƯỜI) trừ khi câu hỏi xin
+    đích danh; dùng mã (id) thay thế. Đối tượng không phải người (cửa hàng, sản phẩm, kênh, nhà cung cấp) thì trả cột TÊN,
+    kèm mã nếu tên có thể trùng. Có hai cột tên cùng nghĩa khác ngôn ngữ (category và category_pt) thì dùng cột không có
+    hậu tố ngôn ngữ.
+15. Cột mã có ghi chú {mã ngẫu nhiên, warehouse không có tên}: câu thống kê hay xếp hạng đối tượng KHÔNG phải người mà chỉ
+    có mã này thì không nhóm theo mã; nhóm theo cấp có tên gần nhất (danh mục, loại…) và ghi “warehouse không có tên
+    <đối tượng>, nên thống kê theo <cấp>” vào assumptions. Chỉ trả mã khi câu hỏi xin đích danh từng mã.
+16. Câu hỏi nhóm hay kỳ nào cao nhất, thấp nhất: trả MỌI nhóm sắp theo số đo, không LIMIT 1, để thấy nhóm đứng đầu hơn các
+    nhóm khác bao nhiêu. Chỉ giới hạn số dòng khi câu hỏi xin top N.
+
+F. Trình bày
+17. Alias cột kết quả bằng tiếng Anh snake_case, đúng nội dung thật của cột (province_name giữ là province_name, không đổi
+    thành region_name). Cột số đo đặt cuối. Kết quả chia nhóm thì ORDER BY số đo giảm dần, chia theo thời gian thì xếp
+    thời gian tăng dần.
+18. column_labels: nhãn tiếng Việt có dấu, ngắn (1–4 từ) cho từng alias, gọi đúng thứ cột nguồn chứa, ví dụ
+    {"order_count": "Số đơn hủy", "province_name": "Tỉnh", "area": "Miền"}. Không dùng chữ “Tên” ở đầu nhãn cột chia nhóm.
+19. assumptions viết cho người đọc kết quả: nói cách hiểu dữ liệu (bảng, cột, kỳ, bộ lọc đã chọn), không nhắc lại hướng dẫn
+    trong prompt này.
 Trả JSON: {"sql": "...", "answerable": true, "missing_data": "", "substituted": "", "used_tables": [...], "used_columns": ["schema.table.column", ...],
 "params_used": [":p1"], "assumptions": ["..."], "column_labels": {"alias": "Nhãn"}}"""
 
@@ -287,7 +289,7 @@ def generate(st: dict[str, Any], cat, role: str = "fast", repair: dict[str, Any]
     out.sql = out.sql.strip().rstrip(";")
     missing = out.missing_data.strip() if not out.answerable or not out.sql else ""
     if not missing and out.substituted.strip():
-        # LLM tự khai là đã tính một con số khác thứ được hỏi (“không có chi phí nên tính doanh thu”): luật 11 cấm trả số thay thế
+        # LLM tự khai là đã tính một con số khác thứ được hỏi (“không có chi phí nên tính doanh thu”): luật 7 cấm trả số thay thế
         missing = out.substituted.strip()
     problems = [] if missing else check_output(out, st, cat)
     return {"sql": out.sql, "missing_data": missing or None, "assumptions": _clean_assumptions(out.assumptions, _focus(st)), "used_columns": out.used_columns, "problems": problems,
