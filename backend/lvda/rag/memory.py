@@ -10,11 +10,18 @@ kết quả). Câu mới được gắn với một lượt đích qua ba bướ
    bác số, sửa cách hiểu, so sánh, hay câu mới). Code kiểm lại: lượt đích phải nằm trong ứng viên.
 3. Chắc thì làm, câu trả lời ghi rõ “trả lời cho lượt N”; không chắc thì hỏi lại bằng nút chọn lượt.
 
-Câu tự đủ nghĩa (có chỉ số và kỳ, không có từ nối) là câu mới, không gọi LLM. Cuộc hội thoại chưa có lượt nào cũng vậy.
+Đây là CHỖ DUY NHẤT viết lại câu nối tiếp khi có LLM: câu tự đủ nghĩa (standalone) đi xuống M0 và M0 dùng nguyên câu đó, không
+ghép slot hay gọi LLM viết lại lần nữa. Luật ghép slot của M0 chỉ còn là dự phòng khi bước này không gọi LLM (lối tắt, mất LLM).
+
+Trạng thái hội thoại (lvda.conversations.get_state): các ràng buộc người dùng muốn áp cho các câu sau (“từ giờ chỉ xét bang SP”).
+Bước này đọc ràng buộc đang áp, thêm hoặc bỏ theo câu mới, và viết chúng vào câu tự đủ nghĩa, kể cả khi câu mới là câu mới hẳn.
+
+Câu tự đủ nghĩa (có chỉ số và kỳ, không có từ nối) là câu mới, không gọi LLM, trừ khi đang có ràng buộc hoặc câu nói tới phạm
+vi các câu sau. Cuộc hội thoại chưa có lượt nào cũng vậy.
 
 Thu gọn: thẻ có cấu trúc ngắn và chính xác nên luôn giữ, bảng kết quả không vào prompt. Khi phần lời của các lượt cũ vượt ngân
-sách, một luồng nền tóm các lượt cũ thành một đoạn (mục tiêu người dùng, ràng buộc đã chốt, kết luận chính); prompt dùng 6 lượt
-gần nhất đầy đủ, các lượt cũ hơn một dòng mỗi lượt cộng đoạn tóm tắt.
+sách, một luồng nền tóm các lượt cũ thành một đoạn (mục tiêu người dùng, kết luận chính); prompt dùng 6 lượt gần nhất đầy đủ,
+các lượt cũ hơn một dòng mỗi lượt cộng đoạn tóm tắt. Ràng buộc không nằm trong tóm tắt mà trong trạng thái hội thoại.
 """
 
 from __future__ import annotations
@@ -46,7 +53,10 @@ CUES = {
     "number": re.compile(r"\b(so|con so|ket qua|so lieu|cai) (do|nay|tren|ay|vua roi|kia)\b|\b(sai|khop|lech|chenh|dung khong|"
                          r"nham)\b"),
 }
-RELATIONS = ("new", "refine", "about_result", "why", "challenge", "correct", "compare", "meta", "chat")
+# câu nói tới phạm vi của các câu sau (“từ giờ”, “các câu sau”, “mặc định”, “bỏ lọc”): có thể thêm hay bỏ ràng buộc, phải qua LLM
+STICKY = re.compile(r"\b(tu gio|tu nay|tu day|tu bay gio|cac cau sau|ve sau|tiep theo deu|luon luon|mac dinh|tat ca cac cau|"
+                    r"bo loc|bo dieu kien|bo rang buoc|khong loc nua|xet tat ca|tinh tat ca)\b")
+RELATIONS = ("new","refine", "about_result", "why", "challenge", "correct", "compare", "meta", "chat")
 RELATION_VI = {"refine": "hỏi tiếp", "about_result": "hỏi về kết quả", "why": "hỏi vì sao", "challenge": "đối chiếu con số",
                "correct": "sửa cách hiểu", "compare": "so sánh", "meta": "hỏi lại câu trả lời trước", "chat": "trao đổi"}
 
@@ -246,6 +256,8 @@ class _Ref(BaseModel):
     relation: Literal["new", "refine", "about_result", "why", "challenge", "correct", "compare", "meta", "chat"]
     confidence: float = Field(ge=0, le=1)
     standalone: str = Field("", description="câu hỏi viết lại đầy đủ ý, chạy được một mình; rỗng nếu không cần chạy số mới")
+    constraints_add: list[str] = Field(default_factory=list, description="ràng buộc người dùng muốn áp cho các câu SAU")
+    constraints_drop: list[str] = Field(default_factory=list, description="ràng buộc đang áp mà người dùng bỏ (chép đúng chữ)")
     reason: str = ""
 
 
@@ -270,23 +282,30 @@ kỳ, bộ lọc của lượt đích (lấy từ câu đã hiểu, SQL và kế
 tháng 1/2026”, câu mới “thế các kỳ còn lại thì sao” → “tỷ lệ X theo từng tháng”; câu mới “so với tháng trước và tháng trước nữa”
 → “tỷ lệ X tháng 1/2026, 12/2025 và 11/2025”; câu mới “trong đó gồm những mục nào” → “<số của lượt đích> chia theo từng mục”.
 Lượt đích bị từ chối hoặc trả lời sai thì vẫn viết lại theo đúng ý người dùng (không chép lỗi của lượt đó). Để trống khi câu
-mới hỏi về cách tính, nguồn, định nghĩa của câu trả lời trước (không cần chạy số mới), khi relation là new, chat hoặc meta."""
+mới hỏi về cách tính, nguồn, định nghĩa của câu trả lời trước (không cần chạy số mới), khi relation là chat hoặc meta, và khi
+relation là new mà không có ràng buộc nào đang áp.
+Ràng buộc đang áp (nếu có) là phạm vi người dùng đã chốt cho các câu sau. Viết mọi ràng buộc còn áp vào standalone, kể cả khi
+relation là new (“doanh thu năm 2018” khi đang áp “chỉ xét bang SP” → “doanh thu năm 2018 ở bang SP”), trừ khi câu mới tự nói
+phạm vi khác cho riêng câu đó.
+constraints_add: chỉ khi người dùng nói rõ muốn áp cho các câu SAU (“từ giờ chỉ xét SP”, “các câu sau tính đơn đã giao”), viết
+ngắn như “chỉ xét bang SP”. Bộ lọc chỉ cho riêng câu này (“doanh thu SP năm 2018”) KHÔNG phải ràng buộc.
+constraints_drop: ràng buộc đang áp mà người dùng bỏ (“bỏ lọc SP”, “xét tất cả các bang”), chép đúng chữ trong danh sách."""
 
 
-def _context_text(cs: list[dict[str, Any]], summary: dict[str, Any] | None) -> str:
+def _context_text(cs: list[dict[str, Any]], summary: dict[str, Any] | None, constraints: list[dict[str, Any]]) -> str:
     recent, old = cs[-RECENT:], cs[:-RECENT]
     parts = []
     if summary and summary.get("text"):
         parts.append(f"Tóm tắt các lượt đầu (tới lượt {summary.get('upto')}): {summary['text']}")
-        if summary.get("constraints"):
-            parts.append("Ràng buộc người dùng đã chốt: " + "; ".join(summary["constraints"]))
+    parts.append("Ràng buộc đang áp: " + ("; ".join(c["text"] for c in constraints) if constraints else "không có"))
     if old:
         parts.append("Các lượt cũ:\n" + "\n".join(_line(c) for c in old))
     parts.append("Các lượt gần nhất:\n" + "\n".join(_line(c) for c in recent))
     return "\n".join(parts)
 
 
-def _ask_llm(question: str, cs: list[dict[str, Any]], cands: list[dict[str, Any]], summary: dict[str, Any] | None):
+def _ask_llm(question: str, cs: list[dict[str, Any]], cands: list[dict[str, Any]], summary: dict[str, Any] | None,
+             constraints: list[dict[str, Any]]):
     from lvda.rag.gateway import get_gateway, wrap_data
 
     slim = [{k: v for k, v in {
@@ -294,9 +313,9 @@ def _ask_llm(question: str, cs: list[dict[str, Any]], cands: list[dict[str, Any]
         "chỉ số": c.get("metric"), "kỳ": c.get("time"), "chiều": c.get("dimension"), "bộ lọc": c.get("filters") or None,
         "trả lời": c.get("answer_text") or c.get("headline"), "thiếu dữ liệu": c.get("missing"), "SQL": c.get("sql"),
         "kết quả": c.get("head"), "gợi ý": c["why"]}.items() if v not in (None, "", [])} for c in cands]
-    user = (f"{PROMPT}\n\nNgữ cảnh hội thoại:\n{wrap_data(_context_text(cs, summary))}\n\nỨng viên:\n{wrap_data(slim)}\n\n"
-            f"Câu mới: {wrap_data(question)}")
-    return get_gateway().chat_json("fast", "resolve_reference", user, _Ref, max_tokens=360)
+    user = (f"{PROMPT}\n\nNgữ cảnh hội thoại:\n{wrap_data(_context_text(cs, summary, constraints))}\n\nỨng viên:\n"
+            f"{wrap_data(slim)}\n\nCâu mới: {wrap_data(question)}")
+    return get_gateway().chat_json("fast", "resolve_reference", user, _Ref, max_tokens=440)
 
 
 # ------------------------------------------------------------------ điểm vào
@@ -307,15 +326,18 @@ def resolve(database_id: int, cid: str | None, question: str) -> dict[str, Any]:
         return new
     cs = [c for c in cards(database_id, cid) if c["status"] not in ("error",)]
     if not cs:
-        return new
+        return _first_turn(cid, question) or new
+    active = conversations.get_state(cid)["constraints"]
     qa = _ascii(question.lower())
     ref = explicit_turn(qa, len(cs))
-    if ref is None and self_contained(database_id, question):
+    # đang có ràng buộc, hoặc câu nói tới phạm vi các câu sau: phải qua LLM để viết ràng buộc vào câu, hay thêm/bỏ ràng buộc
+    scoped = bool(active) or bool(STICKY.search(qa))
+    if ref is None and not scoped and self_contained(database_id, question):
         return {**new, "source": "self_contained"}
     cands = candidates(database_id, question, cs)
     top = cands[0]
     follows = cued(question)
-    if ref is None and len(cs) == 1 and follows and top.get("metric_id"):
+    if ref is None and not scoped and len(cs) == 1 and follows and top.get("metric_id"):
         # mới có một lượt và câu rõ là câu nối tiếp (“theo số đơn thì sao”): chỉ có một lượt để nối, khỏi gọi LLM
         return {"relation": _guess_relation(question), "run_id": top["id"], "turn": top["no"], "confidence": 0.9,
                 "source": "single", "question": top["question"]}
@@ -323,13 +345,13 @@ def resolve(database_id: int, cid: str | None, question: str) -> dict[str, Any]:
         c = next(c for c in cs if c["no"] == ref)
         cands = [c, *[x for x in cands if x["no"] != ref]][:MAX_CANDIDATES]
         top = c  # không gọi được LLM thì vẫn nối đúng lượt người dùng nêu
-        if c.get("metric_id"):
+        if c.get("metric_id") and not scoped:
             return {"relation": "refine", "run_id": c["id"], "turn": c["no"], "confidence": 1.0, "source": "explicit",
                     "question": c["question"]}
     try:
         from lvda.rag.gateway import GatewayUnavailable
 
-        r = _ask_llm(question, cs, cands, conversations.get_summary(cid))
+        r = _ask_llm(question, cs, cands, conversations.get_summary(cid), active)
     except GatewayUnavailable as e:
         import logging
 
@@ -347,6 +369,12 @@ def resolve(database_id: int, cid: str | None, question: str) -> dict[str, Any]:
                     "source": "score", "question": top["question"]}
         return {**new, "source": "score"}
     d = r.data
+    if d.constraints_add or d.constraints_drop:
+        known = {c["text"] for c in active}
+        drop = [x for x in d.constraints_drop if x in known]  # chỉ bỏ ràng buộc có thật, chép đúng chữ
+        active = conversations.update_constraints(cid, d.constraints_add[:3], drop, (cs[-1]["no"] or len(cs)) + 1)
+    cons = [c["text"] for c in active]
+    standalone = d.standalone.strip()[:300] if d.standalone and d.relation not in ("meta", "chat") else ""
     by_no = {c["no"]: c for c in cands} | ({c["no"]: c for c in cs if c["no"] == ref} if ref else {})
     if ref is not None and d.target != ref:
         d.target = ref  # câu nêu thẳng số lượt: lượt đó là lượt chính, LLM chỉ viết lại câu
@@ -355,8 +383,10 @@ def resolve(database_id: int, cid: str | None, question: str) -> dict[str, Any]:
             # LLM nói câu mới nhưng câu không tự đủ nghĩa và có từ nối (“giữa hai cách xếp”, “bang đó”): trả lời như câu mới sẽ
             # thiếu chủ thể. Nối với ứng viên điểm cao nhất, ghi độ chắc thấp để giao diện có nút “Hỏi như câu mới”
             return {"relation": _guess_relation(question), "run_id": top["id"], "turn": top["no"], "confidence": 0.5,
-                    "source": "llm+cue", "question": top["question"]}
-        return {**new, "relation": d.relation if d.relation == "chat" else "new", "confidence": d.confidence, "source": "llm"}
+                    "source": "llm+cue", "question": top["question"], "constraints": cons}
+        # câu mới hẳn mà đang có ràng buộc: chạy câu đã viết ràng buộc vào (standalone), như một câu tự đủ nghĩa
+        return {**new, "relation": d.relation if d.relation == "chat" else "new", "confidence": d.confidence, "source": "llm",
+                "standalone": standalone if d.relation == "new" and cons else "", "constraints": cons}
     tgt = by_no.get(d.target)
     if tgt is None:  # LLM chọn lượt ngoài danh sách ứng viên: không tin, dùng ứng viên điểm cao nhất
         tgt, conf = top, min(d.confidence, 0.5)
@@ -364,13 +394,33 @@ def resolve(database_id: int, cid: str | None, question: str) -> dict[str, Any]:
         conf = d.confidence
     out = {"relation": d.relation, "run_id": tgt["id"], "turn": tgt["no"], "confidence": round(conf, 2), "source": "llm",
            "question": tgt["question"], "reason": d.reason[:200], "target_metric": tgt.get("metric_id"),
-           "standalone": d.standalone.strip()[:300] if d.standalone and d.relation not in ("meta", "chat") else "",
+           "standalone": standalone, "constraints": cons,
            "others": [{"turn": c["no"], "run_id": c["id"], "question": c["question"]}
                       for c in (next((x for x in cs if x["no"] == n), None) for n in d.others) if c and c["no"] != tgt["no"]][:3]}
     close = [c for c in cands if c["no"] != tgt["no"] and c["score"] >= tgt["score"] - 1.5]
     if conf < ASK_BACK_BELOW and close and d.relation != "meta":
         out["choices"] = [{"turn": c["no"], "run_id": c["id"], "question": c["question"]} for c in [tgt, *close][:3]]
     return out
+
+
+def _first_turn(cid: str, question: str) -> dict[str, Any] | None:
+    """Lượt đầu nói phạm vi cho các câu sau (“từ giờ chỉ xét bang SP. Doanh thu 2018?”): ghi ràng buộc và chạy câu đã viết
+    ràng buộc vào. Câu đầu thường (không nói phạm vi) thì không gọi LLM."""
+    if not STICKY.search(_ascii(question.lower())):
+        return None
+    try:
+        r = _ask_llm(question, [], [], None, [])
+    except Exception:  # noqa: BLE001 - không gọi được LLM: chạy như câu mới, không ghi ràng buộc
+        import logging
+
+        logging.getLogger("lvda").warning("resolve_reference lượt đầu: không ghi được ràng buộc", exc_info=True)
+        return None
+    d = r.data
+    cons = [c["text"] for c in conversations.update_constraints(cid, d.constraints_add[:3], [], 1)] if d.constraints_add else []
+    if not cons:
+        return None
+    return {"relation": "new", "run_id": None, "turn": None, "confidence": 1.0, "source": "llm", "constraints": cons,
+            "standalone": d.standalone.strip()[:300] if d.relation == "new" and d.standalone else ""}
 
 
 def _guess_relation(question: str) -> str:
@@ -397,23 +447,24 @@ def ask_back(question: str, ref: dict[str, Any]) -> dict[str, Any]:
 
 
 def reference_note(ref: dict[str, Any]) -> dict[str, Any] | None:
-    """Ghi vào interpretation để giao diện hiện “Trả lời cho lượt N”."""
-    if not ref or ref.get("relation") in (None, "new", "chat") or not ref.get("run_id"):
+    """Ghi vào interpretation để giao diện hiện “Trả lời cho lượt N” và các ràng buộc đang áp (bấm ✕ để bỏ)."""
+    if not ref:
         return None
+    cons = {"constraints": ref["constraints"]} if ref.get("constraints") else {}
+    if ref.get("relation") in (None, "new", "chat") or not ref.get("run_id"):
+        return {"relation": ref.get("relation") or "new", "run_id": None, "turn": None, **cons} if cons else None
     return {k: ref.get(k) for k in ("relation", "run_id", "turn", "confidence", "source", "question", "others")} | \
-        {"relation_vi": RELATION_VI.get(ref["relation"], "hỏi tiếp")}
+        {"relation_vi": RELATION_VI.get(ref["relation"], "hỏi tiếp")} | cons
 
 
 # ------------------------------------------------------------------ thu gọn
 class _Summary(BaseModel):
     text: str
-    constraints: list[str] = Field(default_factory=list)
 
 
 SUMMARY_PROMPT = """Tóm tắt phần đầu một cuộc hội thoại phân tích số liệu để dùng làm ngữ cảnh cho các câu sau. Tối đa 120 từ,
 tiếng Việt: người dùng đang tìm hiểu điều gì, các kết luận chính (giữ nguyên con số và số lượt, ví dụ “lượt 3: MT trễ cao nhất
-10,7%”). constraints: các ràng buộc người dùng đã chốt và muốn áp cho các câu sau (ví dụ “chỉ xét bang SP”), không có thì để trống.
-Không thêm thông tin ngoài các lượt."""
+10,7%”). Không thêm thông tin ngoài các lượt."""
 
 
 def maybe_compact(database_id: int, cid: str) -> None:
@@ -437,8 +488,7 @@ def maybe_compact(database_id: int, cid: str) -> None:
             body = "\n".join(_line(c) for c in old if (c["no"] or 0) > (summ.get("upto") or 0))
             r = get_gateway().chat_json("fast", "compact_conversation", f"{SUMMARY_PROMPT}\n{prev}Các lượt:\n{wrap_data(body)}",
                                         _Summary, max_tokens=400)
-            conversations.set_summary(cid, {"text": r.data.text.strip(), "constraints": r.data.constraints[:6],
-                                            "upto": old[-1]["no"]})
+            conversations.set_summary(cid, {"text": r.data.text.strip(), "upto": old[-1]["no"]})
         except Exception:  # noqa: BLE001 - tóm tắt hỏng thì lần sau làm lại; câu trả lời không phụ thuộc vào nó
             import logging
 

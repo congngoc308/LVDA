@@ -1,4 +1,4 @@
-import { BookmarkPlus, ChevronRight, CornerDownRight, CornerUpLeft, Download, EyeOff, Scale, ThumbsDown, ThumbsUp, TriangleAlert } from "lucide-react";
+import { BookmarkPlus, ChevronRight, CornerDownRight, CornerUpLeft, Download, EyeOff, Scale, ThumbsDown, ThumbsUp, TriangleAlert, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
@@ -180,6 +180,14 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, onAsk, onChoo
   const held = run.status === "held";
   const answer = run.answer;
   const ref = run.interpretation?.reference ?? null;
+  // ràng buộc đã áp cho câu này; bấm ✕ thì bỏ cho các câu sau (câu này đã chạy xong nên giữ nguyên kết quả)
+  const [dropped, setDropped] = useState<string[]>([]);
+  const constraints = (ref?.constraints ?? []).filter((c) => !dropped.includes(c));
+  const dropConstraint = async (c: string) => {
+    if (!db || !run.conversation_id) return;
+    await api(`/db/${db.id}/conversations/${run.conversation_id}`, { method: "PATCH", body: { drop_constraint: c } });
+    setDropped((d) => [...d, c]);
+  };
   const understood = run.interpretation?.understood_as && run.interpretation.understood_as !== run.question ? run.interpretation.understood_as : null;
   const recon = answer?.reconciliation;
   const shown = run.attempts[active];
@@ -270,11 +278,25 @@ export function AnswerCard({ run, onFollowUp, onChange, onAskWith, onAsk, onChoo
         </header>
 
         <div className="flex flex-col gap-3.5 px-5 pb-[18px] pt-[22px]">
-          {ref && (
+          {constraints.length > 0 && (
+            <div className="-mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-faint">
+              <span>Đang áp</span>
+              {constraints.map((c) => (
+                <span key={c} className="inline-flex items-center gap-1 rounded-md bg-sunk py-0.5 pl-2 pr-1 text-ink-2">
+                  {c}
+                  {run.conversation_id && (
+                    <button onClick={() => dropConstraint(c)} title="Bỏ ràng buộc này cho các câu sau" aria-label={`Bỏ ${c}`}
+                      className="grid size-4 place-items-center rounded text-dim hover:bg-hover hover:text-ink"><X size={11} /></button>
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
+          {ref?.run_id && (
             <div className="-mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-faint">
               <CornerDownRight size={13} className="shrink-0 text-dim" />
               <span>Nối với</span>
-              <button onClick={() => onJump?.(ref.run_id)} title="Xem lượt này"
+              <button onClick={() => onJump?.(ref.run_id!)} title="Xem lượt này"
                 className="inline-flex min-w-0 max-w-[460px] items-center gap-1.5 rounded-md bg-sunk px-2 py-0.5 text-ink-2 hover:bg-hover hover:text-ink">
                 {ref.turn != null && <span className="font-mono text-[11.5px] text-accent">#{ref.turn}</span>}
                 <span className="truncate">{ref.question}</span>

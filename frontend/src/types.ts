@@ -62,8 +62,10 @@ export interface Answer {
 export type { ChartSpec } from "./charts/render";
 import type { ChartSpec } from "./charts/render";
 export interface Reference {
-  relation: string; relation_vi?: string; run_id: string; turn: number | null; confidence?: number; source?: string; question?: string;
+  relation: string; relation_vi?: string; run_id: string | null; turn: number | null; confidence?: number; source?: string; question?: string;
   others?: { turn: number; run_id: string; question: string }[];
+  /** ràng buộc người dùng đã chốt cho các câu sau, đã áp vào câu này */
+  constraints?: string[];
 }
 export interface MetricAlt { id: string; name_vi: string; status: string }
 export interface Interpretation {

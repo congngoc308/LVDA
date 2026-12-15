@@ -55,6 +55,7 @@ def ask(db_id: int, body: AskBody, request: Request, m: Member = Depends(member)
 class ConversationPatch(BaseModel):
     title: str | None = Field(None, max_length=200)
     pinned: bool | None = None
+    drop_constraint: str | None = Field(None, max_length=200)  # bỏ một ràng buộc đang áp cho các câu sau
 
 
 @router.get("/conversations")
@@ -87,6 +88,9 @@ def patch_conversation(db_id: int, cid: str, body: ConversationPatch, m: Member 
         conversations.rename(cid, (body.title or "").strip() or None)
     if body.pinned is not None:
         conversations.pin(cid, body.pinned)
+    if body.drop_constraint:
+        left = conversations.update_constraints(cid, [], [body.drop_constraint], None)
+        return {"ok": True, "constraints": [c["text"] for c in left]}
     return {"ok": True}
 
 

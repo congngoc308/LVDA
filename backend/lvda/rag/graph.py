@@ -351,8 +351,11 @@ def n_sql_turn(st: AskState) -> dict:
 def n_m0(st: AskState) -> dict:
     t0 = time.perf_counter()
     # câu sửa ý ("tôi hỏi tăng bao nhiêu mà"): T1 đã ghép với câu trước, phân tích trên câu đã ghép
-    q = (st.get("turn") or {}).get("rewritten") or st["question_raw"]
-    a = m0.analyze(st["ctx"]["database_id"], q, st.get("turn_memory") or None)
+    fixed_q = (st.get("turn") or {}).get("rewritten")
+    q = fixed_q or st["question_raw"]
+    # câu bộ nhớ hội thoại đã viết lại đầy đủ ý: M0 dùng nguyên câu đó (câu sửa ý của T1 thì theo câu đã ghép của T1)
+    a = m0.analyze(st["ctx"]["database_id"], q, st.get("turn_memory") or None,
+                   standalone=None if fixed_q else st["ctx"].get("standalone"))
     a.pop("question_raw", None)  # giữ câu người dùng gõ cho lịch sử; câu đã ghép nằm trong rewritten_question
     from lvda.rag import understand
 
@@ -1599,9 +1602,10 @@ def ask(database_id: int, user_id: int | None, question: str, *, context_run_id:
         prev_run_id: str | None = None, metric_id: str | None = None, request_id: str | None = None, persist: bool = True,
         no_cache: bool = False, conversation_id: str | None = None, reference: dict[str, Any] | None = None,
         thread_id: str | None = None, shown: str | None = None, preface: str | None = None,
-        basis_run_id: str | None = None) -> dict[str, Any]:
+        basis_run_id: str | None = None, standalone: str | None = None) -> dict[str, Any]:
     """context_run_id ("Hỏi tiếp"): nối thread, kế thừa chỉ số/kỳ/bộ lọc. prev_run_id (câu gần nhất trong phiên): chỉ để
-    T1 hiểu câu hỏi về kết quả vừa có; không kế thừa gì, nên câu hỏi mới không bị ghép nhầm với câu trước."""
+    T1 hiểu câu hỏi về kết quả vừa có; không kế thừa gì, nên câu hỏi mới không bị ghép nhầm với câu trước.
+    standalone: câu nối tiếp bộ nhớ hội thoại đã viết lại đầy đủ ý; M0 dùng câu này thay cho luật ghép slot."""
     from lvda.agent.pipeline import _persist
 
     from lvda import llm_keys
@@ -1640,7 +1644,8 @@ def ask(database_id: int, user_id: int | None, question: str, *, context_run_id:
     init: AskState = {
         "ctx": {"database_id": database_id, "user_id": user_id, "role": role, "perm_group": perm_group,
                 "perm": {"hide_pii": perm_group != "engineer"}, "metric_id": metric_id, "no_cache": no_cache,
-                "settings": get_settings(database_id), "request_id": rid, "prev": prev, "basis": basis},
+                "settings": get_settings(database_id), "request_id": rid, "prev": prev, "basis": basis,
+                "standalone": standalone if ctx_run else None},
         "question_raw": question, "turn_memory": memory or {}, "turn": {}, "reading": None, "time_ctx": {}, "clarify_time": None, "followup": {"mode": "none"},
         "flags": [], "lexicon_hits": [], "raw_hits": {"__reset__": True},
         "exemplar_cands": {"__reset__": True}, "attempts": {"__reset__": True}, "trace": {"__reset__": True},

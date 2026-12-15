@@ -4,7 +4,8 @@
   M0.2 Aho-Corasick quét cả hai luồng, lọc Greedy Longest-Span không chồng lấn, kiểm ranh giới từ.
   M0.3 Vietnamese Temporal PCFG: cây ngữ pháp Grain + Offset + ToDate + Compare, neo theo anchor_now của database.
   M0.4 Value spotter: luật hình thức (số, tiền, email, SĐT → cờ PII) + n-gram 1–4 âm tiết qua MinHash LSH.
-  M0.5 Giải tham chiếu 2 tầng: Slot-Delta (0 LLM) hoặc Standalone Rewriter (LLM-nhanh) trên turn_memory.
+  M0.5 Giải tham chiếu: dùng câu tự đủ nghĩa của bộ nhớ hội thoại (lvda.rag.memory) nếu có; dự phòng là Slot-Delta (0 LLM)
+       hoặc Standalone Rewriter (LLM-nhanh) trên turn_memory.
 """
 
 from __future__ import annotations
@@ -402,8 +403,13 @@ class _Rewrite(BaseModel):
     missing_subject: bool = False
 
 
-def resolve_followup(st: dict[str, Any], memory: dict[str, Any] | None) -> dict[str, Any]:
-    """Trả {mode: none|slot_delta|complex, rewritten, slots, flags}."""
+def resolve_followup(st: dict[str, Any], memory: dict[str, Any] | None, standalone: str | None = None) -> dict[str, Any]:
+    """Trả {mode: none|standalone|slot_delta|complex, rewritten, slots, flags}.
+
+    standalone: câu bộ nhớ hội thoại (lvda.rag.memory) đã viết lại đầy đủ ý. Đó là chỗ viết lại duy nhất khi có LLM, nên dùng
+    nguyên câu đó, không ghép slot hay viết lại lần nữa. Các nhánh dưới chỉ là dự phòng khi bước đó không gọi LLM."""
+    if standalone and standalone.strip():
+        return {"mode": "standalone", "rewritten": standalone.strip(), "flags": [], "inherit": {}}
     # “quay lại câu đầu, theo số đơn thì sao”: cụm nhắc số lượt đã được bộ nhớ hội thoại dùng để chọn lượt; bỏ đi để phần còn
     # lại được xét như một câu hỏi tiếp bình thường
     a = re.sub(r"^\W*(?:quay lai|tro lai|ve lai|ve)?\s*(?:cau|luot)(?: hoi)? (?:dau tien|dau|cuoi|truoc|tren|vua roi|thu \d+|so \d+|\d+)"
@@ -502,7 +508,7 @@ def anchor_now(database_id: int) -> date:
     return r["end"] if r else date.today()
 
 
-def analyze(database_id: int, question: str, memory: dict[str, Any] | None) -> dict[str, Any]:
+def analyze(database_id: int, question: str, memory: dict[str, Any] | None, standalone: str | None = None) -> dict[str, Any]:
     norm, ascii_ = normalize(question)
     lx = lexicon(database_id)
     spans = scan(lx, norm, ascii_)
@@ -542,7 +548,7 @@ def analyze(database_id: int, question: str, memory: dict[str, Any] | None) -> d
     st: dict[str, Any] = {"question_raw": question, "question_norm": norm, "question_ascii": ascii_,
                           "lexicon_hits": lexicon_hits, "time_ctx": {**tctx, "anchor": anchor.isoformat()},
                           "value_mentions": value_mentions, "threshold": parse_threshold(ascii_)}
-    fu = resolve_followup(st, memory)
+    fu = resolve_followup(st, memory, standalone)
     flags = list(fu.get("flags", []))
     from lvda.rag import cues
 

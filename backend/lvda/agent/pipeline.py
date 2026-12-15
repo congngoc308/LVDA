@@ -150,6 +150,8 @@ def answer_question(database_id: int, user_id: int | None, question: str, *, con
         # có cuộc hội thoại thì lượt trước do bộ nhớ chọn (ctx); prev_run_id chỉ còn cho lời gọi cũ không có hội thoại
         prev = None if cid else prev_run_id
         ask_q, shown, preface, basis = question, None, None, None
+        # câu nối tiếp chạy với ngữ cảnh lượt đích (ctx): M0 dùng câu bộ nhớ đã viết lại, không ghép slot lần nữa
+        standalone = ref.get("standalone") or None
         if ref.get("relation") == "meta" and cid:
             # chất vấn câu trả lời trước (“sao lúc trước bạn bảo không có dữ liệu”): đối chiếu các lượt, nói lượt nào sai,
             # rồi chạy lại câu hỏi của lượt sai cho đúng
@@ -159,13 +161,15 @@ def answer_question(database_id: int, user_id: int | None, question: str, *, con
                 return _persist(database_id, user_id, run) if persist else run
             if m:
                 ask_q, shown, preface, ctx = m["rerun_question"], question, m["explanation"], None
-        elif ref.get("standalone") and (not ref.get("target_metric") or ref.get("relation") in ("compare", "correct")) \
+            standalone = None
+        elif ref.get("standalone") and (not ref.get("target_metric") or ref.get("relation") in ("new", "compare", "correct")) \
                 and not resultops.compares_rankings(question):
             # “danh mục nào chênh thứ hạng giữa hai cách xếp” cũng là câu “so sánh”, nhưng phải tính trên hai bảng xếp hạng đã trả:
             # chạy câu đã viết lại như câu mới thì mất bảng trước, ra lại một bảng xếp hạng
-            # lượt đích không có chỉ số chuẩn để kế thừa theo luật (câu ad-hoc, câu bị từ chối, câu trả lời bằng chữ), hoặc câu
-            # so sánh/sửa ý: chạy câu đã viết lại đầy đủ ý, như một câu hỏi tự đủ nghĩa
+            # lượt đích không có chỉ số chuẩn để kế thừa theo luật (câu ad-hoc, câu bị từ chối, câu trả lời bằng chữ), câu
+            # so sánh/sửa ý, hoặc câu mới hẳn đã viết ràng buộc đang áp vào: chạy câu đã viết lại như một câu tự đủ nghĩa
             ask_q, shown, ctx, basis = ref["standalone"], question, None, ref.get("run_id")
+            standalone = None
         parts = None if metric_id else multi.split(database_id, ask_q)
         if parts:
             # “gmv và số đơn SP năm 2018”: mỗi chỉ số một câu, mỗi câu vẫn qua đường chỉ số chuẩn và bộ kiểm
@@ -175,7 +179,7 @@ def answer_question(database_id: int, user_id: int | None, question: str, *, con
             # lịch sử giữ câu người dùng gõ (shown); câu đã chạy hiện thành “Hiểu là: …”
             run = ask(database_id, user_id, ask_q, context_run_id=ctx, prev_run_id=prev, metric_id=metric_id,
                       request_id=request_id, persist=persist, conversation_id=cid, reference=note, thread_id=cid,
-                      shown=shown, preface=preface, basis_run_id=basis)
+                      shown=shown, preface=preface, basis_run_id=basis, standalone=standalone if ctx else None)
         if persist and cid:
             memory.maybe_compact(database_id, cid)
         return run

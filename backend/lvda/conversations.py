@@ -20,6 +20,7 @@ CREATE INDEX IF NOT EXISTS conversations_owner ON app.conversations (database_id
 ALTER TABLE app.qa_runs ADD COLUMN IF NOT EXISTS conversation_id text;
 ALTER TABLE app.qa_runs ADD COLUMN IF NOT EXISTS turn_no int;
 CREATE INDEX IF NOT EXISTS qa_runs_conversation ON app.qa_runs (conversation_id, created_at);
+ALTER TABLE app.conversations ADD COLUMN IF NOT EXISTS state jsonb;
 """
 
 # câu cũ: mỗi chuỗi “Hỏi tiếp” (cùng thread_id) thành một cuộc hội thoại, câu lẻ thành cuộc hội thoại một lượt
@@ -130,3 +131,40 @@ def get_summary(cid: str) -> dict[str, Any] | None:
 
 def set_summary(cid: str, summary: dict[str, Any]) -> None:
     db.execute("UPDATE app.conversations SET summary = %s WHERE id = %s RETURNING id", (db.jsonb(summary), cid))
+
+
+# ------------------------------------------------------------------ trạng thái hội thoại
+# Ràng buộc người dùng muốn áp cho các câu sau (“từ giờ chỉ xét bang SP”): giữ tới khi người dùng bỏ (nói “bỏ lọc SP” hoặc bấm ✕
+# trên câu trả lời). Bước hiểu ngữ cảnh (lvda.rag.memory) đọc danh sách này và viết nó vào câu tự đủ nghĩa của mỗi lượt.
+MAX_CONSTRAINTS = 6
+
+
+def get_state(cid: str | None) -> dict[str, Any]:
+    if not cid:
+        return {"constraints": []}
+    ensure_schema()
+    r = db.fetch_one("SELECT state FROM app.conversations WHERE id = %s", (cid,))
+    st = (r or {}).get("state") or {}
+    return {"constraints": [c for c in st.get("constraints") or [] if isinstance(c, dict) and c.get("text")]}
+
+
+def set_state(cid: str, state: dict[str, Any]) -> None:
+    db.execute("UPDATE app.conversations SET state = %s WHERE id = %s RETURNING id", (db.jsonb(state), cid))
+
+
+def _same(a: str, b: str) -> bool:
+    return " ".join(a.lower().split()) == " ".join(b.lower().split())
+
+
+def update_constraints(cid: str, add: list[str], drop: list[str], turn: int | None) -> list[dict[str, Any]]:
+    """Thêm, bỏ ràng buộc; trả danh sách đang áp. Bỏ theo đúng chữ của ràng buộc (LLM chép lại từ danh sách đang áp)."""
+    cur = get_state(cid)["constraints"]
+    keep = [c for c in cur if not any(_same(c["text"], d) for d in drop if d)]
+    for a in add:
+        a = (a or "").strip()[:120]
+        if a and not any(_same(c["text"], a) for c in keep):
+            keep.append({"text": a, "since": turn})
+    keep = keep[-MAX_CONSTRAINTS:]
+    if keep != cur:
+        set_state(cid, {"constraints": keep})
+    return keep
