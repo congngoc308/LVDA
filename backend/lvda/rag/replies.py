@@ -115,6 +115,21 @@ def explain_facts(database_id: int, prev: dict[str, Any]) -> dict[str, Any]:
     return f
 
 
+def _sum_note(f: dict[str, Any]) -> str:
+    """“Sao tổng không bằng 100%”: các số trong bảng là tỷ lệ (hay trung bình) tính RIÊNG trong từng nhóm, mẫu số là chính nhóm
+    đó, không phải phần của một tổng chung; nên cộng các nhóm lại không ra 100% (hay ra tổng) là đúng."""
+    calc = "; ".join(f.get("measures") or [])
+    groups = ", ".join(f.get("group_by") or []) or "từng nhóm"
+    ratio = bool(re.search(r"/|avg\(|rate|ty_le|ti_le|percent|ratio", calc, re.I)) or (f.get("unit") in ("%", "percent"))
+    if ratio:
+        return (f"Mỗi số là tỷ lệ tính riêng trong từng nhóm ({groups}): tử số và mẫu số đều chỉ gồm các dòng của nhóm đó"
+                + (f" (phép tính: {calc})" if calc else "") + ". Đó không phải phần trăm của một tổng chung, nên cộng các nhóm lại "
+                "không ra 100%. Muốn xem mỗi nhóm chiếm bao nhiêu phần của tổng thì hỏi tỷ trọng, ví dụ “mỗi nhóm chiếm bao nhiêu "
+                "% số đơn hủy”.")
+    return ("Các số trong bảng là giá trị của từng nhóm" + (f" (phép tính: {calc})" if calc else "") + ". Nếu bảng chỉ có một phần "
+            "các nhóm (top N) hoặc một đơn hàng thuộc nhiều nhóm thì cộng lại sẽ không bằng tổng chung.")
+
+
 def _explain_template(kind: str, f: dict[str, Any]) -> str:
     m = f.get("metric")
     calc = "; ".join(f["measures"]) or None
@@ -140,6 +155,8 @@ def _explain_template(kind: str, f: dict[str, Any]) -> str:
         lines.append(f"Câu trước tính cho {f['period']}.")
         if f.get("freshness"):
             lines.append(f"Dữ liệu mới nhất: {f['freshness']}.")
+    elif kind == "sum":
+        lines.append(_sum_note(f))
     elif kind == "unit":
         lines.append(f"Đơn vị: {f['unit']}, theo định nghĩa chỉ số {m['name']}." if m and f.get("unit")
                      else "Câu trước không dùng chỉ số chuẩn nên không có đơn vị khai báo sẵn; xem tên cột trong SQL bên dưới.")
@@ -241,7 +258,7 @@ def explain(database_id: int, text: str, prev: dict[str, Any]) -> tuple[dict[str
             return {**base, "text": f"Đây là {chosen}. {why}", "suggestions": [other[:1].upper() + other[1:]]}, use
     kind = aspect(text)
     base = {"headline": None, "sql": f["sql"] or None, "based_on": prev.get("question"), "aspect": kind}
-    if kind in ("how", "source", "period", "unit"):
+    if kind in ("how", "source", "period", "unit", "sum"):
         return {**base, "text": _explain_template(kind, f)}, {}
     facts = {k: v for k, v in f.items() if v not in (None, [], "")}
     try:

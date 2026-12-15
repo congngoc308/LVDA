@@ -214,6 +214,25 @@ RANGE_FROM = re.compile(r"(^|_)(range_)?(from|start|lo|low|lower|min)(_|$)|^rang
 RANGE_TO = re.compile(r"(^|_)(range_)?(to|end|hi|high|upper|max)(_|$)|^range_to$", re.I)
 
 
+def percent_scale(result: dict[str, Any], labels: dict[str, str], sql: str) -> tuple[dict[str, Any], dict[str, str]]:
+    """Cột tỷ lệ mà SQL đã nhân 100 (13,33 thay cho 0,1333; nhãn “Tỷ lệ … (%)”): chia lại 100 để bảng, biểu đồ và câu chữ cùng
+    hiện “13,3%”, như lượt tính tỷ lệ dạng 0–1. Không thấy SQL nhân 100 thì giữ nguyên."""
+    cols, rows = result.get("columns") or [], result.get("rows") or []
+    if not rows or not re.search(r"\*\s*100(\.0*)?\b|\b100(\.0*)?\s*\*", sql or ""):
+        return result, labels
+    fix = []
+    for j, c in enumerate(cols):
+        vals = [r[j] for r in rows if isinstance(r[j], (int, float))]
+        if RATE_COL.search(str(c)) and vals and len(vals) == sum(r[j] is not None for r in rows) \
+                and all(0 <= v <= 100 for v in vals) and max(vals) > 1:
+            fix.append(j)
+    if not fix:
+        return result, labels
+    rows2 = [[(v / 100 if j in fix and isinstance(v, (int, float)) else v) for j, v in enumerate(r)] for r in rows]
+    labels2 = {**labels, **{cols[j]: re.sub(r"\s*\(%\)\s*$", "", labels[cols[j]]) for j in fix if cols[j] in labels}}
+    return {**result, "rows": rows2}, labels2
+
+
 def distribution(result: dict[str, Any], labels: dict[str, str] | None = None) -> dict[str, Any] | None:
     """Kết quả câu hỏi PHÂN BỐ (luật 17: mỗi khoảng một dòng, cột số đầu khoảng, cuối khoảng, số dòng): đổi thành bảng
     “khoảng → số dòng” với nhãn số kiểu Việt (29,28–118,17), và câu trả lời lấy ĐẠI LƯỢNG được chia làm chủ ngữ (giá trị đơn

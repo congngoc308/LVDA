@@ -126,6 +126,8 @@ ASPECTS: dict[str, list[str]] = {
     "filter": ["có tính đơn bị hủy không", "đã trừ đơn hoàn chưa", "có lọc gì không", "đã gồm phí vận chuyển chưa",
                "có bao gồm tất cả các bang không", "điều kiện lọc là gì", "có loại trừ gì không"],
     "period": ["kỳ nào", "từ ngày nào đến ngày nào", "khoảng thời gian nào", "dữ liệu cập nhật đến khi nào", "tính cho năm nào"],
+    "sum": ["sao tổng không bằng 100%", "cộng lại không ra 100%", "tổng các tỷ lệ không bằng 100%", "sao cộng lại không bằng tổng",
+            "tong ko bang 100%", "các phần cộng lại sao lớn hơn tổng", "cộng các nhóm không khớp tổng"],
     "unit": ["đơn vị là gì", "đơn vị là j", "tính bằng đơn vị gì", "đơn vị tiền tệ là gì", "don vi la gi", "số này là ngày hay giờ"],
 }
 SQL_WORD = re.compile(r"\b(sql|query|truy van)\b")
@@ -424,7 +426,7 @@ CAPABILITY_EXAMPLES = ["bạn làm được gì", "tôi có thể hỏi gì", "h
 
 
 def aspect(text: str) -> str:
-    """how | source | filter | period | unit | other (câu hỏi về kết quả vừa có hỏi khía cạnh nào)."""
+    """how | source | filter | period | unit | sum | other (câu hỏi về kết quả vừa có hỏi khía cạnh nào)."""
     bank = _bank("aspect", ASPECTS, learned=False)
     if bank is None:
         sc = _lexical_scores(_ascii(text), {k: [_ascii(x) for x in v] for k, v in ASPECTS.items()}, set(ASPECTS))

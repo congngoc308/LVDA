@@ -149,7 +149,7 @@ def answer_question(database_id: int, user_id: int | None, question: str, *, con
         note = memory.reference_note(ref)
         # có cuộc hội thoại thì lượt trước do bộ nhớ chọn (ctx); prev_run_id chỉ còn cho lời gọi cũ không có hội thoại
         prev = None if cid else prev_run_id
-        ask_q, shown, preface = question, None, None
+        ask_q, shown, preface, basis = question, None, None, None
         if ref.get("relation") == "meta" and cid:
             # chất vấn câu trả lời trước (“sao lúc trước bạn bảo không có dữ liệu”): đối chiếu các lượt, nói lượt nào sai,
             # rồi chạy lại câu hỏi của lượt sai cho đúng
@@ -165,7 +165,7 @@ def answer_question(database_id: int, user_id: int | None, question: str, *, con
             # chạy câu đã viết lại như câu mới thì mất bảng trước, ra lại một bảng xếp hạng
             # lượt đích không có chỉ số chuẩn để kế thừa theo luật (câu ad-hoc, câu bị từ chối, câu trả lời bằng chữ), hoặc câu
             # so sánh/sửa ý: chạy câu đã viết lại đầy đủ ý, như một câu hỏi tự đủ nghĩa
-            ask_q, shown, ctx = ref["standalone"], question, None
+            ask_q, shown, ctx, basis = ref["standalone"], question, None, ref.get("run_id")
         parts = None if metric_id else multi.split(database_id, ask_q)
         if parts:
             # “gmv và số đơn SP năm 2018”: mỗi chỉ số một câu, mỗi câu vẫn qua đường chỉ số chuẩn và bộ kiểm
@@ -175,7 +175,7 @@ def answer_question(database_id: int, user_id: int | None, question: str, *, con
             # lịch sử giữ câu người dùng gõ (shown); câu đã chạy hiện thành “Hiểu là: …”
             run = ask(database_id, user_id, ask_q, context_run_id=ctx, prev_run_id=prev, metric_id=metric_id,
                       request_id=request_id, persist=persist, conversation_id=cid, reference=note, thread_id=cid,
-                      shown=shown, preface=preface)
+                      shown=shown, preface=preface, basis_run_id=basis)
         if persist and cid:
             memory.maybe_compact(database_id, cid)
         return run

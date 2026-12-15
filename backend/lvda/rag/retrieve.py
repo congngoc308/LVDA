@@ -270,7 +270,9 @@ def link_schema(retrieved: dict[str, Any], cands: dict[str, list[dict[str, Any]]
             if perm.get("hide_pii") and full in cat.pii:
                 continue
             s = col_score.get(full, 0.0) + (0.02 if c in grain or full in cat.fk_map() or c.endswith("_id") else 0) \
-                + (0.015 if cat.is_time(full) else 0)
+                + (0.015 if cat.is_time(full) else 0) \
+                + (0.018 if re.search(r"(^|_)(status|trang_thai)$", c, re.I) else 0)  # cột trạng thái luôn đi kèm: thiếu nó
+            # LLM tự chế định nghĩa (“boom hàng” = chưa có ngày giao) và nói sai là dữ liệu không có trạng thái đơn
             scored.append((s, c, typ))
         scored.sort(key=lambda x: -x[0])
         chosen = scored[:12] if len(scored) > 12 else scored

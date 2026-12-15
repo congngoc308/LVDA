@@ -163,8 +163,15 @@ def relative_meaning(database_id: int, question: str, prev: dict[str, Any] | Non
     from lvda.rag import m0
 
     a = _ascii(question.lower())
+    from lvda.rag import cues
+
     kind = _kind(question)
-    if not (kind == "time_meaning" if kind else REL_MEANING.search(a)):
+    rel = cues.flag(question, "relative")
+    # “tháng trước là tháng mấy”: câu phải có mốc tương đối. “số trên tính trong khoảng thời gian nào” cũng là hỏi về thời gian
+    # nhưng hỏi kỳ của câu trả lời trước (nhánh giải thích), không phải hỏi nghĩa của một mốc tương đối
+    if not ((kind == "time_meaning" and rel is not False) if kind else REL_MEANING.search(a)):
+        return None
+    if kind and rel is None and not REL_MEANING.search(a):
         return None
     r = data_range(database_id)
     tm = (m0.analyze(database_id, question, None).get("time_ctx") or {}).get("main") or {}

@@ -36,6 +36,7 @@ Luật bắt buộc:
 8. Không nhóm theo hay trả cột định danh cá nhân (họ tên, email, số điện thoại, địa chỉ của NGƯỜI) trừ khi câu hỏi xin đích
    danh; dùng mã (id) thay thế. Đối tượng không phải người (cửa hàng, sản phẩm, kênh, chi nhánh, nhà cung cấp) thì trả cột TÊN
    (store_name, product_name…) để người đọc hiểu, kèm mã nếu tên có thể trùng.
+   Có hai cột tên cùng nghĩa khác ngôn ngữ (category và category_pt) thì dùng cột không có hậu tố ngôn ngữ.
 9. Nếu có <focus> thì đó là cách hiểu câu hỏi đã xác định (nhóm theo gì, xếp theo số đo nào): làm đúng theo đó.
 10. assumptions viết cho người đọc kết quả: nói cách hiểu dữ liệu (bảng, cột, kỳ, bộ lọc đã chọn), không nhắc lại các
     hướng dẫn trong prompt này.
@@ -74,6 +75,20 @@ Luật bắt buộc:
     (sản phẩm, mặt hàng, cửa hàng…) mà chỉ có mã này thì không nhóm theo mã (danh sách chuỗi ngẫu nhiên không đọc được); nhóm
     theo cấp có tên gần nhất của đối tượng (danh mục, loại…) và ghi vào assumptions “warehouse không có tên <đối tượng>, nên
     thống kê theo <cấp>”. Chỉ trả mã khi câu hỏi xin đích danh từng mã. Đối tượng là người thì vẫn theo luật 8.
+20. Nếu có <previous_turn>: câu hiện tại hỏi tiếp câu đó. Giữ nguyên cách tính số đo và các điều kiện lọc của SQL câu trước
+    (cùng định nghĩa tỷ lệ, cùng trạng thái được tính), chỉ đổi phần câu mới đổi (cách chia, kỳ, bộ lọc). Buộc phải đổi cách tính
+    thì ghi rõ trong assumptions “đổi cách tính so với câu trước: …”. Câu mới hỏi hẳn chuyện khác thì bỏ qua <previous_turn>.
+21. Câu hỏi dùng một khái niệm nghiệp vụ không có cột hay giá trị tương ứng (“boom hàng”, “khách quay lại”…): dựa vào cột trạng
+    thái và các giá trị thật liệt kê trong [ ] của <schema>; không tự suy từ cột thời gian bị trống. Ghi vào assumptions: dữ liệu
+    không có trạng thái đúng nghĩa đó, đang dùng <giá trị thật> gần nhất. Không viết rằng dữ liệu không có cột trạng thái khi
+    <schema> có.
+22. Câu hỏi chung về tình hình hoạt động, không nêu số đo cụ thể: trả các số đo cốt lõi của hoạt động chính mà warehouse ghi
+    nhận (thường là doanh thu và số đơn từ bảng giao dịch chính), không chọn đại lượng phụ chỉ vì <schema> đang có nó. Nếu
+    <schema> chỉ có bảng phụ (niêm yết, đổi giá, khảo sát, tồn kho…) mà không có bảng giao dịch chính: KHÔNG tự định nghĩa câu
+    hỏi bằng đại lượng phụ; đặt answerable=false, sql="", missing_data = tên dữ liệu cần (ví dụ “đơn hàng và doanh thu”).
+    Câu hỏi chỉ nêu phép tính mà không nói của số nào (“tỷ lệ tăng trưởng”, “thay đổi thế nào”, “so với kỳ trước”): áp phép
+    tính đó lên số đo cốt lõi ở trên (doanh thu trước), và ghi vào assumptions “câu hỏi không nói tăng trưởng của số nào, đang
+    tính theo doanh thu”. missing_data luôn là tên DỮ LIỆU còn thiếu (doanh thu, đơn hàng…), không phải tên phép tính.
 Trả JSON: {"sql": "...", "answerable": true, "missing_data": "", "substituted": "", "used_tables": [...], "used_columns": ["schema.table.column", ...],
 "params_used": [":p1"], "assumptions": ["..."], "column_labels": {"alias": "Nhãn"}}"""
 
@@ -115,6 +130,7 @@ def assemble(st: dict[str, Any], budget_chars: int = 9000) -> str:
                             ensure_ascii=False) if tc else "không có"),
         ("metric_context", st.get("metric_context") or ""),
         ("focus", _focus(st)),
+        ("previous_turn", _previous_turn(st)),
         ("examples", "\n\n".join(f"-- {e['question']}\n{e['sql']}" for e in st.get("exemplars", []))),
     ]
     body = "\n".join(f"<{k}>\n{v}\n</{k}>" for k, v in parts if v)
@@ -176,6 +192,15 @@ def _nameless_note(st: dict[str, Any], table: str, col: dict[str, Any]) -> str:
         hit = (_t.monotonic(), bool(vals) and all(HEXLIKE.match(v) for v in vals))
         _nameless_cache[key] = hit
     return f" {NAMELESS}" if hit[1] else ""
+
+
+def _previous_turn(st: dict[str, Any]) -> str:
+    """Câu hỏi tiếp (“theo loại sản phẩm thì sao”): câu và SQL của lượt trước, để giữ cùng cách tính số đo và điều kiện lọc."""
+    b = (st.get("ctx") or {}).get("basis")
+    if not b or (st.get("ctx") or {}).get("metric_id"):
+        return ""
+    sql = re.sub(r"[ \t]+", " ", b["sql"])[:1500]
+    return f"Câu trước: {b['question']}\nSQL câu trước:\n{sql}"
 
 
 def _focus(st: dict[str, Any]) -> str:

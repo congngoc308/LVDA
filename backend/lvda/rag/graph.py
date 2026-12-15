@@ -82,7 +82,8 @@ class AskState(TypedDict, total=False):
     sql_source: str
     sql_notes: list[str]
     col_labels: dict[str, str]
-    missing_retry: bool
+    missing_retry: int  # số lần đã tìm thêm bảng vì LLM báo thiếu dữ liệu
+    missing_tried: list[str]
     extra_filters: list[str]
     repair: dict[str, Any] | None
     rounds: int
@@ -148,6 +149,12 @@ def n_turn(st: AskState) -> dict:
             # U: một lần JEV cho cả loại lượt (khi T1 chưa chắc) lẫn các trường bước sau cần
             reading = _read(st, need_label=known is None, kind=known or loc.get("guess"), steps=steps)
         r = turn.classify(q, prev, ctx["database_id"], loc=loc, reading=reading)
+        from lvda.rag import cues
+
+        if turn.has_prev(prev) and r["label"] in ("data", "why", "other") and cues.get(q, "kind") == "about_answer":
+            # “tỷ lệ ở trên tính trong khoảng thời gian nào”, “sao tổng không bằng 100%”: hỏi về câu trả lời vừa có. Câu mẫu hay
+            # nhãn “why” đưa sang chạy số mới (ra một con số khác, không trả lời câu hỏi); nhánh giải thích đọc SQL lượt trước
+            r = {**r, "label": "explain", "adapter": "jev:cues", "stage": "jev"}
         if r["label"] in ("schema", "lineage", "quality") and reading and "table" not in reading.get("asked", []):
             # phiếu đầu chỉ hỏi trường số liệu (đoán là câu số liệu); hóa ra câu engineer → đọc thêm bảng/cột/hướng
             more = _read(st, need_label=False, kind=r["label"], steps=steps)
@@ -701,10 +708,14 @@ def n_m6(st: AskState) -> dict:
         # phiếu hiểu biết câu hỏi nhóm theo gì: nạp bảng của đối tượng (và bảng cầu) ngay, khỏi một vòng Đỏ Q01 rồi mới sửa
         preload = retrieve.add_backup(sl, cat, ctx["perm"], [], TARGET_BY_KEY[ent][2])["added"]
     src = understand.pick(st.get("reading"), "source") or understand.top(st.get("reading"), "source", 0.3)
-    if src:
-        # bảng nguồn JEV chọn (đọc cả danh sách bảng chính): M5 xếp theo chữ có thể chỉ đưa lên bảng tổng hợp
-        preload += retrieve.add_tables(sl, cat, ctx["perm"], [src])
+    srcs = [src] if src else understand.ranked_names(st.get("reading"), "source", 2, 0.08)
+    if srcs:
+        # bảng nguồn JEV chọn (đọc cả danh sách bảng chính): M5 xếp theo chữ có thể chỉ đưa lên bảng tổng hợp. JEV nghiêng về
+        # "không có" (câu hỏi chung, không có chữ nào trùng tên bảng) thì vẫn nạp hai bảng thật xếp đầu: nạp thêm bảng rủi ro
+        # thấp, còn bỏ sót thì LLM chỉ còn bảng lạc đề để tự gán nghĩa cho câu hỏi
+        preload += retrieve.add_tables(sl, cat, ctx["perm"], srcs)
         sl["enough"] = sl.get("enough") or bool(sl["tables"])
+        src = src or srcs[0]
     from lvda.rag.generate import counts_people
 
     if (st.get("time_ctx") or {}).get("main") and counts_people(st):
@@ -835,15 +846,19 @@ def n_m10(st: AskState) -> dict:
     step = {**_step("M10 sinh SQL" + (" (sửa)" if repair else ""), t0, kind="llm", tokens=u["tokens"], cost_usd=u["cost_usd"],
                     retries=u["retries"], provider=u["provider"], model=u["model"], input=u["prompt"], output=u["raw"],
                     problems=g["problems"], missing_data=g.get("missing_data")), "role": role}
-    if g.get("missing_data") and (not repair or repair.get("kind") == "widen") and not st.get("missing_retry"):
+    tried = st.get("missing_tried") or []
+    if g.get("missing_data") and (not repair or repair.get("kind") == "widen") and int(st.get("missing_retry") or 0) < 2 \
+            and g["missing_data"] not in tried:
         # LLM kết luận thiếu dữ liệu chỉ dựa trên các bảng truy xuất được: tìm thêm bảng theo chính thứ nó nói là thiếu (“doanh
-        # thu”, “doanh số”…) rồi thử lại một lần. Bảng tìm thêm không có gì mới thì mới từ chối
+        # thu”, “doanh số”…) rồi thử lại. Vòng đầu nó có thể gọi tên một phép tính (“tỷ lệ tăng trưởng”) nên tìm hụt, vòng sau mới
+        # gọi đúng dữ liệu cần (“doanh thu”): cho tìm thêm lần hai khi thứ được nói là thiếu đã khác. Không có gì mới thì từ chối
         sl2, added = _widen(st, g["missing_data"])
         if added:
             msg = (f"Lần trước kết luận thiếu “{g['missing_data']}”. Đã nạp thêm các bảng: {', '.join(added)}. Xem kỹ tên bảng, cột và "
                    "mô tả (doanh thu, doanh số thường là tổng tiền của đơn hàng hay hóa đơn) rồi mới kết luận; chỉ đặt "
                    "answerable=false khi thật sự không bảng hay cột nào đo được thứ câu hỏi hỏi.")
-            return {"schema_slice": sl2, "missing_retry": True, "sql": "",
+            return {"schema_slice": sl2, "missing_retry": int(st.get("missing_retry") or 0) + 1, "sql": "",
+                    "missing_tried": tried + [g["missing_data"]],
                     "repair": {"kind": "widen", "rules": ["M00"], "findings": [{"rule": "M00", "message": msg, "fix": None}]},
                     "trace": [{**step, "widened": added}]}
     if g.get("missing_data") or (repair and not (g.get("sql") or "").strip()):
@@ -969,6 +984,16 @@ def n_m12(st: AskState) -> dict:
         gate = execute.explain_gate(st["sql"], params, strict=not metric_path)
     except Exception as e:  # noqa: BLE001
         gate = {"ok": True, "issues": [], "warnings": [f"Không chạy được EXPLAIN: {str(e).splitlines()[0][:120]}"]}
+    if not gate["ok"] and st.get("sql_source") in ("llm", "fix") and st.get("rounds", 0) < config.MAX_FIX_ROUNDS:
+        # SQL do LLM viết quá nặng (truy vấn con tương quan cho từng dòng lưới, tích Đề-các lớn): cho viết lại một vòng thay vì
+        # chặn luôn; cách tính thường giữ được, chỉ đổi cách viết
+        msg = ("SQL bị chặn trước khi chạy vì quá nặng: " + "; ".join(gate["issues"]) + ". Giữ nguyên cách tính và kết quả, viết "
+               "lại cho nhẹ: thay truy vấn con tương quan bằng gộp một lần rồi hàm cửa sổ (SUM(...) OVER (PARTITION BY ... ORDER "
+               "BY ...)) cho số cộng dồn; chỉ CROSS JOIN các tập nhỏ đã gộp (danh sách kỳ, danh sách nhóm), không CROSS JOIN bảng chi "
+               "tiết.")
+        return {"exec_info": {"gate": gate}, "rounds": st.get("rounds", 0) + 1,
+                "repair": {"kind": "logic", "rules": ["E04"], "findings": [{"rule": "E04", "message": msg, "fix": None}]},
+                "trace": [_step("M12 cổng EXPLAIN → viết lại", t0, kind="tool", **gate)]}
     if not gate["ok"]:
         return {"exec_info": {"gate": gate}, "outcome": {"status": "blocked", "answer": {
             "text": "Truy vấn bị chặn trước khi chạy vì quá nặng: " + "; ".join(gate["issues"]), "headline": None}},
@@ -1150,7 +1175,7 @@ def _relative(st: AskState, tm: dict[str, Any]) -> bool:
 def after_m12(st: AskState) -> str:
     if st.get("outcome"):
         return "m14"
-    return "m10" if (st.get("repair") or {}).get("rules") in (["E01"], ["E02"], ["E03"]) else "m13"
+    return "m10" if (st.get("repair") or {}).get("rules") in (["E01"], ["E02"], ["E03"], ["E04"]) else "m13"
 
 
 def n_m13(st: AskState) -> dict:
@@ -1184,6 +1209,7 @@ def n_m13(st: AskState) -> dict:
                                                                  "suggestions": opaque["suggestions"]}},
                     "result": None, "trace": [_step("M13 kết quả chỉ có mã, không có tên", t0, kind="tool")]}
         labels = st.get("col_labels") or {}
+        result, labels = execute.percent_scale(result, labels, st.get("sql") or "")  # “13,33” (SQL nhân 100) → “13,3%”
         dist = execute.distribution(result, labels)
         if dist:
             # câu hỏi phân bố: bảng “khoảng → số dòng”, câu trả lời nói về đại lượng được chia, biểu đồ cột theo thứ tự khoảng
@@ -1539,7 +1565,8 @@ def _load_run(run_id: str | None, database_id: int) -> dict[str, Any] | None:
 def ask(database_id: int, user_id: int | None, question: str, *, context_run_id: str | None = None,
         prev_run_id: str | None = None, metric_id: str | None = None, request_id: str | None = None, persist: bool = True,
         no_cache: bool = False, conversation_id: str | None = None, reference: dict[str, Any] | None = None,
-        thread_id: str | None = None, shown: str | None = None, preface: str | None = None) -> dict[str, Any]:
+        thread_id: str | None = None, shown: str | None = None, preface: str | None = None,
+        basis_run_id: str | None = None) -> dict[str, Any]:
     """context_run_id ("Hỏi tiếp"): nối thread, kế thừa chỉ số/kỳ/bộ lọc. prev_run_id (câu gần nhất trong phiên): chỉ để
     T1 hiểu câu hỏi về kết quả vừa có; không kế thừa gì, nên câu hỏi mới không bị ghép nhầm với câu trước."""
     from lvda.agent.pipeline import _persist
@@ -1553,6 +1580,9 @@ def ask(database_id: int, user_id: int | None, question: str, *, context_run_id:
     perm_group = "engineer" if role == "engineer" else "viewer"
     ctx_run = _load_run(context_run_id, database_id)
     prev = ctx_run or _load_run(prev_run_id, database_id)
+    # lượt mà câu này hỏi tiếp (kể cả khi chạy câu đã viết lại như câu mới): SQL của nó cho M10 giữ cùng cách tính
+    basis_run = _load_run(basis_run_id, database_id) or ctx_run
+    basis = {"question": basis_run["question"], "sql": basis_run["final_sql"]}         if basis_run and basis_run.get("final_sql") and basis_run.get("status") == "answered" else None
     from lvda.rag import cues
 
     # tín hiệu JEV của các bước sau đọc câu này với đúng lượt được nối; câu người dùng gõ (shown) vẫn đọc được
@@ -1576,11 +1606,11 @@ def ask(database_id: int, user_id: int | None, question: str, *, context_run_id:
     init: AskState = {
         "ctx": {"database_id": database_id, "user_id": user_id, "role": role, "perm_group": perm_group,
                 "perm": {"hide_pii": perm_group != "engineer"}, "metric_id": metric_id, "no_cache": no_cache,
-                "settings": get_settings(database_id), "request_id": rid, "prev": prev},
+                "settings": get_settings(database_id), "request_id": rid, "prev": prev, "basis": basis},
         "question_raw": question, "turn_memory": memory or {}, "turn": {}, "reading": None, "time_ctx": {}, "clarify_time": None, "followup": {"mode": "none"},
         "flags": [], "lexicon_hits": [], "raw_hits": {"__reset__": True},
         "exemplar_cands": {"__reset__": True}, "attempts": {"__reset__": True}, "trace": {"__reset__": True},
-        "outcome": {}, "repair": None, "rounds": 0, "sql": "", "sql_source": "", "sql_notes": [], "col_labels": {}, "missing_retry": False, "extra_filters": [],
+        "outcome": {}, "repair": None, "rounds": 0, "sql": "", "sql_source": "", "sql_notes": [], "col_labels": {}, "missing_retry": 0, "missing_tried": [], "extra_filters": [],
         "metric_match": {}, "values": {}, "result": None, "exec_info": {}, "verdict": {}, "schema_slice": {}, "join_plan": {},
         "exemplars": [], "metric_context": "", "candidates": {}, "retrieved": {}, "intent": {}, "cache": {},
     }

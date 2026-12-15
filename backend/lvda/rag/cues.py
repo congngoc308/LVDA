@@ -58,6 +58,8 @@ KIND = {
     "permission": "hỏi về quyền xem dữ liệu: cột nào bị che, nhạy cảm, mình được xem gì",
     "where": "hỏi dữ liệu nằm ở bảng, cột nào, tìm ở đâu",
     "either": "hỏi con số vừa có là cách hiểu A hay cách hiểu B",
+    "about_answer": "hỏi về chính câu trả lời vừa có, không xin số mới: số đó tính trong khoảng thời gian nào, lấy từ đâu, tính "
+                    "thế nào, đơn vị gì, vì sao các số cộng lại không ra tổng hay không ra 100%",
     "time_meaning": "hỏi một mốc thời gian (tháng trước, năm nay) được hiểu là kỳ nào",
 }
 TASK = {
@@ -82,8 +84,9 @@ TASK = {
 FLAGS = {
     "relative": ("Câu hỏi có dùng mốc thời gian tính từ hiện tại không (gần đây, tháng trước, năm nay, hôm qua, dạo này)?",
                  {"true": "có mốc tính từ hiện tại", "false": "không, hoặc chỉ có mốc cụ thể như tháng 3/2024"}),
-    "people": ("Câu có đếm số người không (bao nhiêu khách hàng, số người mua, số người bán), không phải đếm đơn hay giao dịch?",
-               {"true": "đếm số người", "false": "không đếm người"}),
+    "people": ("Câu có đếm số khách hàng hay người giao dịch không (bao nhiêu khách hàng, số người mua, số người bán), không phải "
+               "đếm đơn hay giao dịch? Đếm nhân viên, nhân sự nội bộ thì không tính.",
+               {"true": "đếm khách hàng hay người giao dịch", "false": "không đếm khách hàng hay người giao dịch"}),
     "refers": ("Câu có nhắc tới chính các nhóm vừa xuất hiện ở câu trả lời trước không (bang đó, các danh mục này, những tháng "
                "trên)?", {"true": "có nhắc các nhóm của câu trả lời trước", "false": "không"}),
     "exclude": ("Câu có yêu cầu bỏ bớt, loại trừ một phần dữ liệu không (bỏ đơn hủy, ngoại trừ SP, không tính nhóm X, thay vì …)?",

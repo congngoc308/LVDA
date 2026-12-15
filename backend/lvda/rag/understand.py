@@ -185,7 +185,9 @@ def plan_questions(database_id: int, text: str, *, need_label: bool, kind: str |
     if (kind == "data" or need_label) and tables:
         qs["source"] = _q("choice", "Để trả lời câu hỏi số liệu này, cần lấy dữ liệu chủ yếu từ bảng nào? Ưu tiên bảng chi tiết "
                                     "chính (fct) có đủ cột cần tính; chỉ chọn bảng tổng hợp (agg) khi câu hỏi đúng là số tổng hợp "
-                                    "theo kỳ của bảng đó. Không chắc thì chọn không có.",
+                                    "theo kỳ của bảng đó. Câu hỏi chung về tình hình hoạt động, không nêu số đo cụ thể, thì chọn bảng "
+                                    "giao dịch chính mà các số đo cốt lõi của hoạt động đó được tính từ. Chỉ chọn không có khi "
+                                    "không bảng nào liên quan.",
                           tables | {NONE: "không xác định được bảng"})
     if kind in ENGINEER or (need_label and kind is None):
         # chưa biết loại câu (T1 không đoán được) thì hỏi luôn các trường engineer; T1 đoán là câu số liệu thì bỏ (danh sách
@@ -250,10 +252,10 @@ def top(reading: dict[str, Any] | None, name: str, min_p: float) -> Any:
     return f["value"] if f and f["value"] != NONE and f["p"] >= min_p else None
 
 
-def ranked_names(reading: dict[str, Any] | None, name: str, n: int = 3) -> list[str]:
+def ranked_names(reading: dict[str, Any] | None, name: str, n: int = 3, min_p: float = 0.05) -> list[str]:
     """Các lựa chọn JEV xếp cao (bỏ "không có"), để gợi ý khi phải hỏi lại."""
     f = ((reading or {}).get("fields") or {}).get(name)
-    return [k for k, p in (f or {}).get("ranked", []) if k != NONE and p >= 0.05][:n]
+    return [k for k, p in (f or {}).get("ranked", []) if k != NONE and p >= min_p][:n]
 
 
 def is_none(reading: dict[str, Any] | None, name: str) -> bool:
