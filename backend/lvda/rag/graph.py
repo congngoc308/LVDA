@@ -1538,11 +1538,13 @@ def build_graph(checkpointer=None):
 # ================================================================== điểm vào
 _graph = None
 _pool = None
+_saver = None
 _glock = threading.Lock()
+_pruner = None
 
 
 def get_graph():
-    global _graph, _pool
+    global _graph, _pool, _saver
     if _graph is None:
         with _glock:
             if _graph is None:
@@ -1552,10 +1554,31 @@ def get_graph():
 
                 _pool = ConnectionPool(config.OWNER_DSN, max_size=8, open=True,
                                        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row})
-                saver = PostgresSaver(_pool)
-                saver.setup()
-                _graph = build_graph(saver)
+                _saver = PostgresSaver(_pool)
+                _saver.setup()
+                _graph = build_graph(_saver)
     return _graph
+
+
+def _prune_later(thread_id: str) -> None:
+    """Chỉ giữ checkpoint mới nhất của thread. LangGraph lưu trạng thái sau từng bước của mỗi lượt (vài chục bản mỗi lượt),
+    còn LVDA chỉ đọc bản mới nhất (bộ nhớ của lượt cũ chưa lưu kèm lượt); giữ hết thì bảng checkpoint phình theo số câu hỏi.
+    Chạy nền một luồng, lần lượt từng thread, để không làm chậm câu trả lời và không có hai lần dọn cùng một thread."""
+    global _pruner
+    if _saver is None:
+        return
+    if _pruner is None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        _pruner = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ckpt-prune")
+
+    def run() -> None:
+        try:
+            _saver.prune([thread_id], strategy="keep_latest")
+        except Exception:  # noqa: BLE001 - dọn không được thì để lần sau, không ảnh hưởng câu trả lời
+            log.warning("không dọn được checkpoint của thread %s", thread_id, exc_info=True)
+
+    _pruner.submit(run)
 
 
 def _role(database_id: int, user_id: int | None) -> str:
@@ -1592,7 +1615,8 @@ def ask(database_id: int, user_id: int | None, question: str, *, context_run_id:
     prev = ctx_run or _load_run(prev_run_id, database_id)
     # lượt mà câu này hỏi tiếp (kể cả khi chạy câu đã viết lại như câu mới): SQL của nó cho M10 giữ cùng cách tính
     basis_run = _load_run(basis_run_id, database_id) or ctx_run
-    basis = {"question": basis_run["question"], "sql": basis_run["final_sql"]}         if basis_run and basis_run.get("final_sql") and basis_run.get("status") == "answered" else None
+    basis = ({"question": basis_run["question"], "sql": basis_run["final_sql"]}
+             if basis_run and basis_run.get("final_sql") and basis_run.get("status") == "answered" else None)
     from lvda.rag import cues
 
     # tín hiệu JEV của các bước sau đọc câu này với đúng lượt được nối; câu người dùng gõ (shown) vẫn đọc được
@@ -1625,6 +1649,7 @@ def ask(database_id: int, user_id: int | None, question: str, *, context_run_id:
         "exemplars": [], "metric_context": "", "candidates": {}, "retrieved": {}, "intent": {}, "cache": {},
     }
     final = graph.invoke(init, cfg)
+    _prune_later(thread_id)
     run = _to_run(final, thread_id, rid, t_all)
     run["conversation_id"] = conversation_id
     if isinstance(run.get("interpretation"), dict):

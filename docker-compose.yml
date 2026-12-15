@@ -6,6 +6,10 @@ services:
     build: ./docker/db
     image: lvda-postgres:16-pgvector
     container_name: lvda-db
+    # WAL mặc định giữ tới 1 GB; dữ liệu dev nhỏ nên giới hạn lại cho volume gọn
+    command: ["postgres", "-c", "max_wal_size=64MB", "-c", "min_wal_size=32MB"]
+    # /dev/shm mặc định 64 MB không đủ cho VACUUM FULL, dựng index song song
+    shm_size: 256mb
     environment:
       POSTGRES_DB: lvda
       POSTGRES_USER: lvda
@@ -24,6 +28,7 @@ services:
   demo-pg:
     image: postgres:16-alpine
     container_name: lvda-demo-pg
+    command: ["postgres", "-c", "max_wal_size=64MB", "-c", "min_wal_size=32MB"]
     environment:
       POSTGRES_DB: shop
       POSTGRES_USER: shop
