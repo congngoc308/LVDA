@@ -87,6 +87,7 @@ class AskState(TypedDict, total=False):
     col_labels: dict[str, str]
     missing_retry: int  # số lần đã tìm thêm bảng vì LLM báo thiếu dữ liệu
     missing_tried: list[str]
+    empty_retry: int  # số lần cho viết lại vì LLM trả SQL rỗng mà không nói thiếu gì
     extra_filters: list[str]
     repair: dict[str, Any] | None
     rounds: int
@@ -862,7 +863,9 @@ def _reanchor(st: AskState, sl: dict, cat, src: str | None) -> tuple[dict[str, A
     (đơn hàng tới 26/09 mà “33 tháng gần nhất” tính tới 12/2026). Kỳ cụ thể (tháng 7/2025) không đổi."""
     tc = st.get("time_ctx") or {}
     tm = tc.get("main")
-    if not tm or not tm.get("rel") or not tc.get("anchor"):
+    if not tm or not tm.get("rel") or not tc.get("anchor") or "time_from_basis" in (st.get("flags") or []):
+        # kỳ chép từ lượt được hỏi tiếp là khoảng ngày đã chốt (log 17/12: “62 ngày tới 26/09” bị tính lại thành “61 ngày tới
+        # 08/12” theo bảng khác trong khi câu hiểu là vẫn ghi kỳ cũ)
         return None, None
     table = src if src and src in cat.columns else next((t["table"] for t in sl.get("tables", [])
                                                          if "fct" in t["table"].split(".", 1)[-1].split("_")), None)
@@ -1018,6 +1021,23 @@ def n_m10(st: AskState) -> dict:
         # sửa, rồi chạy với cờ Đỏ như mọi câu hết vòng sửa
         return {"sql": st["sql"], "sql_source": "fix", "sql_notes": list(st.get("sql_notes") or []), "repair": None,
                 "trace": [{**step, "empty_fix": True}]}
+    empty = not (g.get("sql") or "").strip() and not g.get("missing_data")
+    if empty and (not repair or repair.get("kind") == "widen") and not st.get("empty_retry") and _fix_budget_ok(st):
+        # LLM trả SQL rỗng mà không nói thiếu gì (log 17/12: kỳ hỏi nằm ngoài dữ liệu của bảng): cho viết lại một lần kèm kỳ đã
+        # tính; trước đây chuỗi rỗng đi thẳng tới bộ chặn và bị báo “Chỉ cho phép đúng một câu lệnh”
+        tm = (st.get("time_ctx") or {}).get("main") or {}
+        period = f" Kỳ đã tính: {tm['label']} [{tm.get('start')}, {tm.get('end')})." if tm.get("label") else ""
+        msg = ("Lần trước trả SQL rỗng." + period + " Viết một câu SELECT trả lời câu hỏi; nếu không bảng hay cột nào đo được "
+               "thứ được hỏi, hoặc kỳ này không có dữ liệu, thì đặt answerable=false và nói rõ thiếu gì.")
+        return {"sql": "", "empty_retry": 1,
+                "repair": {"kind": "widen", "rules": ["M00"], "findings": [{"rule": "M00", "message": msg, "fix": None}]},
+                "trace": [{**step, "empty_sql": True}]}
+    if empty and st.get("empty_retry"):
+        tm = (st.get("time_ctx") or {}).get("main") or {}
+        text = ("Mình chưa viết được câu SQL cho câu này" + (f" trong kỳ {tm['label']}" if tm.get("label") else "")
+                + ". Bạn nói rõ hơn số liệu cần xem, kỳ hoặc nhóm giúp mình.")
+        return {"sql": "", "sql_source": "none", "repair": None,
+                "outcome": {"status": "refused", "answer": {"text": text, "headline": None}}, "trace": [{**step, "empty_sql": True}]}
     if g.get("missing_data") or (repair and not (g.get("sql") or "").strip()):
         # schema không có dữ liệu cho thứ được hỏi (CAC, lượt truy cập…): nói thẳng, không thay bằng một con số gần giống. Ở vòng
         # sửa cũng vậy: trước đây kết luận này ở vòng sửa để lại SQL rỗng, bộ kiểm báo “Chỉ cho phép đúng một câu lệnh”
@@ -1328,7 +1348,8 @@ def _coverage(st: AskState, result: dict) -> dict:
                 "trace": [_step("M12 kiểm phủ kỳ: kỳ hỏi trước ngày đầu của dữ liệu", t0, kind="tool",
                                 tables={t: str(v[0]) for t, v in early.items()})]}
     tc = st.get("time_ctx") or {}
-    if g and tm and not tc.get("reanchored") and _fix_budget_ok(st) and _relative(st, tm):
+    if g and tm and not tc.get("reanchored") and "time_from_basis" not in (st.get("flags") or []) and _fix_budget_ok(st) \
+            and _relative(st, tm):
         # “2 tháng gần đây”, “mới nhất”: mốc là ngày mới nhất của warehouse, nhưng bảng câu hỏi dùng dừng sớm hơn. Tính lại kỳ
         # theo ngày mới nhất của chính bảng đó rồi viết lại SQL, thay vì trả “không có dữ liệu”
         end = max(g.values())
@@ -1762,9 +1783,24 @@ def _traced(name: str, fn):
     @functools.wraps(fn)
     def run(st):
         obs.node(name)
+        try:
+            if name in ("m5_branch", "m11"):  # đã hiểu câu: tên kết quả thay cho khung chờ trên thẻ
+                obs.notify({"type": "about", **_about(st)}, once="about")
+            elif name == "m12" and (st.get("verdict") or {}).get("verdict"):  # kiểm xong: dấu phán quyết trước khi có số
+                obs.notify({"type": "verdict", "verdict": st["verdict"]["verdict"]}, once="verdict")
+        except Exception:  # noqa: BLE001 - sự kiện giao diện không được làm hỏng lượt hỏi
+            pass
         return fn(st)
 
     return run
+
+
+def _about(st: AskState) -> dict[str, str | None]:
+    """Tên ngắn của kết quả sắp trả (chỉ số chuẩn nếu khớp, không thì câu đã viết lại) và kỳ."""
+    metric = ((st.get("metric_match") or {}).get("metric") or {}) if st.get("sql_source") == "metric" else {}
+    title = metric.get("name_vi") or st.get("rewritten_question") or st.get("question_raw") or ""
+    main = (st.get("time_ctx") or {}).get("main") or {}
+    return {"title": title[:120], "sub": main.get("label") if isinstance(main, dict) else None}
 
 
 def build_graph(checkpointer=None):

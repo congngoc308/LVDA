@@ -1,11 +1,11 @@
-import { History, Loader2, Search, X } from "lucide-react";
+import { Check, ChevronRight, Clock, History, Search, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, apiStream } from "../api";
 import { AnswerCard } from "../components/AnswerCard";
-import { HistoryItem } from "../components/HistoryItem";
+import { HistoryItem, HistoryMenu, historyValue, historyVerdict, RenameBox } from "../components/HistoryItem";
 import { Composer, type ComposerHandle } from "../components/Composer";
-import { cx, ErrorNote, timeAgo } from "../components/ui";
+import { cx, ErrorNote, SignalBars, timeAgo, VERDICT_META, VERDICT_TONE } from "../components/ui";
 import { LLM_CHANGED, useLlmStatus } from "../llmStatus";
 import { useSession } from "../session";
 import type { ConversationLite, MetricLite, Run } from "../types";
@@ -34,20 +34,80 @@ const NEED_KEY = "need-llm-key";
 // giai đoạn backend báo qua /ask/stream (lvda.obs.STAGES): bước đang sáng là bước đang chạy thật, không chạy theo đồng hồ
 const STEPS = ["Hiểu câu hỏi", "Viết SQL", "Kiểm định", "Chạy truy vấn"];
 
-function Pending({ text, initial, step }: { text: string; initial: string; step: number }) {
+const WAITING = ["Đang hiểu câu hỏi", "Đang viết SQL", "Đang kiểm định", "Đang chạy truy vấn"];
+const LONG_S = 30;  // bằng ngân sách một lượt của backend: quá mức này thì báo lâu hơn thường lệ
+const secs = (ms: number) => `${(ms / 1000).toLocaleString("vi-VN", { maximumFractionDigits: 1 })} giây`;
+
+export interface PendingState { text: string; step: number; startedAt: number; stageAt: number[]; about: { title: string; sub?: string | null } | null; verdict: string | null }
+
+/** Thẻ trả lời ở dạng khung chờ ngay khi gửi: thanh bốn đoạn trên mép cho biết đang ở bước nào, tên kết quả hiện khi đã hiểu câu,
+ *  dấu phán quyết bật ra khi kiểm xong (trước khi có số). Tên bước và thời gian từng bước ẩn sau “Xem các bước”. */
+function Pending({ p, initial }: { p: PendingState; initial: string }) {
+  const [now, setNow] = useState(Date.now());
+  const [open, setOpen] = useState(false);
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  const elapsed = now - p.startedAt;
+  const sealed = p.verdict && p.step >= 3;
+  const meta = VERDICT_META[p.verdict ?? ""] ?? VERDICT_META.unchecked;
   return (
     <div className="flex flex-col gap-4" aria-live="polite">
       <div className="flex items-start justify-end gap-3 pb-2 pt-4">
-        <div className="max-w-[70%] rounded-xl bg-raised px-4 py-3 text-[15px] leading-normal">{text}</div>
+        <div className="max-w-[70%] rounded-xl bg-raised px-4 py-3 text-[15px] leading-normal">{p.text}</div>
         <div className="grid size-8 shrink-0 place-items-center rounded-full bg-raised text-[13px] font-semibold" aria-hidden>{initial}</div>
       </div>
-      <div className="flex flex-wrap gap-3 rounded-[14px] border border-dashed border-line-strong bg-surface px-4 py-3.5 text-[12.5px] text-faint">
-        {STEPS.map((s, i) => (
-          <span key={s} className={cx("inline-flex items-center gap-1.5", i <= step && "text-ink-2")}>
-            {i === step ? <Loader2 size={13} className="animate-spin text-accent" /> : <span className={cx("size-1.5 rounded-full", i < step ? "bg-accent" : "bg-line-strong")} />}{s}
-          </span>
-        ))}
-      </div>
+      <article className="lv-rise overflow-hidden rounded-2xl border border-line bg-surface" aria-busy="true">
+        <div className="lv-seg" aria-hidden>
+          {STEPS.map((s, i) => <span key={s} className={i < p.step ? "d" : i === p.step ? "n" : ""}>{i === p.step && <i key={p.step} />}</span>)}
+        </div>
+        <div className="flex items-start gap-3.5 px-5 pt-[18px]">
+          {p.about ? (
+            <div key="about" className="lv-rise flex min-w-0 flex-1 flex-col gap-[3px]">
+              <span className="truncate text-[14.5px] font-semibold" title={p.about.title}>{p.about.title}</span>
+              {p.about.sub && <span className="text-[12.5px] text-faint">{p.about.sub}</span>}
+            </div>
+          ) : (
+            <div className="flex flex-1 flex-col gap-1.5" aria-hidden><span className="lv-sk h-[15px] w-[140px]" /><span className="lv-sk h-[11px] w-[210px]" /></div>
+          )}
+          {sealed ? (
+            <span className={cx("lv-seal-pop inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-current/35 bg-current/10 pl-2.5 pr-3 text-[12px] font-semibold", VERDICT_TONE[p.verdict!] ?? "text-muted")}>
+              <SignalBars verdict={p.verdict} />{meta.label}
+            </span>
+          ) : (
+            <span className="inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-dashed border-accent/40 pl-2.5 pr-3 text-[12px] font-semibold text-accent">
+              <SignalBars scan />{WAITING[p.step] ?? WAITING[0]}
+            </span>
+          )}
+        </div>
+        <div className="flex flex-col gap-3.5 px-5 pb-5 pt-4" aria-hidden>
+          <span className="lv-sk h-11 w-[280px] max-w-full rounded-lg" /><span className="lv-sk h-3 w-[78%]" /><span className="lv-sk h-3 w-1/2" />
+        </div>
+        <div className="flex min-h-[44px] flex-wrap items-center gap-x-3.5 gap-y-2 border-t border-line py-2 pl-5 pr-3 text-[12.5px] text-faint">
+          {elapsed / 1000 > LONG_S ? (
+            <span className="inline-flex items-center gap-2 text-warn"><Clock size={14} />Lâu hơn thường lệ, {p.step >= 3 ? "truy vấn" : "agent"} vẫn đang chạy</span>
+          ) : sealed && (
+            <span className="inline-flex items-center gap-2 text-accent"><SignalBars scan />Đang chạy truy vấn</span>
+          )}
+          <span className="num">{Math.floor(elapsed / 1000)} giây</span>
+          <button onClick={() => setOpen(!open)} aria-expanded={open}
+            className={cx("ml-auto inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2.5 transition-colors hover:bg-hover hover:text-ink", open ? "text-ink" : "text-muted")}>
+            {open ? "Ẩn các bước" : "Xem các bước"}<ChevronRight size={11} strokeWidth={2.5} className={cx("transition-transform", open && "rotate-90")} />
+          </button>
+        </div>
+        {open && (
+          <ol className="flex flex-col border-t border-line-soft px-5 pb-3.5 pt-1.5">
+            {STEPS.map((s, i) => (
+              <li key={s} className={cx("grid grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2.5 py-[7px] text-[13px]",
+                i < p.step ? "text-ink-2" : i === p.step ? "font-medium text-ink" : "text-dim")}>
+                {i < p.step ? <Check size={15} strokeWidth={2.4} className="text-accent" /> : i === p.step ? <SignalBars scan className="text-accent" /> : <span className="h-0.5 w-3 rounded-sm bg-line-strong" />}
+                {s}
+                <span className="num text-[12px] font-normal text-faint">
+                  {i < p.step ? secs((p.stageAt[i + 1] ?? now) - (p.stageAt[i] ?? p.startedAt)) : i === p.step ? "đang chạy" : "chờ"}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </article>
     </div>
   );
 }
@@ -102,8 +162,8 @@ export default function Workbench() {
   const [feed, setFeed] = useState<Run[]>([]);
   // "Phiên mới": mở một cuộc hội thoại trống (không quay về trang đầu)
   const [fresh, setFresh] = useState(false);
-  const [pending, setPending] = useState<string | null>(null);
-  const [stage, setStage] = useState(0);
+  const [pend, setPend] = useState<PendingState | null>(null);
+  const pending = pend?.text ?? null;
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<ConversationLite[]>([]);
   // cuộc hội thoại đang mở: mọi câu gửi kèm id này để bộ nhớ hội thoại biết câu mới nói về lượt nào
@@ -190,8 +250,9 @@ export default function Workbench() {
   const ask = async (text: string, opts: { metricId: string | null; targetRunId?: string }) => {
     if (!db) return;
     setError(null);
-    setPending(text.length > 140 ? text.slice(0, 140) + "…" : text);
-    setStage(0);
+    const started = Date.now();
+    setPend({ text: text.length > 140 ? text.slice(0, 140) + "…" : text, step: 0, startedAt: started, stageAt: [started], about: null, verdict: null });
+
     try {
       const got: { run: Run | null } = { run: null };
       // cả cuộc hội thoại đi kèm: backend tự xác định câu này nói về lượt nào (bộ nhớ hội thoại). Nút “Hỏi tiếp” hay lượt
@@ -200,7 +261,17 @@ export default function Workbench() {
         question: text, conversation_id: conversationId, target_run_id: opts.targetRunId ?? context?.id ?? null,
         metric_id: opts.metricId,
       }, (ev) => {
-        if (ev.type === "stage" && typeof ev.stage === "number") setStage(ev.stage);
+        if (ev.type === "stage" && typeof ev.stage === "number") {
+          const st = ev.stage, at = Date.now();
+          // bước bị bỏ qua (đường chỉ số đi thẳng tới kiểm định) lấy cùng mốc, nên thời gian của nó là 0
+          setPend((p) => p && { ...p, step: st, stageAt: [...p.stageAt, ...Array(Math.max(st + 1 - p.stageAt.length, 0)).fill(at)] });
+        } else if (ev.type === "about" && typeof ev.title === "string" && ev.title) {
+          const about = { title: ev.title, sub: typeof ev.sub === "string" ? ev.sub : null };
+          setPend((p) => p && { ...p, about });
+        } else if (ev.type === "verdict" && typeof ev.verdict === "string") {
+          const verdict = ev.verdict;
+          setPend((p) => p && { ...p, verdict });
+        }
         else if (ev.type === "run") got.run = ev.run as Run;
         else if (ev.type === "error") throw new ApiError(Number(ev.status) || 500, String(ev.message ?? "Có lỗi xảy ra. Thử lại sau."), null);
       });
@@ -221,7 +292,7 @@ export default function Workbench() {
         window.dispatchEvent(new Event(LLM_CHANGED));  // trạng thái LLM trên trang có thể đã cũ
       } else setError(e instanceof ApiError ? e.message : "Không gửi được câu hỏi.");
     } finally {
-      setPending(null);
+      setPend(null);
     }
   };
 
@@ -232,7 +303,7 @@ export default function Workbench() {
   const empty = feed.length === 0 && !pending && !fresh;
 
   const [histQuery, setHistQuery] = useState("");
-  const valueTone = (h: ConversationLite) => (h.status === "held" || h.final_verdict === "red" ? "text-bad" : h.final_verdict === "yellow" ? "text-warn" : h.final_verdict === "green" ? "text-accent" : "text-faint");
+  const [renaming, setRenaming] = useState<string | null>(null);
   const today = new Date().toDateString();
   const groups: { label: string; items: ConversationLite[] }[] = [];
   for (const h of history) {
@@ -258,18 +329,13 @@ export default function Workbench() {
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto pb-1 pt-1">
         {groups.length === 0 && <p className="px-3 py-6 text-center text-[12.5px] text-dim">{histQuery ? "Không có câu nào khớp." : "Chưa có câu hỏi nào."}</p>}
         {groups.map((g) => (
-          <div key={g.label} className="mt-3 flex flex-col">
-            <span className="px-2.5 pb-1.5 pt-0.5 text-[11px] text-dim">{g.label}</span>
+          <div key={g.label} className="mt-2.5 flex flex-col">
+            <span className="px-2.5 pb-1.5 pt-0.5 font-mono text-[11px] font-medium uppercase tracking-[0.07em] text-dim">{g.label}</span>
             {g.items.map((h) => (
               <HistoryItem key={h.id} h={h} active={conversationId === h.id} onChanged={loadHistory}
                 onDeleted={() => { if (conversationId === h.id) newSession(); }}
-                onOpen={() => { setHistoryOpen(false); nav(`/c/${h.id}`); }} meta={
-                <span className="flex items-center gap-2 text-[11px]">
-                  <span className={cx("truncate font-mono", valueTone(h))}>{h.headline ?? (h.status === "held" ? "giữ lại" : "")}</span>
-                  {h.turns > 1 && <span className="shrink-0 text-dim">{h.turns} lượt</span>}
-                  <span className="flex-1" />
-                  <span className="shrink-0 text-dim">{g.label === "Hôm nay" ? timeAgo(h.updated_at) : new Date(h.updated_at).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</span>
-                </span>} />
+                onOpen={() => { setHistoryOpen(false); nav(`/c/${h.id}`); }}
+                time={g.label === "Hôm nay" ? timeAgo(h.updated_at) : new Date(h.updated_at).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })} />
             ))}
           </div>
         ))}
@@ -309,10 +375,14 @@ export default function Workbench() {
   const dot = pending ? "animate-pulse bg-accent ring-accent/15"
     : latest?.status === "held" || latest?.final_verdict === "red" || latest?.final_verdict === "blocked" ? "bg-bad ring-bad/15"
     : latest?.final_verdict === "yellow" ? "bg-warn ring-warn/15" : "bg-accent ring-accent/15";
-  const card = "rounded-xl border border-line bg-surface text-left transition-colors hover:border-edge hover:bg-hover-soft";
+  const card = "lv-rise rounded-xl border border-line bg-surface text-left transition-[border-color,background-color,transform] duration-150 hover:-translate-y-0.5 hover:border-edge hover:bg-sunk";
+  // phiên mới chưa có câu nào: ô hỏi nằm giữa màn hình, không nằm dưới đáy
+  const blank = feed.length === 0 && !pend;
+  const glow = <div aria-hidden className="pointer-events-none absolute -left-[90px] -top-[90px] h-[280px] w-[460px] rounded-full"
+    style={{ background: "radial-gradient(closest-side, color-mix(in oklch, var(--color-accent) 20%, transparent), transparent)" }} />;
   const SectionHead = ({ title, aside }: { title: ReactNode; aside?: ReactNode }) => (
     <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-      <h2 className="whitespace-nowrap text-[16px] font-semibold">{title}</h2>
+      <h2 className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.01em]">{title}</h2>
       {aside && <span className="text-[12px] text-faint">{aside}</span>}
     </div>
   );
@@ -321,53 +391,55 @@ export default function Workbench() {
     <div className="flex h-full flex-col">
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         {empty && (
-          <div className={cx("mx-auto flex max-w-[1320px] flex-col gap-9 px-4 pb-14 pt-10 md:px-8", nothingBelow && "min-h-full justify-center")}>
-            <section className="grid items-end gap-8 [grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr))]">
-              <div className="flex flex-col gap-3">
-                <h1 className="text-pretty text-[32px] font-bold leading-[1.2]">
-                  Hỏi một con số. <span className="text-accent">Mỗi câu trả lời đi kèm phiếu kiểm.</span>
+          <div className={cx("mx-auto flex max-w-[1320px] flex-col gap-[34px] px-4 pb-14 pt-10 md:px-8", nothingBelow && "min-h-full justify-center")}>
+            <section className="relative grid items-end gap-8 [grid-template-columns:repeat(auto-fit,minmax(min(100%,430px),1fr))]">
+              {glow}
+              <div className="relative flex flex-col">
+                <p className="font-mono text-[11px] font-medium uppercase tracking-[0.09em] text-faint">Lineage-verified data agent</p>
+                <h1 className="mt-2.5 text-pretty text-[34px] font-bold leading-[1.18] tracking-[-0.02em]">
+                  Hỏi một con số.<br /><span className="text-accent">Mỗi câu trả lời đi kèm phiếu kiểm.</span>
                 </h1>
-                <p className="text-[14px] text-muted">Agent viết SQL trên {db?.name} và tự kiểm trước khi chạy.</p>
-                <p className="flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-ink-2">
-                  <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-accent" />Xanh: theo chỉ số chuẩn</span>
-                  <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-warn" />Vàng: agent tự viết</span>
-                  <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-bad" />Đỏ: sai luật, số bị ẩn</span>
-                </p>
+                <p className="mt-3 max-w-[430px] text-[14px] text-muted">Agent viết SQL trên {db?.name}, tự kiểm rồi mới chạy.</p>
+                <ul className="mt-[18px] flex flex-wrap gap-x-[22px] gap-y-2.5 text-[13px]">
+                  {([["green", "Xanh", "theo chỉ số chuẩn"], ["yellow", "Vàng", "agent tự viết"], ["red", "Đỏ", "sai luật, số bị ẩn"]] as const).map(([v, name, what]) => (
+                    <li key={v} className={cx("inline-flex items-center gap-2", VERDICT_TONE[v])}><SignalBars verdict={v} /><b className="font-semibold">{name}</b><span className="text-ink-2">{what}</span></li>
+                  ))}
+                </ul>
                 {!db?.sample && certified === 0 && (
-                  <p className="text-[13px] text-faint">
+                  <p className="mt-3 text-[13px] text-faint">
                     Chưa có chỉ số chuẩn nên cao nhất là Vàng.
                     {eng && <> <button onClick={() => nav("/metrics?new=1")} className="text-accent hover:text-accent-2">Thêm chỉ số</button></>}
                   </p>
                 )}
               </div>
-              <div className="flex flex-col gap-2">{composerEl}<ErrorNote>{errorEl}</ErrorNote></div>
+              <div className="relative flex flex-col gap-2">{composerEl}<ErrorNote>{errorEl}</ErrorNote></div>
             </section>
 
-            {examples.length > 0 && <section className="flex flex-col gap-4">
+            {examples.length > 0 && <section className="flex flex-col gap-3.5">
               <SectionHead title="Hỏi số liệu" />
-              <div className="grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(280px,1fr))]">
+              <div className="lv-stag grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(276px,1fr))]">
                 {examples.map(([q, kind, c]) => (
-                  <button key={q} onClick={() => composer.current?.fill(q)} className={cx(card, "group flex min-h-[112px] flex-col gap-[18px] p-[18px]")}>
-                    <span className="flex items-center gap-2 whitespace-nowrap font-mono text-[11px] uppercase tracking-[0.04em] text-faint">
-                      <span className="size-2 rounded-[2px]" style={{ background: c }} aria-hidden />{kind}
+                  <button key={q} onClick={() => composer.current?.fill(q)} className={cx(card, "group flex min-h-[104px] flex-col gap-3.5 p-4")}>
+                    <span className="flex items-center gap-2 whitespace-nowrap font-mono text-[11px] font-medium uppercase tracking-[0.05em] text-faint">
+                      <span className="size-[7px] rounded-[2px]" style={{ background: c }} aria-hidden />{kind}
                     </span>
-                    <span className="flex-1 text-pretty text-[15px] font-medium leading-[1.45]">{q}</span>
+                    <span className="flex-1 text-pretty text-[14.5px] font-medium leading-[1.45]">{q}</span>
                     <span className="text-[12px] text-accent opacity-80 group-hover:opacity-100">Điền câu hỏi →</span>
                   </button>
                 ))}
               </div>
             </section>}
 
-            {sqls.length > 0 && <section className="flex flex-col gap-4">
-              <SectionHead title="Dán SQL để kiểm" />
-              <div className="grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(300px,1fr))]">
+            {sqls.length > 0 && <section className="flex flex-col gap-3.5">
+              <SectionHead title="Dán SQL để kiểm" aside="lỗi thường gặp" />
+              <div className="lv-stag grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(296px,1fr))]">
                 {sqls.map((x) => (
-                  <button key={x.label} onClick={() => composer.current?.fill(x.sql)} className={cx(card, "flex min-w-0 flex-col gap-3 p-[18px]")}>
+                  <button key={x.label} onClick={() => composer.current?.fill(x.sql)} className={cx(card, "flex min-w-0 flex-col gap-[11px] p-4")}>
                     <span className="flex items-center gap-2 text-[12px] font-medium text-bad">
-                      <span className="size-2 rounded-[2px] bg-bad" aria-hidden />{x.tag}
+                      <SignalBars verdict="red" />{x.tag}
                     </span>
-                    <span className="break-words text-pretty text-[15px] font-medium leading-[1.45]">{x.label}</span>
-                    <code className="mt-auto flex w-full flex-col rounded-lg border border-line-soft bg-paper px-3 py-2.5 font-mono text-[12px] leading-[1.6] text-muted">
+                    <span className="break-words text-pretty text-[14.5px] font-medium leading-[1.45]">{x.label}</span>
+                    <code className="mt-auto flex w-full flex-col rounded-lg border border-line-soft bg-paper px-[11px] py-[9px] font-mono text-[11.5px] leading-[1.6] text-muted">
                       {x.sql.split("\n").slice(0, 3).map((l, i) => <span key={i} className="truncate">{l}</span>)}
                     </code>
                   </button>
@@ -378,16 +450,26 @@ export default function Workbench() {
             {recent.length > 0 && (
               <section className="flex flex-col gap-3.5">
                 <SectionHead title="Lịch sử" aside={distinct.length > 8 && <button onClick={() => setShowAll(!showAll)} className="text-accent hover:text-accent-2">{showAll ? "thu gọn" : "xem tất cả"}</button>} />
-                <div className="grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(260px,1fr))]">
-                  {recent.map((h) => (
-                    <button key={h.id} onClick={() => nav(`/c/${h.id}`)} className={cx(card, "flex flex-col gap-2.5 px-4 py-3.5")}>
-                      <span className={cx("line-clamp-2 text-pretty text-[14px] leading-[1.45]", h.input_kind === "sql" && !h.title && "font-mono text-[12.5px]")}>{h.title || h.question}</span>
-                      <span className="mt-auto flex justify-between gap-2 text-[12px] text-dim">
-                        <span className={cx("truncate font-mono font-medium", valueTone(h))}>{h.headline ?? (h.status === "held" ? "giữ lại" : "")}</span>
-                        <span className="whitespace-nowrap">{h.turns > 1 ? `${h.turns} lượt, ` : ""}{timeAgo(h.updated_at)}</span>
-                      </span>
-                    </button>
-                  ))}
+                <div className="lv-stag grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(256px,1fr))]">
+                  {recent.map((h) => {
+                    const v = historyVerdict(h), value = historyValue(h);
+                    return renaming === h.id ? (
+                      <div key={h.id} className={cx(card, "p-2.5")}><RenameBox h={h} onDone={() => setRenaming(null)} onChanged={loadHistory} /></div>
+                    ) : (
+                      <div key={h.id} className={cx(card, "group relative z-0 min-w-0 focus-within:z-20 hover:z-20")}>
+                        <button onClick={() => nav(`/c/${h.id}`)} className="flex h-full w-full flex-col gap-3 py-3.5 pl-[15px] pr-10 text-left">
+                          <span className={cx("line-clamp-2 text-pretty text-[13.5px] leading-[1.45] text-ink", h.input_kind === "sql" && !h.title && "font-mono text-[12.5px]")}>{h.title || h.question}</span>
+                          <span className={cx("mt-auto flex w-full items-center gap-2 text-[12px]", VERDICT_TONE[v ?? ""] ?? "text-faint")}>
+                            {value && <SignalBars verdict={v} />}
+                            <span className="num truncate font-medium">{value}</span>
+                            <span className="flex-1" />
+                            <span className="shrink-0 whitespace-nowrap text-dim">{timeAgo(h.updated_at)}</span>
+                          </span>
+                        </button>
+                        <HistoryMenu h={h} onChanged={loadHistory} onRename={() => setRenaming(h.id)} className="right-2 top-2.5" />
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
             )}
@@ -395,7 +477,7 @@ export default function Workbench() {
         )}
 
         {!empty && (
-          <div className="mx-auto flex max-w-[1020px] flex-col px-4 md:px-8">
+          <div className="mx-auto flex min-h-full max-w-[1020px] flex-col px-4 md:px-8">
             <div className="sticky top-0 z-10 -mx-4 flex items-center justify-between gap-4 border-b border-line bg-paper/95 px-4 py-3 backdrop-blur md:-mx-8 md:px-8">
               <div className="flex min-w-0 items-center gap-3">
                 <span className={cx("size-2 shrink-0 rounded-full ring-4", dot)} aria-hidden />
@@ -415,7 +497,17 @@ export default function Workbench() {
                 )}
               </div>
             </div>
-            <div className="flex flex-col gap-8 pb-10">
+            {blank ? (
+              <div className="flex flex-1 flex-col items-center justify-center pb-[12vh] pt-10">
+                <div className="relative flex w-full max-w-[760px] flex-col gap-5">
+                  {glow}
+                  <h1 className="relative text-center text-[28px] font-bold leading-[1.2] tracking-[-0.02em]">
+                    Hỏi một con số<span className="text-accent">.</span>
+                  </h1>
+                  <div className="relative flex flex-col gap-2">{composerEl}<ErrorNote>{errorEl}</ErrorNote></div>
+                </div>
+              </div>
+            ) : <div className="flex flex-col gap-8 pb-10">
               {feed.map((r) => (
                 <div key={r.id} id={`run-${r.id}`} className="scroll-mt-16">
                   <AnswerCard run={r} bubble onChange={replace} onJump={jump}
@@ -424,14 +516,14 @@ export default function Workbench() {
                     onFollowUp={(run) => { setContext(run); composer.current?.focus(); }} />
                 </div>
               ))}
-              {pending && <Pending text={pending} step={stage} initial={(user?.name ?? "?").slice(0, 1)} />}
+              {pend && <Pending p={pend} initial={(user?.name ?? "?").slice(0, 1)} />}
               <ErrorNote>{errorEl}</ErrorNote>
               <div ref={bottom} />
-            </div>
+            </div>}
           </div>
         )}
       </div>
-      {!empty && (
+      {!empty && !blank && (
         <div className="shrink-0 pb-5 pt-3">
           <div className="mx-auto max-w-[1020px] px-4 md:px-8">{composerEl}</div>
         </div>

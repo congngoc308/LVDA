@@ -1,0 +1,1076 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LVDA: Hỏi &amp; kiểm, mọi trạng thái giao diện</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Token màu lấy nguyên từ frontend/src/index.css (bản tối mặc định, bản sáng khi html[data-theme=light]) */
+:root{
+  --paper:#0c0d15;--sidebar:#0c0d15;--surface:#11121c;--sunk:#161826;--hover:#1d1f2f;--raised:#292c41;
+  --line-soft:#1a1c29;--line:#222437;--line-strong:#2b2e44;--edge:#363a52;--edge-2:#44485f;--edge-focus:#4a4f6e;
+  --ink:#ecedf5;--ink-2:#d0d3e3;--muted:#a3a7c0;--faint:#888daa;--dim:#6e7393;
+  --accent:#5b9bff;--accent-2:#82b4ff;--accent-soft:oklch(0.32 0.08 255);--on-accent:#06142e;
+  --cyan:oklch(0.8 0.13 210);--pink:oklch(0.76 0.16 350);--teal:oklch(0.82 0.105 165);
+  --good:#5b9bff;--good-soft:oklch(0.3 0.08 255);
+  --warn:oklch(0.84 0.15 75);--warn-soft:oklch(0.32 0.07 75);
+  --bad:oklch(0.72 0.17 22);--bad-soft:oklch(0.3 0.08 22);
+  --held:oklch(0.78 0.12 295);--held-soft:oklch(0.28 0.06 295);
+  --hover-soft:#181a28;--panel:#0f101a;
+  --sql-kw:oklch(0.78 0.13 300);--sql-hl:oklch(0.38 0.08 80);--diff-add:oklch(0.28 0.06 255);--diff-del:oklch(0.27 0.06 25);
+  --sans:"IBM Plex Sans",system-ui,"Segoe UI",sans-serif;--mono:"IBM Plex Mono",ui-monospace,Consolas,monospace;
+}
+html[data-theme=light]{
+  --paper:#f5f6fa;--sidebar:#eef0f5;--surface:#fff;--sunk:#eff1f6;--hover:#e6e9f1;--raised:#dadee9;
+  --line-soft:#eceef4;--line:#e0e3ec;--line-strong:#d0d4e0;--edge:#bcc2d3;--edge-2:#a9b0c4;--edge-focus:#9aa2ba;
+  --ink:#11131d;--ink-2:#2a2d3d;--muted:#4a4f66;--faint:#5a5f78;--dim:#646984;
+  --accent:#2257d6;--accent-2:#1a46b0;--accent-soft:#e2eaff;--on-accent:#fff;
+  --good:#2257d6;--good-soft:#e2eaff;--warn:oklch(0.53 0.12 65);--warn-soft:oklch(0.95 0.05 85);
+  --bad:oklch(0.52 0.19 25);--bad-soft:oklch(0.95 0.03 22);--held:oklch(0.5 0.14 295);--held-soft:oklch(0.95 0.03 295);
+  --hover-soft:#f0f2f7;--panel:#fafbfd;--sql-kw:oklch(0.5 0.18 300);--sql-hl:oklch(0.92 0.08 85);
+  --diff-add:#e2eaff;--diff-del:oklch(0.95 0.03 22);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--paper);color:var(--ink);font:13px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+code,.mono{font-family:var(--mono)}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+
+/* ---------- khung tài liệu (không thuộc sản phẩm) ---------- */
+.doc{display:grid;grid-template-columns:260px minmax(0,1fr);min-height:100vh}
+.toc{position:sticky;top:0;height:100vh;overflow:auto;border-right:1px solid var(--line);padding:20px 16px;background:var(--sidebar)}
+.toc h1{font-size:14px;font-weight:600;margin-bottom:4px}
+.toc p{color:var(--faint);font-size:12px;margin-bottom:14px}
+.toc a{display:block;color:var(--muted);text-decoration:none;font-size:12.5px;padding:3px 6px;border-radius:5px}
+.toc a:hover{background:var(--hover);color:var(--ink)}
+.toc .grp{margin:14px 0 4px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--dim)}
+.toc .theme{margin-bottom:10px;height:28px;padding:0 10px;border:1px solid var(--line-strong);border-radius:6px;font-size:12px}
+.main{padding:28px 32px 80px;display:flex;flex-direction:column;gap:44px;min-width:0}
+.sec>h2{font-size:17px;font-weight:600;margin-bottom:4px}
+.sec>p.intro{color:var(--faint);font-size:12.5px;margin-bottom:18px;max-width:900px}
+.frame{border:1px dashed var(--edge);border-radius:12px;margin-bottom:22px;overflow:hidden}
+.frame>.cap{display:flex;gap:10px;align-items:baseline;padding:8px 14px;border-bottom:1px dashed var(--edge);background:var(--sunk);font-size:12px}
+.frame>.cap b{font-family:var(--mono);color:var(--accent);font-weight:500}
+.frame>.cap span{color:var(--faint)}
+.frame>.body{background:var(--paper);padding:0}
+.frame>.body.pad{padding:24px}
+.w1020{max-width:1020px;margin:0 auto;padding:0 32px}
+
+/* ---------- thanh trên cùng (Shell) ---------- */
+.topbar{height:64px;display:flex;align-items:center;gap:20px;border-bottom:1px solid var(--line);background:var(--sidebar);padding:0 24px;white-space:nowrap}
+.logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px}
+.logo i{width:32px;height:32px;border-radius:8px;background:linear-gradient(var(--accent-soft),var(--accent-soft));display:grid;place-items:center;font-style:normal;color:var(--accent);font-family:var(--mono);font-size:13px}
+.nav{display:flex;align-self:stretch;gap:4px;flex:1}
+.nav a{display:flex;align-items:center;padding:0 14px;font-size:14px;font-weight:500;color:var(--faint);border-bottom:2px solid transparent;text-decoration:none}
+.nav a.on{color:var(--ink);border-color:var(--accent)}
+.nav .badge{margin-left:8px;border-radius:4px;background:var(--warn-soft);color:var(--warn);font:600 11px var(--mono);padding:1px 6px}
+.tb-right{display:flex;align-items:center;gap:10px}
+.dbsw,.cfg{height:36px;display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:0 12px;font-size:13px;font-weight:600}
+.cfg{font-weight:500}.cfg.on{border-color:var(--accent)}
+.dot7{width:7px;height:7px;border-radius:50%;background:var(--accent)}
+.vsep{width:1px;height:24px;background:var(--line)}
+.user{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600}
+.avatar{width:30px;height:30px;border-radius:50%;background:var(--edge);display:grid;place-items:center;font-size:13px;font-weight:600}
+
+/* ---------- trang đầu ---------- */
+.home{max-width:1320px;margin:0 auto;padding:40px 32px 56px;display:flex;flex-direction:column;gap:36px}
+.hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:32px;align-items:end}
+.hero h1{font-size:32px;font-weight:700;line-height:1.2}
+.hero h1 span{color:var(--accent)}
+.hero .sub{font-size:14px;color:var(--muted);margin-top:12px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--ink-2);margin-top:12px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:8px;height:8px;border-radius:50%}
+.hint{font-size:13px;color:var(--faint);margin-top:12px}
+.link{color:var(--accent)}
+.shead{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:16px}
+.shead h2{font-size:16px;font-weight:600}
+.shead span{font-size:12px}
+.grid-q{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
+.grid-s{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.grid-h{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--surface);text-align:left}
+.card:hover{border-color:var(--edge);background:var(--hover-soft)}
+.qcard{min-height:112px;display:flex;flex-direction:column;gap:18px;padding:18px}
+.kind{display:flex;align-items:center;gap:8px;font:11px var(--mono);text-transform:uppercase;letter-spacing:.04em;color:var(--faint)}
+.kind i{width:8px;height:8px;border-radius:2px}
+.qtext{flex:1;font-size:15px;font-weight:500;line-height:1.45}
+.qgo{font-size:12px;color:var(--accent);opacity:.8}
+.scard{display:flex;flex-direction:column;gap:12px;padding:18px}
+.stag{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:500;color:var(--bad)}
+.stag i{width:8px;height:8px;border-radius:2px;background:var(--bad)}
+.scode{display:flex;flex-direction:column;border:1px solid var(--line-soft);border-radius:8px;background:var(--paper);padding:10px 12px;font:12px/1.6 var(--mono);color:var(--muted);white-space:nowrap;overflow:hidden}
+.hcard{display:flex;flex-direction:column;gap:10px;padding:14px 16px}
+.hcard .t{font-size:14px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.hcard .m{display:flex;justify-content:space-between;font-size:12px;color:var(--dim)}
+.hcard .v{font-family:var(--mono);font-weight:500}
+.t-acc{color:var(--accent)}.t-warn{color:var(--warn)}.t-bad{color:var(--bad)}.t-faint{color:var(--faint)}.t-dim{color:var(--dim)}.t-muted{color:var(--muted)}.t-ink2{color:var(--ink-2)}.t-held{color:var(--held)}.t-good{color:var(--good)}
+
+/* ---------- ô hỏi (Composer) ---------- */
+.composer{display:flex;flex-direction:column;border:1px solid var(--edge);border-radius:14px;background:var(--surface)}
+.composer.focus{border-color:var(--edge-focus)}
+.cbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;border-bottom:1px solid var(--line);padding:8px 16px;font-size:12.5px}
+.cbar.blocked{border-radius:13px 13px 0 0;border-color:color-mix(in oklch,var(--warn) 30%,transparent);background:var(--warn-soft);color:var(--warn);font-size:13px;padding:10px 16px}
+.chip{border-radius:4px;padding:2px 6px;background:var(--raised);color:var(--ink-2)}
+.chip.acc{background:var(--accent-soft);color:var(--accent);font-weight:500}
+.chip.warn{background:var(--warn-soft);color:var(--warn)}
+.altbtn{height:22px;border:1px solid var(--edge);border-radius:5px;padding:0 8px;color:var(--ink)}
+.cin{display:flex;align-items:flex-start;gap:10px;padding:14px 14px 10px 16px}
+.cin .ta{flex:1;min-height:44px;font-size:14.5px;line-height:1.55;color:var(--ink)}
+.cin .ta.ph{color:var(--dim)}
+.cin .ta.sql{font:13px/1.55 var(--mono);white-space:pre}
+.send{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;background:var(--line);color:var(--dim);flex-shrink:0}
+.send.on{background:var(--accent);color:var(--on-accent)}
+.cfoot{display:flex;justify-content:flex-end;border-top:1px solid var(--line);padding:8px 16px;font-size:11px;color:var(--dim)}
+.sel{border:1px solid var(--line-strong);border-radius:4px;background:var(--surface);padding:1px 4px}
+.err{border:1px solid color-mix(in oklch,var(--bad) 30%,transparent);border-radius:6px;background:var(--bad-soft);color:var(--bad);padding:8px 12px;font-size:13px}
+
+/* ---------- phiên hỏi ---------- */
+.shdr{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid var(--line);padding:12px 0}
+.shdr .l{display:flex;align-items:center;gap:12px;min-width:0}
+.sdot{width:8px;height:8px;border-radius:50%;flex-shrink:0;box-shadow:0 0 0 4px color-mix(in oklch,currentColor 15%,transparent)}
+.sdot.acc{background:var(--accent);color:var(--accent)}.sdot.warn{background:var(--warn);color:var(--warn)}.sdot.bad{background:var(--bad);color:var(--bad)}
+.sdot.pulse{animation:pulse 1.4s infinite}
+@keyframes pulse{50%{opacity:.4}}
+.stitle{font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.iconbtn{width:32px;height:32px;border-radius:6px;display:grid;place-items:center;color:var(--muted)}
+.iconbtn.on{background:var(--hover);color:var(--ink)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 12px;border-radius:6px;font-size:13px;font-weight:500;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink)}
+.btn.sm{height:28px;padding:0 10px;font-size:12.5px}
+.btn.pri{background:var(--accent);color:var(--on-accent);border-color:transparent}
+.btn.ghost{border-color:transparent;background:none;color:var(--ink-2)}
+.feed{display:flex;flex-direction:column;gap:32px;padding-bottom:40px}
+.bubble-row{display:flex;justify-content:flex-end;align-items:flex-start;gap:12px;padding:16px 0 8px}
+.bubble{max-width:70%;border-radius:12px;background:var(--raised);padding:12px 16px;font-size:15px}
+.bubble.sql{font:12.5px/1.6 var(--mono);white-space:pre-wrap}
+.uav{width:32px;height:32px;border-radius:50%;background:var(--raised);display:grid;place-items:center;font-size:13px;font-weight:600;flex-shrink:0}
+.pending{display:flex;flex-wrap:wrap;gap:12px;border:1px dashed var(--line-strong);border-radius:14px;background:var(--surface);padding:14px 16px;font-size:12.5px;color:var(--faint)}
+.pending span{display:inline-flex;align-items:center;gap:6px}
+.pending .on{color:var(--ink-2)}
+.pending i{width:6px;height:6px;border-radius:50%;background:var(--line-strong)}
+.pending i.done{background:var(--accent)}
+.spin{width:13px;height:13px;border-radius:50%;border:2px solid var(--accent);border-right-color:transparent;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* lịch sử thả xuống */
+.hpop{position:absolute;right:0;top:calc(100% + 10px);z-index:5;width:360px;max-height:560px;display:flex;flex-direction:column;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);padding:8px;box-shadow:0 12px 32px rgba(0,0,0,.4)}
+.hsearch{display:flex;align-items:center;gap:8px;height:32px;border:1px solid var(--line);border-radius:6px;padding:0 10px;color:var(--dim);font-size:13px}
+.hgl{padding:2px 10px 6px;font-size:11px;color:var(--dim);margin-top:12px}
+.hitem{position:relative;border-radius:8px;padding:10px 36px 10px 10px;display:flex;flex-direction:column;gap:4px}
+.hitem.on,.hitem:hover{background:var(--hover)}
+.hitem .t{font-size:13px;line-height:1.4;color:var(--ink)}
+.hitem .m{display:flex;gap:8px;font-size:11px;align-items:center}
+.hitem .m .sp{flex:1}
+.hmore{position:absolute;right:6px;top:8px;width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:var(--muted)}
+.hmenu{position:absolute;right:6px;top:40px;z-index:6;width:168px;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:8px;background:var(--raised);padding:4px;box-shadow:0 10px 28px rgba(0,0,0,.45)}
+.hmenu button{text-align:left;border-radius:6px;padding:6px 10px;font-size:13px}
+.hmenu button:hover{background:var(--hover)}
+.hmenu .q{padding:6px 10px;font-size:12.5px;color:var(--muted)}
+.hedit{border-radius:8px;background:var(--hover);padding:8px}
+.hedit div{border:1px solid var(--accent);border-radius:6px;background:var(--surface);padding:6px 8px;font-size:13px}
+
+/* ---------- thẻ trả lời ---------- */
+.acard{overflow:hidden;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+.ahead{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:14px 18px;font-size:13px}
+.lmark{width:20px;height:20px;border-radius:5px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font:600 11px var(--mono)}
+.mname{font-weight:600;color:var(--ink)}
+.mver{border:1px solid var(--line-strong);border-radius:5px;padding:2px 7px;font:500 11px var(--mono);color:var(--muted)}
+.pill{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:2px 8px;font-size:12px;font-weight:500}
+.pill.warn{background:var(--warn-soft);color:var(--warn)}
+.stamp{margin-left:auto;display:inline-flex;align-items:center;gap:8px;height:26px;border:1px solid var(--line-strong);border-radius:6px;padding:0 10px;font-size:12px}
+.stamp .lamp{display:flex;gap:3px}
+.stamp .lamp i{width:6px;height:6px;border-radius:50%;background:var(--line-strong)}
+.stamp b{font-weight:600}
+.stamp.green b,.stamp.green .lit{color:var(--good)}.stamp.yellow b,.stamp.yellow .lit{color:var(--warn)}.stamp.red b,.stamp.red .lit{color:var(--bad)}.stamp.held b,.stamp.held .lit{color:var(--held)}
+.stamp .lit{background:currentColor!important;box-shadow:0 0 6px currentColor}
+.abody{display:flex;flex-direction:column;gap:14px;padding:22px 20px 18px}
+.refrow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:12.5px;color:var(--faint);margin-top:-4px}
+.refbtn{display:inline-flex;align-items:center;gap:6px;max-width:460px;border-radius:6px;background:var(--sunk);padding:2px 8px;color:var(--ink-2)}
+.refbtn b{font:500 11.5px var(--mono);color:var(--accent)}
+.cons{display:inline-flex;align-items:center;gap:4px;border-radius:6px;background:var(--sunk);padding:2px 4px 2px 8px;color:var(--ink-2)}
+.cons button{width:16px;height:16px;border-radius:4px;color:var(--dim);font-size:11px}
+.headline{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.headline .n{font:500 40px/1.1 var(--mono);letter-spacing:-.02em}
+.headline .u{font-size:16px;color:var(--faint)}
+.headline .note{font-size:13px;color:var(--dim)}
+.atext{font-size:14px;line-height:1.6;color:var(--ink-2)}
+.ul{list-style:disc;padding-left:20px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.55;color:var(--ink-2)}
+.ul li::marker{color:var(--faint)}
+.preface{border:1px solid var(--line);border-radius:8px;background:var(--sunk);padding:10px 14px;font-size:13.5px;line-height:1.55;color:var(--ink-2)}
+.redbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;border:1px solid color-mix(in oklch,var(--bad) 30%,transparent);border-radius:6px;background:var(--bad-soft);padding:10px 12px;font-size:13px;color:var(--bad)}
+.redbar span{flex:1;min-width:0}
+.heldbox{border-radius:6px;background:var(--held-soft);color:var(--held);padding:8px 12px;font-size:13px}
+.warnbox{display:flex;gap:8px;align-items:flex-start;border:1px solid color-mix(in oklch,var(--warn) 30%,transparent);border-radius:6px;background:var(--warn-soft);color:var(--warn);padding:8px 12px;font-size:13px}
+.badbox{border-radius:6px;background:var(--bad-soft);color:var(--bad);padding:8px 12px;font-size:13px}
+.smallnote{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--faint)}
+.choice{display:flex;align-items:center;gap:8px;border:1px solid var(--line-strong);border-radius:8px;background:var(--sunk);padding:8px 12px;font-size:13.5px;text-align:left;width:100%}
+.choice.none{border-style:dashed;background:none;color:var(--muted)}
+.opt{border:1px solid var(--line-strong);border-radius:7px;background:var(--sunk);padding:6px 12px;font-size:13px;color:var(--ink)}
+.opts{display:flex;flex-wrap:wrap;gap:8px}
+.quote{font-size:12.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qcode{border-radius:4px;background:var(--sunk);padding:2px 6px;font:12px var(--mono);color:var(--ink-2)}
+.evid{list-style:disc;border-radius:8px;background:var(--paper);padding:10px 14px 10px 28px;font-size:13px;color:var(--ink-2);display:flex;flex-direction:column;gap:4px}
+.toggle{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--ink-2);white-space:nowrap}
+.chev{display:inline-block;width:12px;font-size:10px;color:var(--muted);transition:transform .15s}
+.chev.open{transform:rotate(90deg)}
+.asec{display:flex;flex-direction:column;gap:12px;border-top:1px solid var(--line);padding:14px 18px}
+.asec .row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.alts{margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:var(--faint)}
+.alts button{border:1px solid var(--line-strong);border-radius:7px;background:var(--sunk);padding:5px 10px;font-size:12px;color:var(--ink)}
+.ol{list-style:decimal;border-radius:8px;background:var(--paper);padding:10px 14px 10px 32px;font-size:13px;color:var(--ink-2);display:flex;flex-direction:column;gap:6px}
+.hintbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;border-top:1px solid var(--line);background:color-mix(in oklch,var(--accent-soft) 40%,transparent);padding:10px 18px;font-size:13px}
+.hintbar span{flex:1;min-width:0;color:var(--ink-2)}
+.afoot{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;border-top:1px solid var(--line);padding:10px 18px}
+.att{display:flex;flex-wrap:wrap;align-items:center;gap:10px;list-style:none}
+.att button{display:flex;align-items:center;gap:6px;white-space:nowrap;border:1px solid var(--raised);border-radius:5px;padding:3px 8px;font-size:12px;color:var(--faint)}
+.att button.on{border-color:var(--edge-2);color:var(--ink)}
+.att i{width:6px;height:6px;border-radius:50%}
+.arrow{color:var(--dim)}
+.ftools{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--faint)}
+.usage{display:flex;gap:12px;margin-right:4px;font:11.5px var(--mono);color:var(--dim);white-space:nowrap}
+.ib{width:30px;height:30px;border-radius:6px;display:grid;place-items:center;color:var(--muted)}
+.ib:hover{background:var(--hover)}
+.checks{border-top:1px solid var(--line);background:var(--panel)}
+.tabs{display:flex;flex-wrap:wrap;align-items:center;gap:4px;border-bottom:1px solid var(--line);padding:0 10px}
+.tabs button{height:36px;padding:0 8px;font-size:13px;color:var(--faint);white-space:nowrap}
+.tabs button.on{color:var(--ink);box-shadow:inset 0 -2px 0 var(--accent)}
+.tabs .el{margin-left:auto;font-size:12px;color:var(--dim);padding-right:6px}
+.tpanel{padding:6px 16px 12px}
+.tpanel.p4{padding:16px}
+.frow{display:grid;grid-template-columns:72px 48px minmax(0,1fr);gap:12px;align-items:baseline;border-bottom:1px solid var(--line-soft);padding:10px 0;font-size:13px;color:var(--ink-2)}
+.frow:last-child{border-bottom:0}
+.frow .k{font-size:12px}.frow .c{font:12px var(--mono);color:var(--muted)}
+.frow code{display:block;width:fit-content;max-width:100%;margin-top:6px;border-radius:4px;background:var(--paper);padding:2px 6px;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sql{position:relative;border:1px solid var(--line);border-radius:6px;background:var(--paper)}
+.sql pre{padding:12px 0;font:12.5px/1.7 var(--mono);color:var(--ink-2);overflow:auto;white-space:normal}
+.sql pre div{display:flex;padding:0 12px;white-space:pre}
+.sql pre div .g{width:16px;margin-right:12px;text-align:right;color:var(--faint);flex-shrink:0}
+.sql .kw{color:var(--sql-kw)}.sql .str{color:var(--warn)}.sql .fn{color:var(--cyan)}.sql .hl{background:var(--sql-hl);border-radius:2px}
+.sql .add{background:var(--diff-add)}.sql .del{background:var(--diff-del);text-decoration:line-through;text-decoration-color:color-mix(in oklch,var(--bad) 50%,transparent)}
+.sql .copy{position:absolute;right:8px;top:8px;border:1px solid var(--line-strong);border-radius:4px;background:var(--surface);padding:2px 6px;font-size:11.5px;color:var(--muted)}
+.trace-h{display:flex;flex-wrap:wrap;gap:4px 16px;border-bottom:1px solid var(--line-soft);padding:4px 0 10px;font-size:12px;color:var(--faint)}
+.trace-h b{font-weight:400;color:var(--ink-2);font-family:var(--mono)}
+.trow{display:grid;grid-template-columns:24px minmax(0,1fr) 70px;gap:12px;border-bottom:1px solid var(--line-soft);padding:9px 0;font-size:13px}
+.trow .i{font:11.5px var(--mono);color:var(--dim)}.trow .s{color:var(--ink-2)}.trow .s em{font-style:normal;color:var(--faint)}.trow .ms{text-align:right;font-size:12px;color:var(--faint)}
+.lg{display:flex;align-items:center;gap:14px;overflow-x:auto;padding:4px 0}
+.lg .col{display:flex;flex-direction:column;gap:8px;min-width:150px}
+.lg .col h4{font-size:11px;font-weight:500;text-transform:uppercase;letter-spacing:.05em;color:var(--faint)}
+.node{border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);padding:6px 10px;font:11.5px var(--mono);color:var(--ink-2)}
+.node.acc{border-color:var(--accent);color:var(--accent)}
+.node.bad{border-color:var(--bad);color:var(--bad)}
+.node.res{border-color:var(--accent);background:var(--accent-soft);color:var(--ink);font-family:var(--sans);font-size:12.5px}
+.lg .ar{color:var(--dim)}
+.glegend{display:flex;gap:16px;font-size:11.5px;color:var(--faint);margin-top:12px}
+.glegend span{display:inline-flex;align-items:center;gap:6px}
+.glegend i{width:14px;height:2px;background:var(--line-strong)}
+
+/* bảng kết quả */
+table.res{width:100%;border-collapse:collapse;font:13px var(--mono)}
+table.res th{text-align:left;font:400 12px var(--sans);color:var(--dim);padding:10px 16px 10px 0;border-bottom:1px solid var(--line);white-space:nowrap}
+table.res th.r,table.res td.r{text-align:right}
+table.res td{padding:12px 16px 12px 0;border-bottom:1px solid var(--line-soft);white-space:nowrap}
+table.res tr:last-child td{border-bottom:0}
+.bar{display:flex;height:4px;border-radius:2px;background:var(--line);overflow:hidden;width:160px}
+.bar i{background:var(--accent);border-radius:2px}
+.tlinks{display:flex;gap:16px;font-size:12.5px}
+
+/* biểu đồ */
+.chart{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:16px 18px}
+.chart .k{display:flex;justify-content:space-between;font:11px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.chart .k span:last-child{text-transform:none;letter-spacing:0}
+.chart h3{font-size:14px;font-weight:600;margin:4px 0 8px}
+.chart svg{width:100%;height:auto;display:block}
+.chart text{font-family:var(--mono);font-size:11px;fill:var(--faint)}
+.skel{height:236px;display:flex;flex-direction:column;gap:12px;border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:16px 18px}
+.skel span{border-radius:4px;background:var(--line);animation:pulse 1.4s infinite}
+.skel .bars{display:flex;align-items:flex-end;gap:10px;flex:1;margin-top:8px}
+.skel .bars span{flex:1;border-radius:4px 4px 0 0}
+
+/* ngăn kéo cấu hình */
+.drawer-wrap{position:relative;height:420px;overflow:hidden;background:var(--paper)}
+.drawer-wrap .scrim{position:absolute;inset:0;background:rgba(5,6,8,.6)}
+.drawer{position:absolute;top:0;right:0;bottom:0;width:min(820px,90%);border-left:1px solid var(--line-strong);background:var(--surface);display:flex;flex-direction:column}
+.drawer .dh{display:flex;align-items:flex-end;gap:24px;border-bottom:1px solid var(--line);padding:0 16px 0 28px}
+.drawer .dh b{padding:18px 0 16px;font-size:14px;font-weight:600}
+.drawer .dh .tabs{border:0;padding:0;flex:1}
+.drawer .note{border-bottom:1px solid var(--line);background:var(--sunk);padding:8px 28px;font-size:12.5px;color:var(--faint)}
+.drawer .ph{flex:1;display:grid;place-items:center;color:var(--dim);font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="doc">
+
+<nav class="toc">
+  <h1>Hỏi &amp; kiểm</h1>
+  <p>Mọi trạng thái của trang hỏi đáp LVDA, dựng tĩnh để thiết kế lại. Dữ liệu là ví dụ.</p>
+  <button class="theme" onclick="document.documentElement.dataset.theme=document.documentElement.dataset.theme==='light'?'':'light'">Đổi nền sáng / tối</button>
+  <div class="grp">Khung</div>
+  <a href="#shell">A. Thanh trên cùng</a>
+  <div class="grp">Trang đầu</div>
+  <a href="#home-full">B1. Đủ nội dung</a>
+  <a href="#home-nocert">B2. Database chưa có chỉ số</a>
+  <a href="#home-empty">B3. Không có gì bên dưới</a>
+  <a href="#home-nokey">B4. Chưa cắm khóa LLM</a>
+  <div class="grp">Ô hỏi</div>
+  <a href="#composer">C1–C10. Các trạng thái ô hỏi</a>
+  <div class="grp">Phiên hỏi</div>
+  <a href="#session">D. Thanh phiên, lịch sử</a>
+  <a href="#pending">E. Đang xử lý</a>
+  <div class="grp">Thẻ trả lời</div>
+  <a href="#ans-green">F1. Xanh, một con số</a>
+  <a href="#ans-chart">F2. Vàng, có biểu đồ</a>
+  <a href="#ans-table">F3. Vàng, bảng nhiều dòng</a>
+  <a href="#ans-red">F4. Đỏ, số bị ẩn</a>
+  <a href="#ans-red-open">F5. Đỏ, đã bấm xem</a>
+  <a href="#ans-follow">F6. Câu hỏi tiếp</a>
+  <a href="#ans-held">F7. Giữ lại</a>
+  <a href="#ans-blocked">F8. Bị chặn</a>
+  <a href="#ans-error">F9. Lỗi</a>
+  <a href="#ans-refused">F10. Hỏi lại cho rõ</a>
+  <a href="#ans-def">F11. Định nghĩa chỉ số</a>
+  <a href="#ans-replied">F12. Trả lời bằng chữ</a>
+  <a href="#ans-sql">F13. Dán SQL để kiểm</a>
+  <a href="#ans-misc">F14. Các mảnh phụ</a>
+  <div class="grp">Phiếu kiểm</div>
+  <a href="#checks">G. Lineage, Phát hiện, SQL, Trace</a>
+  <div class="grp">Khác</div>
+  <a href="#config">H. Ngăn Chỉ số &amp; cấu hình</a>
+</nav>
+
+<main class="main">
+
+<!-- ======================= A ======================= -->
+<section class="sec" id="shell">
+  <h2>A. Thanh trên cùng</h2>
+  <p class="intro">Có ở mọi trang. Tab "Hỏi &amp; kiểm" đang chọn. Nút "Chỉ số &amp; cấu hình" mở ngăn kéo ở mục H.</p>
+  <div class="frame"><div class="cap"><b>A1</b><span>bình thường</span></div><div class="body">
+    <div class="topbar">
+      <div class="logo"><i>L</i>LVDA</div>
+      <div class="nav"><a class="on" href="#">Hỏi &amp; kiểm</a><a href="#">Đánh giá</a><a href="#">Dữ liệu</a><a href="#">Chia sẻ &amp; nhật ký</a></div>
+      <div class="tb-right">
+        <div class="dbsw"><span class="dot7"></span>dwhtest</div>
+        <div class="cfg">☰ Chỉ số &amp; cấu hình</div>
+        <span class="vsep"></span>
+        <div class="user"><span class="avatar">M</span>Minh ▾</div>
+      </div>
+    </div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>A2</b><span>có câu chờ duyệt ở Đánh giá, nguồn đang lỗi, ngăn cấu hình đang mở</span></div><div class="body">
+    <div class="topbar">
+      <div class="logo"><i>L</i>LVDA</div>
+      <div class="nav"><a class="on" href="#">Hỏi &amp; kiểm</a><a href="#">Đánh giá<span class="badge">3</span></a><a href="#">Dữ liệu</a><a href="#">Chia sẻ &amp; nhật ký</a></div>
+      <div class="tb-right">
+        <div class="dbsw"><span class="mono t-warn" style="font-size:11px">2</span>Olist <span class="t-faint" style="font-weight:400;font-size:12px">(Thương mại điện tử)</span></div>
+        <div class="cfg on">☰ Chỉ số &amp; cấu hình</div>
+        <span class="vsep"></span>
+        <div class="user"><span class="avatar">L</span>Lan ▾</div>
+      </div>
+    </div>
+  </div></div>
+</section>
+
+<!-- ======================= B ======================= -->
+<section class="sec" id="home-full">
+  <h2>B1. Trang đầu, đủ nội dung</h2>
+  <p class="intro">Chưa mở cuộc hội thoại nào. Có câu hỏi mẫu, SQL mẫu để kiểm và lịch sử (8 thẻ, quá 8 thì có "xem tất cả").</p>
+  <div class="frame"><div class="cap"><b>B1</b><span>database mẫu Olist</span></div><div class="body">
+    <div class="home">
+      <section class="hero">
+        <div>
+          <h1>Hỏi một con số. <span>Mỗi câu trả lời đi kèm phiếu kiểm.</span></h1>
+          <p class="sub">Agent viết SQL trên Olist (Thương mại điện tử) và tự kiểm trước khi chạy.</p>
+          <p class="legend"><span><i style="background:var(--accent)"></i>Xanh: theo chỉ số chuẩn</span><span><i style="background:var(--warn)"></i>Vàng: agent tự viết</span><span><i style="background:var(--bad)"></i>Đỏ: sai luật, số bị ẩn</span></p>
+        </div>
+        <div class="composer">
+          <div class="cin"><div class="ta ph">Hỏi một con số, ví dụ “Doanh thu tháng 3/2018 là bao nhiêu?”, hoặc dán một câu SQL để kiểm</div><div class="send">↑</div></div>
+          <div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng, / để gõ</div>
+        </div>
+      </section>
+      <section>
+        <div class="shead"><h2>Hỏi số liệu</h2></div>
+        <div class="grid-q">
+          <button class="card qcard"><span class="kind"><i style="background:var(--accent)"></i>Doanh thu</span><span class="qtext">Doanh thu tháng 3/2018 là bao nhiêu?</span><span class="qgo">Điền câu hỏi →</span></button>
+          <button class="card qcard"><span class="kind"><i style="background:var(--cyan)"></i>Doanh thu</span><span class="qtext">Doanh thu theo loại thanh toán năm 2017</span><span class="qgo">Điền câu hỏi →</span></button>
+          <button class="card qcard"><span class="kind"><i style="background:var(--warn)"></i>Khách hàng</span><span class="qtext">Số khách hàng theo bang quý 2/2018</span><span class="qgo">Điền câu hỏi →</span></button>
+          <button class="card qcard"><span class="kind"><i style="background:var(--bad)"></i>Vận hành</span><span class="qtext">Tỉ lệ giao trễ theo tháng năm 2018</span><span class="qgo">Điền câu hỏi →</span></button>
+          <button class="card qcard"><span class="kind"><i style="background:var(--warn)"></i>Đánh giá</span><span class="qtext">Điểm đánh giá trung bình</span><span class="qgo">Điền câu hỏi →</span></button>
+          <button class="card qcard"><span class="kind"><i style="background:var(--pink)"></i>Lineage</span><span class="qtext">Doanh thu gộp lấy từ đâu?</span><span class="qgo">Điền câu hỏi →</span></button>
+        </div>
+      </section>
+      <section>
+        <div class="shead"><h2>Dán SQL để kiểm</h2></div>
+        <div class="grid-s">
+          <button class="card scard"><span class="stag"><i></i>Nhân dòng do join</span><span class="qtext">Join nhân dòng</span><code class="scode"><span>SELECT p.payment_type, SUM(i.price + i.freight_value) AS gmv</span><span>FROM mart.fct_order_items i</span><span>JOIN mart.fct_orders o ON o.order_id = i.order_id</span></code></button>
+          <button class="card scard"><span class="stag"><i></i>Sai khóa thực thể</span><span class="qtext">Đếm sai khóa khách</span><code class="scode"><span>SELECT o.customer_state, COUNT(DISTINCT o.customer_id) AS customers</span><span>FROM mart.fct_orders o</span><span>GROUP BY o.customer_state</span></code></button>
+          <button class="card scard"><span class="stag"><i></i>Đường join chưa khai báo</span><span class="qtext">Join theo mã vùng</span><code class="scode"><span>SELECT g.state, COUNT(*) AS n</span><span>FROM mart.dim_customers c</span><span>JOIN mart.dim_geolocation g ON g.zip_code_prefix = c.zip_code_prefix</span></code></button>
+        </div>
+      </section>
+      <section>
+        <div class="shead"><h2>Lịch sử</h2><span><a class="link">xem tất cả</a></span></div>
+        <div class="grid-h">
+          <button class="card hcard"><span class="t">Doanh thu gộp tháng 7/2018</span><span class="m"><span class="v t-acc">1.067.221,05 BRL</span><span>vừa xong</span></span></button>
+          <button class="card hcard"><span class="t">doanh thu các quý trong năm nay như nào</span><span class="m"><span class="v t-warn">6.691.260,96</span><span>3 lượt, 5 phút trước</span></span></button>
+          <button class="card hcard"><span class="t">tồn kho theo miền trong năm nay</span><span class="m"><span class="v t-bad">22.726.059,49</span><span>4 lượt, 2 giờ trước</span></span></button>
+          <button class="card hcard"><span class="t">Tên khách mua nhiều nhất</span><span class="m"><span class="v t-bad">giữ lại</span><span>hôm qua</span></span></button>
+          <button class="card hcard"><span class="t" style="font:12.5px var(--mono)">SELECT o.customer_state, COUNT(DISTINCT o.customer_id) FROM mart.fct_orders o GROUP BY 1</span><span class="m"><span class="v t-bad">27 dòng</span><span>15/12/2026</span></span></button>
+          <button class="card hcard"><span class="t">vì sao doanh thu tháng 9 giảm</span><span class="m"><span class="v t-faint"></span><span>2 lượt, 14/12/2026</span></span></button>
+        </div>
+      </section>
+    </div>
+  </div></div>
+</section>
+
+<section class="sec" id="home-nocert">
+  <h2>B2. Database riêng chưa có chỉ số chuẩn</h2>
+  <p class="intro">Câu mẫu và SQL mẫu dựng từ schema của chính database. Có dòng báo "cao nhất là Vàng"; engineer thấy thêm nút "Thêm chỉ số".</p>
+  <div class="frame"><div class="cap"><b>B2</b><span>engineer, database dwhtest</span></div><div class="body">
+    <div class="home" style="padding-bottom:28px">
+      <section class="hero">
+        <div>
+          <h1>Hỏi một con số. <span>Mỗi câu trả lời đi kèm phiếu kiểm.</span></h1>
+          <p class="sub">Agent viết SQL trên dwhtest và tự kiểm trước khi chạy.</p>
+          <p class="legend"><span><i style="background:var(--accent)"></i>Xanh: theo chỉ số chuẩn</span><span><i style="background:var(--warn)"></i>Vàng: agent tự viết</span><span><i style="background:var(--bad)"></i>Đỏ: sai luật, số bị ẩn</span></p>
+          <p class="hint">Chưa có chỉ số chuẩn nên cao nhất là Vàng. <a class="link">Thêm chỉ số</a></p>
+        </div>
+        <div class="composer"><div class="cin"><div class="ta ph">Hỏi một con số, ví dụ “Doanh thu theo tháng năm 2026”, hoặc dán một câu SQL để kiểm</div><div class="send">↑</div></div><div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng, / để gõ</div></div>
+      </section>
+      <section>
+        <div class="shead"><h2>Hỏi số liệu</h2></div>
+        <div class="grid-q">
+          <button class="card qcard"><span class="kind"><i style="background:var(--cyan)"></i>Tổng hợp</span><span class="qtext">Doanh thu theo tháng năm 2026</span><span class="qgo">Điền câu hỏi →</span></button>
+          <button class="card qcard"><span class="kind"><i style="background:var(--warn)"></i>Xếp hạng</span><span class="qtext">10 cửa hàng có doanh thu cao nhất quý 3/2026</span><span class="qgo">Điền câu hỏi →</span></button>
+          <button class="card qcard"><span class="kind"><i style="background:var(--teal)"></i>Đếm</span><span class="qtext">Số đơn hàng theo trạng thái</span><span class="qgo">Điền câu hỏi →</span></button>
+        </div>
+      </section>
+    </div>
+  </div></div>
+</section>
+
+<section class="sec" id="home-empty">
+  <h2>B3. Trang đầu không có gì bên dưới</h2>
+  <p class="intro">Database mới, chưa có câu mẫu, chưa hỏi lần nào. Phần trên căn giữa theo chiều dọc.</p>
+  <div class="frame"><div class="cap"><b>B3</b><span>trống</span></div><div class="body">
+    <div class="home" style="min-height:360px;justify-content:center">
+      <section class="hero">
+        <div>
+          <h1>Hỏi một con số. <span>Mỗi câu trả lời đi kèm phiếu kiểm.</span></h1>
+          <p class="sub">Agent viết SQL trên Kho bán lẻ và tự kiểm trước khi chạy.</p>
+          <p class="legend"><span><i style="background:var(--accent)"></i>Xanh: theo chỉ số chuẩn</span><span><i style="background:var(--warn)"></i>Vàng: agent tự viết</span><span><i style="background:var(--bad)"></i>Đỏ: sai luật, số bị ẩn</span></p>
+          <p class="hint">Chưa có chỉ số chuẩn nên cao nhất là Vàng.</p>
+        </div>
+        <div class="composer"><div class="cin"><div class="ta ph">Hỏi một con số, hoặc dán một câu SQL để kiểm</div><div class="send">↑</div></div><div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng, / để gõ</div></div>
+      </section>
+    </div>
+  </div></div>
+</section>
+
+<section class="sec" id="home-nokey">
+  <h2>B4. Chưa cắm API key LLM</h2>
+  <p class="intro">Ô hỏi bị khóa với câu hỏi (dán SQL vẫn gửi được). Nếu vẫn gửi và server báo thiếu khóa thì hiện lỗi dưới ô hỏi.</p>
+  <div class="frame"><div class="cap"><b>B4</b><span>engineer thấy nút "Cắm khóa"; viewer chỉ thấy câu báo</span></div><div class="body pad">
+    <div style="max-width:620px;display:flex;flex-direction:column;gap:8px">
+      <div class="composer">
+        <div class="cbar blocked">Chưa cắm API key LLM nên chưa hỏi được, chỉ dán SQL để kiểm. <a class="link">Cắm khóa</a></div>
+        <div class="cin"><div class="ta">doanh thu tháng này</div><div class="send">↑</div></div>
+        <div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng, / để gõ</div>
+      </div>
+      <div class="err">Chưa cắm API key LLM cho database này. <a class="link" style="font-weight:500">Cắm khóa ngay →</a></div>
+    </div>
+  </div></div>
+</section>
+
+<!-- ======================= C ======================= -->
+<section class="sec" id="composer">
+  <h2>C. Ô hỏi</h2>
+  <p class="intro">Khi gõ, ô hỏi xem trước cách agent hiểu câu (sau 220 ms). Dán câu bắt đầu bằng SELECT/WITH thì chuyển sang chế độ kiểm SQL.</p>
+  <div class="frame"><div class="cap"><b>C1</b><span>trống, ở cuối phiên đang mở</span></div><div class="body pad">
+    <div class="composer"><div class="cin"><div class="ta ph">Hỏi tiếp, hoặc dán một câu SQL để kiểm</div><div class="send">↑</div></div><div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng</div></div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>C2</b><span>khớp chỉ số chuẩn: chip đầu là chỉ số, sau là kỳ, nhóm</span></div><div class="body pad">
+    <div class="composer focus"><div class="cbar"><span class="t-faint">Hiểu là</span><span class="chip acc">Doanh thu gộp</span><span class="chip">tháng 3/2018</span><span class="chip">theo bang</span></div>
+    <div class="cin"><div class="ta">doanh thu tháng 3/2018 theo bang</div><div class="send on">↑</div></div><div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng</div></div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>C3</b><span>từ dễ nhầm: gợi ý chỉ số khác; C3b sau khi chọn tay</span></div><div class="body pad" style="display:flex;flex-direction:column;gap:14px">
+    <div class="composer focus"><div class="cbar"><span class="t-faint">Hiểu là</span><span class="chip acc">Doanh thu gộp</span><span class="chip">năm 2018</span><span style="display:flex;flex-wrap:wrap;align-items:center;gap:6px" class="t-faint">“doanh thu” cũng có thể là <button class="altbtn">Doanh thu sản phẩm</button><button class="altbtn">Doanh thu thuần</button></span></div>
+    <div class="cin"><div class="ta">doanh thu năm 2018</div><div class="send on">↑</div></div><div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng</div></div>
+    <div class="composer focus"><div class="cbar"><span class="t-faint">Hiểu là</span><span class="chip acc">Doanh thu sản phẩm</span><span class="chip">năm 2018</span><a class="t-faint" style="text-decoration:underline">bỏ chọn tay</a></div>
+    <div class="cin"><div class="ta">doanh thu năm 2018</div><div class="send on">↑</div></div><div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng</div></div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>C4</b><span>chưa có chỉ số chuẩn: agent tự viết SQL</span></div><div class="body pad">
+    <div class="composer focus"><div class="cbar"><span class="t-faint">Hiểu là</span><span class="chip warn">chưa có chỉ số chuẩn</span><span class="chip">quý 1–3/2026</span><span class="t-warn">sẽ viết SQL riêng, tối đa Vàng</span></div>
+    <div class="cin"><div class="ta">doanh thu các quý trong năm nay như nào</div><div class="send on">↑</div></div><div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng</div></div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>C5</b><span>chỉ số chưa chứng nhận; C5b hỏi định nghĩa</span></div><div class="body pad" style="display:flex;flex-direction:column;gap:14px">
+    <div class="composer focus"><div class="cbar"><span class="t-faint">Hiểu là</span><span class="chip acc">Tỉ lệ giao trễ</span><span class="chip">năm 2018</span><span class="t-warn">chỉ số chưa chứng nhận</span></div>
+    <div class="cin"><div class="ta">tỉ lệ giao trễ năm 2018</div><div class="send on">↑</div></div><div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng</div></div>
+    <div class="composer focus"><div class="cbar"><span class="t-faint">Hiểu là</span><span class="chip acc">Doanh thu gộp</span><span class="t-faint">hỏi định nghĩa</span></div>
+    <div class="cin"><div class="ta">doanh thu gộp tính thế nào</div><div class="send on">↑</div></div><div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng</div></div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>C6</b><span>ngoài phạm vi dữ liệu</span></div><div class="body pad">
+    <div class="composer focus"><div class="cbar"><span class="t-warn">Chưa khớp chỉ số nào. Thử: Doanh thu gộp, Số đơn hàng, Điểm đánh giá trung bình</span></div>
+    <div class="cin"><div class="ta">thời tiết hôm nay</div><div class="send on">↑</div></div><div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng</div></div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>C7</b><span>dán SQL: chữ mono, chọn chỉ số để so, gửi bằng Ctrl+Enter</span></div><div class="body pad">
+    <div class="composer focus"><div class="cbar"><span class="t-acc" style="font-weight:500">⟨/⟩ Kiểm SQL</span><span class="t-faint">so với</span><span class="sel">chỉ số tự nhận ra ▾</span></div>
+    <div class="cin"><div class="ta sql">SELECT p.payment_type, SUM(i.price + i.freight_value) AS gmv
+FROM mart.fct_order_items i
+JOIN mart.fct_orders o ON o.order_id = i.order_id
+JOIN mart.fct_payments p ON p.order_id = o.order_id
+GROUP BY p.payment_type</div><div class="send on">↑</div></div><div class="cfoot">Ctrl+Enter để kiểm</div></div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>C8</b><span>bấm "Hỏi tiếp" trên một thẻ: ô hỏi gắn lượt đó</span></div><div class="body pad">
+    <div class="composer focus"><div class="cbar"><span class="chip" style="display:inline-flex;gap:4px">↳ Hỏi tiếp: <span style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Doanh thu gộp tháng 7/2018</span> ✕</span><span class="t-faint">Hiểu là</span><span class="chip acc">Doanh thu gộp</span><span class="chip">tháng 7/2018</span><span class="chip">theo bang</span></div>
+    <div class="cin"><div class="ta">chia theo bang</div><div class="send on">↑</div></div><div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng</div></div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>C9</b><span>đang chờ câu trả lời: nút gửi tắt</span></div><div class="body pad">
+    <div class="composer"><div class="cin"><div class="ta">còn theo miền thì sao</div><div class="send">↑</div></div><div class="cfoot">Enter để gửi, Shift+Enter để xuống dòng</div></div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>C10</b><span>gửi lỗi (mạng, server): hiện dưới phiên</span></div><div class="body pad">
+    <div class="err">Không gửi được câu hỏi.</div>
+  </div></div>
+</section>
+
+<!-- ======================= D ======================= -->
+<section class="sec" id="session">
+  <h2>D. Thanh phiên và lịch sử</h2>
+  <p class="intro">Thanh dính trên cùng của phiên: chấm màu theo câu trả lời mới nhất (nhấp nháy khi đang chờ), tên phiên lấy theo câu đầu tiên hoặc tên đã đặt.</p>
+  <div class="frame"><div class="cap"><b>D1</b><span>bốn màu chấm: đang chờ, Xanh, Vàng, Đỏ/Giữ lại/Chặn</span></div><div class="body"><div class="w1020">
+    <div class="shdr"><div class="l"><span class="sdot acc pulse"></span><span class="stitle">doanh thu các quý trong năm nay như nào</span></div><div style="display:flex;gap:8px"><span class="iconbtn">⟲</span><button class="btn">Phiên mới</button></div></div>
+    <div class="shdr"><div class="l"><span class="sdot acc"></span><span class="stitle">Doanh thu gộp tháng 7/2018</span></div><div style="display:flex;gap:8px"><span class="iconbtn">⟲</span><button class="btn">Phiên mới</button></div></div>
+    <div class="shdr"><div class="l"><span class="sdot warn"></span><span class="stitle">doanh thu casc quys trong namw nay nhuw naof</span></div><div style="display:flex;gap:8px"><span class="iconbtn">⟲</span><button class="btn">Phiên mới</button></div></div>
+    <div class="shdr"><div class="l"><span class="sdot bad"></span><span class="stitle">Báo cáo tồn kho theo miền (đã đặt tên)</span></div><div style="display:flex;gap:8px"><span class="iconbtn">⟲</span><button class="btn">Phiên mới</button></div></div>
+  </div></div></div>
+  <div class="frame"><div class="cap"><b>D2</b><span>bảng lịch sử mở: tìm, nhóm Đã ghim / Hôm nay / theo ngày, mục đang mở tô nền</span></div><div class="body"><div class="w1020" style="height:600px">
+    <div class="shdr"><div class="l"><span class="sdot warn"></span><span class="stitle">doanh thu các quý trong năm nay như nào</span></div>
+      <div style="display:flex;gap:8px;position:relative"><span class="iconbtn on">⟲</span><button class="btn">Phiên mới</button>
+        <div class="hpop">
+          <div class="hsearch">⌕ Tìm câu hỏi</div>
+          <div class="hgl">Đã ghim</div>
+          <div class="hitem"><span class="t">Doanh thu gộp theo tháng 2018</span><span class="m"><span class="mono t-acc">12 dòng</span><span class="t-dim">4 lượt</span><span class="sp"></span><span class="t-dim">09:12</span></span></div>
+          <div class="hgl">Hôm nay</div>
+          <div class="hitem on"><span class="t">doanh thu các quý trong năm nay như nào</span><span class="m"><span class="mono t-warn">6.691.260,96</span><span class="t-dim">3 lượt</span><span class="sp"></span><span class="t-dim">vừa xong</span></span><span class="hmore">⋯</span></div>
+          <div class="hitem"><span class="t">tồn kho theo miền trong năm nay</span><span class="m"><span class="mono t-bad">22.726.059,49</span><span class="t-dim">4 lượt</span><span class="sp"></span><span class="t-dim">2 giờ trước</span></span></div>
+          <div class="hitem"><span class="t">Tên khách mua nhiều nhất</span><span class="m"><span class="mono t-bad">giữ lại</span><span class="sp"></span><span class="t-dim">3 giờ trước</span></span></div>
+          <div class="hgl">15/12/2026</div>
+          <div class="hitem"><span class="t" style="font:12px var(--mono)">SELECT o.customer_state, COUNT(DISTINCT o.customer_id) FROM mart.fct_orders o GROUP BY 1</span><span class="m"><span class="mono t-bad">27 dòng</span><span class="sp"></span><span class="t-dim">16:40</span></span></div>
+        </div>
+      </div></div>
+  </div></div></div>
+  <div class="frame"><div class="cap"><b>D3</b><span>menu ⋯ của một mục; xác nhận xóa; đang sửa tên; không có kết quả; chưa có gì</span></div><div class="body pad" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:24px;align-items:start">
+    <div style="position:relative;height:200px;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:8px">
+      <div class="hitem on"><span class="t">doanh thu các quý trong năm nay</span><span class="m"><span class="mono t-warn">6.691.260,96</span><span class="sp"></span><span class="t-dim">vừa xong</span></span><span class="hmore" style="background:var(--line)">⋯</span>
+        <div class="hmenu"><button>Sửa tên</button><button>Ghim</button><button class="t-bad">Xóa</button></div></div>
+    </div>
+    <div style="position:relative;height:200px;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:8px">
+      <div class="hitem on"><span class="t">doanh thu các quý trong năm nay</span><span class="m"><span class="mono t-warn">6.691.260,96</span><span class="sp"></span><span class="t-dim">vừa xong</span></span><span class="hmore" style="background:var(--line)">⋯</span>
+        <div class="hmenu"><span class="q">Xóa cả cuộc hội thoại này?</span><button class="t-bad">Xóa</button><button>Hủy</button></div></div>
+    </div>
+    <div style="border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:8px">
+      <div class="hedit"><div>Doanh thu theo quý 2026|</div></div>
+    </div>
+    <div style="border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:8px">
+      <div class="hsearch" style="color:var(--ink)">⌕ lợi nhuận</div>
+      <p style="padding:24px 12px;text-align:center;font-size:12.5px" class="t-dim">Không có câu nào khớp.</p>
+    </div>
+    <div style="border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:8px">
+      <div class="hsearch">⌕ Tìm câu hỏi</div>
+      <p style="padding:24px 12px;text-align:center;font-size:12.5px" class="t-dim">Chưa có câu hỏi nào.</p>
+    </div>
+  </div></div>
+</section>
+
+<!-- ======================= E ======================= -->
+<section class="sec" id="pending">
+  <h2>E. Đang xử lý</h2>
+  <p class="intro">Bong bóng câu hỏi hiện ngay, bên dưới là bốn bước. Bước sáng là bước backend đang chạy thật (không chạy theo đồng hồ). Thường mất 10–30 giây.</p>
+  <div class="frame"><div class="cap"><b>E1–E4</b><span>bước 0 đến bước 3</span></div><div class="body"><div class="w1020" style="display:flex;flex-direction:column;gap:20px;padding-top:8px;padding-bottom:24px">
+    <div class="bubble-row"><div class="bubble">doanh thu các quý trong năm nay như nào</div><span class="uav">M</span></div>
+    <div class="pending"><span class="on"><span class="spin"></span>Hiểu câu hỏi</span><span><i></i>Viết SQL</span><span><i></i>Kiểm định</span><span><i></i>Chạy truy vấn</span></div>
+    <div class="pending"><span class="on"><i class="done"></i>Hiểu câu hỏi</span><span class="on"><span class="spin"></span>Viết SQL</span><span><i></i>Kiểm định</span><span><i></i>Chạy truy vấn</span></div>
+    <div class="pending"><span class="on"><i class="done"></i>Hiểu câu hỏi</span><span class="on"><i class="done"></i>Viết SQL</span><span class="on"><span class="spin"></span>Kiểm định</span><span><i></i>Chạy truy vấn</span></div>
+    <div class="pending"><span class="on"><i class="done"></i>Hiểu câu hỏi</span><span class="on"><i class="done"></i>Viết SQL</span><span class="on"><i class="done"></i>Kiểm định</span><span class="on"><span class="spin"></span>Chạy truy vấn</span></div>
+  </div></div></div>
+</section>
+
+<!-- ======================= F ======================= -->
+<section class="sec" id="ans-green">
+  <h2>F1. Xanh: trả lời theo chỉ số chuẩn, một con số</h2>
+  <p class="intro">Con số to màu theo phán quyết, đơn vị in nhỏ. Phiếu kiểm thu gọn với câu Xanh. Có dòng đối chiếu với SQL chuẩn. Chân thẻ: các lần thử, model và thời gian, Hỏi tiếp, Tải CSV, đúng/sai.</p>
+  <div class="frame"><div class="cap"><b>F1</b><span>answered, green</span></div><div class="body"><div class="w1020" style="padding-bottom:24px">
+    <div class="bubble-row"><div class="bubble">Doanh thu gộp tháng 7/2018</div><span class="uav">M</span></div>
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Trả lời theo</span><span class="mname">Doanh thu gộp</span><span class="mver">gmv v3</span><span class="t-dim">vừa xong</span>
+        <span class="stamp green"><span class="lamp"><i></i><i></i><i class="lit"></i></span><b>Xanh</b></span></header>
+      <div class="abody">
+        <div class="headline"><span class="n t-acc">1.067.221,05</span><span class="u">BRL</span><span class="note">đơn đã giao</span></div>
+        <p class="atext">Doanh thu gộp tháng 7/2018, tính trên đơn đã giao.</p>
+        <p class="smallnote t-good" style="color:var(--good)">⚖ Đối chiếu với SQL chuẩn cùng bộ lọc: khớp (1 nhóm).</p>
+      </div>
+      <div class="asec"><div class="row"><button class="toggle"><span class="chev">▶</span>Giả định</button></div></div>
+      <footer class="afoot"><button class="toggle"><span class="chev">▶</span>Phiếu kiểm</button>
+        <ol class="att"><li><button class="on"><i style="background:var(--good)"></i>Lần 0: SQL chuẩn, Xanh</button></li></ol>
+        <div class="ftools"><span class="usage"><span>không gọi LLM</span><span>412 ms</span></span><span class="ib" title="Hỏi tiếp">↩</span><span class="ib" title="Tải CSV">⤓</span><span class="ib" title="Số này đúng">👍︎</span><span class="ib" title="Số này sai">👎︎</span></div></footer>
+    </article>
+  </div></div></div>
+</section>
+
+<section class="sec" id="ans-chart">
+  <h2>F2. Vàng: agent tự viết SQL, có biểu đồ</h2>
+  <p class="intro">Giống ảnh chụp hiện tại. Có biểu đồ thì bảng gập lại ("Xem bảng"). Câu Vàng mở sẵn phiếu kiểm. F2b: khung chờ trong 1–2 giây khi đang chọn biểu đồ.</p>
+  <div class="frame"><div class="cap"><b>F2</b><span>answered, yellow, cột so sánh; Giả định đang mở</span></div><div class="body"><div class="w1020" style="padding-bottom:24px">
+    <div class="bubble-row"><div class="bubble">doanh thu casc quys trong namw nay nhuw naof</div><span class="uav">M</span></div>
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Chưa có chỉ số chuẩn</span><span class="t-dim">vừa xong</span>
+        <span class="stamp yellow"><span class="lamp"><i></i><i class="lit"></i><i></i></span><b>Vàng</b></span></header>
+      <div class="abody">
+        <p class="smallnote" style="margin-top:-4px">Hiểu là: <span class="t-ink2">doanh thu từng quý năm 2026</span></p>
+        <p class="atext">Q3/2026: doanh thu 2.229.980,29 (−0,9% so với Q2/2026); số đơn 444 (−3,1% so với Q2/2026). Cả 3 kỳ từ Q1/2026 đến Q3/2026: doanh thu 6.691.260,96; số đơn 1.344.</p>
+        <div class="chart">
+          <div class="k"><span>So sánh</span><span>năm 2026</span></div>
+          <h3>Doanh thu theo các quý năm 2026</h3>
+          <svg viewBox="0 0 800 280">
+            <g stroke="var(--line)"><line x1="50" x2="790" y1="20" y2="20"/><line x1="50" x2="790" y1="96" y2="96"/><line x1="50" x2="790" y1="172" y2="172"/><line x1="50" x2="790" y1="248" y2="248" stroke="var(--line-strong)"/></g>
+            <text x="40" y="24" text-anchor="end">3 tr</text><text x="40" y="100" text-anchor="end">2 tr</text><text x="40" y="176" text-anchor="end">1 tr</text><text x="40" y="252" text-anchor="end">0</text>
+            <rect x="140" y="80" width="72" height="168" rx="3" fill="var(--accent)" opacity=".55"/><rect x="390" y="77" width="72" height="171" rx="3" fill="var(--accent)"/><rect x="640" y="79" width="72" height="169" rx="3" fill="var(--accent)" opacity=".55"/>
+            <text x="176" y="70" text-anchor="middle" style="fill:var(--muted);font-size:13px">2.211.047,91</text><text x="426" y="67" text-anchor="middle" style="fill:var(--ink);font-size:13px">2.250.232,76</text><text x="676" y="69" text-anchor="middle" style="fill:var(--muted);font-size:13px">2.229.980,29</text>
+            <text x="176" y="272" text-anchor="middle">Q1/2026</text><text x="426" y="272" text-anchor="middle" style="fill:var(--ink);font-weight:600">Q2/2026</text><text x="676" y="272" text-anchor="middle">Q3/2026</text>
+          </svg>
+        </div>
+        <button class="link" style="width:fit-content;font-size:12.5px">Xem bảng</button>
+      </div>
+      <div class="asec"><div class="row"><button class="toggle"><span class="chev open">▶</span>Giả định</button></div>
+        <ol class="ol"><li>“Năm nay” là năm 2026; dữ liệu mới nhất đến 24/09/2026 nên Q3 chưa đủ tháng.</li><li>Doanh thu là tổng order_total của đơn Hoàn tất, Đã thanh toán, Đang giao.</li><li>Quý tính theo ngày đặt hàng (ordered_at).</li></ol></div>
+      <footer class="afoot"><button class="toggle"><span class="chev open">▶</span>Phiếu kiểm</button>
+        <ol class="att"><li><button class="on"><i style="background:var(--warn)"></i>Lần 0: LLM viết, Vàng</button></li></ol>
+        <div class="ftools"><span class="usage"><span>gemini-3.1-flash-lite</span><span>14.380 ms</span></span><span class="ib">⤓</span><span class="ib">👍︎</span><span class="ib">👎︎</span></div></footer>
+      <section class="checks">
+        <div class="tabs"><button>Lineage</button><button class="on">Phát hiện (2 ghi chú)</button><button>SQL</button><button>Trace</button><span class="el">kiểm trong 912 ms</span></div>
+        <div class="tpanel">
+          <div class="frow"><span class="k t-muted">Ghi chú</span><span class="c">I03</span><div>Không có định nghĩa chỉ số chuẩn để so; chỉ áp các luật chung.</div></div>
+          <div class="frow"><span class="k t-muted">Ghi chú</span><span class="c">I05</span><div>Kỳ hiện tại chưa hết (dữ liệu đến 24/09/2026).</div></div>
+        </div>
+      </section>
+    </article>
+  </div></div></div>
+  <div class="frame"><div class="cap"><b>F2b</b><span>đang chọn biểu đồ (charts_pending)</span></div><div class="body pad"><div class="skel"><span style="height:10px;width:96px"></span><span style="height:14px;width:224px"></span><div class="bars"><span style="height:42%"></span><span style="height:64%"></span><span style="height:52%"></span><span style="height:78%"></span><span style="height:60%"></span><span style="height:88%"></span><span style="height:70%"></span></div></div></div></div>
+  <div class="frame"><div class="cap"><b>F2c</b><span>biểu đồ đường (xu hướng nhiều tháng), hai biểu đồ thì xếp hai cột</span></div><div class="body pad">
+    <div class="chart"><div class="k"><span>Xu hướng</span><span>1/2024–9/2026</span></div><h3>Giá trị tồn kho theo tháng</h3>
+      <svg viewBox="0 0 800 220"><g stroke="var(--line)"><line x1="50" x2="790" y1="20" y2="20"/><line x1="50" x2="790" y1="100" y2="100"/><line x1="50" x2="790" y1="180" y2="180" stroke="var(--line-strong)"/></g>
+      <text x="40" y="24" text-anchor="end">1,6 tr</text><text x="40" y="104" text-anchor="end">1,4 tr</text><text x="40" y="184" text-anchor="end">1,2 tr</text>
+      <polyline fill="none" stroke="var(--accent)" stroke-width="2" points="60,26 82,74 104,40 126,52 148,44 170,50 192,44 214,46 236,58 258,62 280,55 302,70 324,66 346,72 368,64 390,80 412,76 434,84 456,78 478,90 500,86 522,92 544,96 566,90 588,100 610,98 632,108 654,104 676,112 698,110 720,118 742,114 764,124"/>
+      <circle cx="60" cy="26" r="4" fill="var(--accent)"/><circle cx="764" cy="124" r="4" fill="var(--accent)"/>
+      <text x="60" y="204">1/2024</text><text x="400" y="204" text-anchor="middle">5/2025</text><text x="764" y="204" text-anchor="end">9/2026</text></svg></div>
+  </div></div>
+</section>
+
+<section class="sec" id="ans-table">
+  <h2>F3. Vàng: bảng nhiều dòng, không có biểu đồ</h2>
+  <p class="intro">Bảng hiện luôn, có thanh nhỏ ở cột cuối. Quá 12 dòng thì có "Xem đủ … dòng". Khi có biểu đồ mà người dùng bấm "Xem bảng" thì có thêm "Ẩn bảng".</p>
+  <div class="frame"><div class="cap"><b>F3</b><span>answered, yellow, bảng</span></div><div class="body"><div class="w1020" style="padding-bottom:24px">
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Chưa có chỉ số chuẩn</span><span class="t-dim">2 phút trước</span><span class="stamp yellow"><span class="lamp"><i></i><i class="lit"></i><i></i></span><b>Vàng</b></span></header>
+      <div class="abody">
+        <p class="atext">Doanh thu quý 3/2026 của 40 cửa hàng; cao nhất là CH Quận 1 (182.430,50), thấp nhất CH Đà Lạt (12.904,10).</p>
+        <table class="res"><thead><tr><th>Cửa hàng</th><th>Miền</th><th class="r">Doanh thu</th><th></th></tr></thead><tbody>
+          <tr><td>CH Quận 1</td><td>Miền Nam</td><td class="r num">182.430,50</td><td><span class="bar"><i style="width:100%"></i></span></td></tr>
+          <tr><td>CH Hoàn Kiếm</td><td>Miền Bắc</td><td class="r num">171.002,18</td><td><span class="bar"><i style="width:94%"></i></span></td></tr>
+          <tr><td>CH Hải Châu</td><td>Miền Trung</td><td class="r num">120.390,00</td><td><span class="bar"><i style="width:66%"></i></span></td></tr>
+          <tr><td>CH Cầu Giấy</td><td>Miền Bắc</td><td class="r num">98.214,77</td><td><span class="bar"><i style="width:54%"></i></span></td></tr>
+          <tr><td>CH Đà Lạt</td><td>Miền Nam</td><td class="r num">12.904,10</td><td><span class="bar"><i style="width:7%"></i></span></td></tr>
+        </tbody></table>
+        <div class="tlinks"><a class="link">Xem đủ 40 dòng</a><a class="t-faint">Ẩn bảng</a></div>
+      </div>
+      <footer class="afoot"><button class="toggle"><span class="chev">▶</span>Phiếu kiểm</button><ol class="att"><li><button class="on"><i style="background:var(--warn)"></i>Lần 0: LLM viết, Vàng</button></li></ol>
+        <div class="ftools"><span class="usage"><span>gemini-3.1-flash-lite</span><span>9.120 ms</span></span><span class="ib">⤓</span><span style="padding-left:4px">Bạn đánh dấu: đúng</span></div></footer>
+    </article>
+  </div></div></div>
+</section>
+
+<section class="sec" id="ans-red">
+  <h2>F4. Đỏ: hết vòng sửa vẫn sai luật, số bị ẩn</h2>
+  <p class="intro">Không hiện số cho tới khi bấm "Vẫn xem kết quả", để không ai chụp lại con số mà chưa đọc cảnh báo. Phiếu kiểm mở sẵn ở tab Phát hiện. Các lần thử nối bằng mũi tên.</p>
+  <div class="frame"><div class="cap"><b>F4</b><span>answered, red, chưa bấm xem</span></div><div class="body"><div class="w1020" style="padding-bottom:24px">
+    <div class="bubble-row"><div class="bubble">thế xét theo phân bố miền thì s</div><span class="uav">M</span></div>
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Chưa có chỉ số chuẩn</span><span class="t-dim">vừa xong</span><span class="stamp red"><span class="lamp"><i class="lit"></i><i></i><i></i></span><b>Đỏ</b></span></header>
+      <div class="abody">
+        <div class="refrow"><span>↳</span><span>Nối với</span><button class="refbtn"><b>#2</b>hàng tồn kho thay đổi thế nào qua các tháng</button><span class="t-dim">hỏi tiếp</span><button class="t-dim" style="margin-left:auto;font-size:12px">Hỏi như câu mới</button></div>
+        <p class="smallnote">Hiểu là: <span class="t-ink2">hàng tồn kho thay đổi thế nào qua từng tháng chia theo miền</span></p>
+        <div class="redbar">⚠<span>Câu SQL vẫn vi phạm luật kiểm định sau khi tự sửa nên con số dễ sai. Lý do ở phần Phát hiện bên dưới.</span><button class="btn sm">Vẫn xem kết quả</button></div>
+      </div>
+      <div class="asec"><div class="row"><button class="toggle"><span class="chev">▶</span>Giả định</button></div></div>
+      <footer class="afoot"><button class="toggle"><span class="chev open">▶</span>Phiếu kiểm</button>
+        <ol class="att"><li><button><i style="background:var(--bad)"></i>Lần 0: LLM viết, Đỏ <span class="mono t-bad">V05</span></button></li><li class="arrow">→</li><li><button class="on"><i style="background:var(--bad)"></i>Lần 1: Tự sửa, Đỏ <span class="mono t-bad">V05</span></button></li></ol>
+        <div class="ftools"><span class="usage"><span>gemini-3.1-flash-lite</span><span>29.337 ms</span></span><span class="ib">⤓</span><span class="ib">👍︎</span><span class="ib">👎︎</span></div></footer>
+      <section class="checks">
+        <div class="tabs"><button>Lineage</button><button class="on">Phát hiện (1 lỗi, 1 ghi chú)</button><button>SQL</button><button>Trace</button><span class="el">kiểm trong 840 ms</span></div>
+        <div class="tpanel">
+          <div class="frow"><span class="k t-bad">Cao</span><span class="c">V05</span><div><span style="color:var(--ink)">Nhân dòng do join.</span> Tổng hợp trên inv_agg_stock_snapshot_monthly sau khi join merch_fct_listing: một dòng khớp nhiều dòng listing, nên bị đếm lặp.<code>JOIN src_43.merch_fct_listing AS l ON p.id = l.product_id</code></div></div>
+          <div class="frow"><span class="k t-warn">Lưu ý</span><span class="c">—</span><div>Bảng tồn kho theo tháng không có cột kho, nên không nối thẳng được sang miền.</div></div>
+          <div class="frow"><span class="k t-muted">Ghi chú</span><span class="c">I03</span><div>Không có định nghĩa chỉ số chuẩn để so; chỉ áp các luật chung.</div></div>
+        </div>
+      </section>
+    </article>
+  </div></div></div>
+</section>
+
+<section class="sec" id="ans-red-open">
+  <h2>F5. Đỏ, đã bấm "Vẫn xem kết quả"</h2>
+  <p class="intro">Thanh cảnh báo giữ nguyên, nút bấm biến mất, con số màu đỏ.</p>
+  <div class="frame"><div class="cap"><b>F5</b><span>answered, red, đã mở</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px">
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Chưa có chỉ số chuẩn</span><span class="t-dim">vừa xong</span><span class="stamp red"><span class="lamp"><i class="lit"></i><i></i><i></i></span><b>Đỏ</b></span></header>
+      <div class="abody">
+        <div class="redbar">⚠<span>Câu SQL vẫn vi phạm luật kiểm định sau khi tự sửa nên con số dễ sai. Lý do ở phần Phát hiện bên dưới.</span></div>
+        <p class="atext">Tổng giá trị tồn kho của 3 miền. Các miền khá đều, từ 16.248.773,25 đến 22.726.059,49; cao nhất là Miền Bắc (22.726.059,49).</p>
+        <table class="res"><thead><tr><th style="width:100%">Miền</th><th class="r">Tổng giá trị tồn kho</th><th></th></tr></thead><tbody>
+          <tr><td>Miền Bắc</td><td class="r num t-bad">22.726.059,49</td><td><span class="bar"><i style="width:100%;background:var(--bad)"></i></span></td></tr>
+          <tr><td>Miền Nam</td><td class="r num t-bad">22.114.682,45</td><td><span class="bar"><i style="width:97%;background:var(--bad)"></i></span></td></tr>
+          <tr><td>Miền Trung</td><td class="r num t-bad">16.248.773,25</td><td><span class="bar"><i style="width:71%;background:var(--bad)"></i></span></td></tr>
+        </tbody></table>
+      </div>
+      <footer class="afoot"><button class="toggle"><span class="chev">▶</span>Phiếu kiểm</button><ol class="att"><li><button class="on"><i style="background:var(--bad)"></i>Lần 0: LLM viết, Đỏ <span class="mono t-bad">V05</span></button></li></ol>
+        <div class="ftools"><span class="usage"><span>gemini-3.1-flash-lite</span><span>60.906 ms</span></span><span class="ib">⤓</span><span class="ib">👍︎</span><span class="ib">👎︎</span></div></footer>
+    </article>
+  </div></div></div>
+</section>
+
+<section class="sec" id="ans-follow">
+  <h2>F6. Câu hỏi tiếp trong cuộc hội thoại</h2>
+  <p class="intro">Dòng "Nối với #n" cho biết câu này dựa vào lượt nào (bấm để cuộn tới, lượt đó nháy sáng). Có thể nối nhiều lượt. "Đang áp" là ràng buộc giữ suốt cuộc hội thoại, bấm ✕ để bỏ cho các câu sau. "Hiểu là" là câu đã viết lại đầy đủ. Khung xám là lời dẫn khi câu hỏi kèm nhận xét về câu trước.</p>
+  <div class="frame"><div class="cap"><b>F6</b><span>answered, green, có tham chiếu, ràng buộc, lời dẫn, gợi ý chỉ số khác</span></div><div class="body"><div class="w1020" style="padding-bottom:24px">
+    <div class="bubble-row"><div class="bubble">số trước sai rồi, chỉ tính đơn đã giao thôi, còn theo bang thì sao</div><span class="uav">M</span></div>
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Trả lời theo</span><span class="mname">Doanh thu gộp</span><span class="mver">gmv v3</span><span class="t-dim">nối tiếp câu trước</span><span class="t-dim">vừa xong</span><span class="stamp green"><span class="lamp"><i></i><i></i><i class="lit"></i></span><b>Xanh</b></span></header>
+      <div class="abody">
+        <div class="refrow"><span>Đang áp</span><span class="cons">đơn đã giao <button>✕</button></span><span class="cons">năm 2018 <button>✕</button></span></div>
+        <div class="refrow"><span>↳</span><span>Nối với</span><button class="refbtn"><b>#1</b>Doanh thu gộp năm 2018</button><button class="refbtn" style="max-width:260px"><b>#3</b>chỉ tính đơn đã giao</button><span class="t-dim">sửa ý</span><button class="t-dim" style="margin-left:auto;font-size:12px">Hỏi như câu mới</button></div>
+        <p class="smallnote">Hiểu là: <span class="t-ink2">Doanh thu gộp năm 2018 của đơn đã giao, chia theo bang</span></p>
+        <p class="preface">Đúng, lượt #1 tính cả đơn đã hủy. Lần này chỉ tính đơn đã giao.</p>
+        <p class="atext">Doanh thu gộp năm 2018 của 27 bang; SP dẫn đầu với 3.120.442,10 BRL.</p>
+        <div class="chart"><div class="k"><span>Xếp hạng</span><span>năm 2018</span></div><h3>Doanh thu gộp theo bang</h3>
+          <svg viewBox="0 0 800 150"><g font-size="11">
+            <text x="40" y="22" text-anchor="end">SP</text><rect x="50" y="10" width="700" height="16" rx="3" fill="var(--accent)"/>
+            <text x="40" y="52" text-anchor="end">RJ</text><rect x="50" y="40" width="290" height="16" rx="3" fill="var(--accent)" opacity=".7"/>
+            <text x="40" y="82" text-anchor="end">MG</text><rect x="50" y="70" width="250" height="16" rx="3" fill="var(--accent)" opacity=".7"/>
+            <text x="40" y="112" text-anchor="end">RS</text><rect x="50" y="100" width="120" height="16" rx="3" fill="var(--accent)" opacity=".7"/>
+            <text x="40" y="142" text-anchor="end">Khác</text><rect x="50" y="130" width="330" height="16" rx="3" fill="var(--dim)"/></g></svg></div>
+        <button class="link" style="width:fit-content;font-size:12.5px">Xem bảng</button>
+      </div>
+      <div class="asec"><div class="row"><button class="toggle"><span class="chev">▶</span>Giả định</button>
+        <span class="alts">“doanh thu” cũng có thể là <button>Doanh thu sản phẩm</button><button>Doanh thu thuần</button></span></div></div>
+      <footer class="afoot"><button class="toggle"><span class="chev">▶</span>Phiếu kiểm</button><ol class="att"><li><button class="on"><i style="background:var(--good)"></i>Lần 0: SQL chuẩn, Xanh</button></li></ol>
+        <div class="ftools"><span class="usage"><span>không gọi LLM</span><span>1.204 ms</span></span><span class="ib">↩</span><span class="ib">⤓</span><span class="ib">👍︎</span><span class="ib">👎︎</span></div></footer>
+    </article>
+  </div></div></div>
+</section>
+
+<section class="sec" id="ans-held">
+  <h2>F7. Giữ lại: không công bố số</h2>
+  <p class="intro">Không chạy vì dữ liệu cá nhân, hoặc sửa mãi không qua, hoặc hết thời gian. Dấu màu tím "Giữ lại".</p>
+  <div class="frame"><div class="cap"><b>F7a</b><span>held vì dữ liệu cá nhân</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px">
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Chưa có chỉ số chuẩn</span><span class="t-dim">vừa xong</span><span class="stamp held"><span class="lamp"><i class="lit"></i><i></i><i></i></span><b>Giữ lại</b></span></header>
+      <div class="abody"><p class="heldbox">Không chạy: câu SQL vẫn trả cột dữ liệu cá nhân (customer_name, phone) sau các lần sửa.</p></div>
+      <footer class="afoot"><button class="toggle"><span class="chev open">▶</span>Phiếu kiểm</button><ol class="att"><li><button><i style="background:var(--bad)"></i>Lần 0: LLM viết, Đỏ <span class="mono t-bad">V10</span></button></li><li class="arrow">→</li><li><button class="on"><i style="background:var(--bad)"></i>Lần 1: Tự sửa, Đỏ <span class="mono t-bad">V10</span></button></li></ol>
+        <div class="ftools"><span class="usage"><span>gemini-3.1-flash-lite</span><span>18.004 ms</span></span></div></footer>
+    </article>
+  </div></div></div>
+  <div class="frame"><div class="cap"><b>F7b–d</b><span>các câu khác của trạng thái Giữ lại</span></div><div class="body pad" style="display:flex;flex-direction:column;gap:10px">
+    <p class="heldbox">Không chạy: cách tính phải tự suy thuộc tính từ cột dữ liệu cá nhân (date_of_birth), nên con số không có căn cứ. Có thể dữ liệu không có cột cho thuộc tính bạn hỏi.</p>
+    <p class="heldbox">Không chạy câu SQL: các lần sửa không tiến triển (vẫn đúng lỗi cũ), vẫn không kiểm được. Bạn hỏi lại rõ hơn giúp mình.</p>
+    <p class="heldbox">Không chạy câu SQL: đã hết thời gian dành cho câu này, vẫn không kiểm được. Bạn hỏi lại rõ hơn giúp mình.</p>
+  </div></div>
+</section>
+
+<section class="sec" id="ans-blocked">
+  <h2>F8. Bị chặn</h2>
+  <p class="intro">SQL ghi dữ liệu, chạm bảng không được phép, hoặc vượt giới hạn quét.</p>
+  <div class="frame"><div class="cap"><b>F8</b><span>blocked</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px">
+    <div class="bubble-row"><div class="bubble sql">DELETE FROM mart.fct_orders WHERE order_status = 'canceled'</div><span class="uav">M</span></div>
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Kiểm SQL, không khớp chỉ số nào</span><span class="t-dim">vừa xong</span><span class="stamp red"><span class="lamp"><i class="lit"></i><i></i><i></i></span><b>Chặn</b></span></header>
+      <div class="abody"><p class="t-bad">Chỉ cho phép câu SELECT. Câu này ghi dữ liệu (DELETE) nên không chạy.</p></div>
+      <footer class="afoot"><button class="toggle"><span class="chev open">▶</span>Phiếu kiểm</button><ol class="att"><li><button class="on"><i style="background:var(--bad)"></i>Lần 0: Bạn nhập, Chặn <span class="mono t-bad">V01</span></button></li></ol><div class="ftools"><span class="usage"><span>không gọi LLM</span><span>38 ms</span></span></div></footer>
+    </article>
+  </div></div></div>
+</section>
+
+<section class="sec" id="ans-error">
+  <h2>F9. Lỗi</h2>
+  <p class="intro">Không gọi được LLM, hoặc SQL lỗi khi chạy. Không có dấu phán quyết, không có phiếu kiểm.</p>
+  <div class="frame"><div class="cap"><b>F9</b><span>error</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px">
+    <div class="bubble-row"><div class="bubble">ý t là tháng này lãi nhiu</div><span class="uav">M</span></div>
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Chưa có chỉ số chuẩn</span><span class="t-dim">vừa xong</span></header>
+      <div class="abody">
+        <p class="t-bad">Không gọi được LLM để viết SQL (sai khóa, hết hạn mức hoặc lỗi mạng). Chi tiết: gemini/gemini-3-flash-preview: chưa có khóa hoặc đang tạm bỏ qua.</p>
+        <p class="smallnote">Hiểu là: <span class="t-ink2">lợi nhuận tháng 9/2026 là bao nhiêu</span></p>
+      </div>
+      <footer class="afoot"><div class="ftools"><span class="usage"><span>gemini-3.1-flash-lite</span><span>51.933 ms</span></span></div></footer>
+    </article>
+  </div></div></div>
+</section>
+
+<section class="sec" id="ans-refused">
+  <h2>F10. Hỏi lại cho rõ</h2>
+  <p class="intro">Agent chưa đủ thông tin để trả lời. Ba dạng: chọn lượt mà câu này nói tới, chọn một cách hiểu, hoặc gợi ý câu hỏi.</p>
+  <div class="frame"><div class="cap"><b>F10a</b><span>refused với lựa chọn lượt (choices)</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px">
+    <div class="bubble-row"><div class="bubble">còn tháng trước thì sao</div><span class="uav">M</span></div>
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Trả lời</span><span class="t-dim">vừa xong</span></header>
+      <div class="abody">
+        <p style="font-size:14px;line-height:1.6" class="t-muted">Câu này nối tiếp câu nào?</p>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <button class="choice"><span class="t-acc">↳</span>#1 Doanh thu gộp tháng 7/2018</button>
+          <button class="choice"><span class="t-acc">↳</span>#2 Số đơn hàng theo bang tháng 7/2018</button>
+          <button class="choice none">Hỏi như câu mới</button>
+        </div>
+      </div>
+    </article>
+  </div></div></div>
+  <div class="frame"><div class="cap"><b>F10b</b><span>refused với các cách hiểu (options)</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px">
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Trả lời</span><span class="t-dim">vừa xong</span></header>
+      <div class="abody">
+        <p style="font-size:14px;line-height:1.6" class="t-muted">“Tình hình kinh doanh” có thể là nhiều số. Bạn muốn xem số nào?</p>
+        <div class="opts"><button class="opt">Doanh thu tháng này</button><button class="opt">Số đơn tháng này</button><button class="opt">Lợi nhuận tháng này</button><button class="opt">Tất cả, so với tháng trước</button></div>
+      </div>
+    </article>
+  </div></div></div>
+  <div class="frame"><div class="cap"><b>F10c</b><span>refused với gợi ý câu hỏi (suggestions); F10d câu mơ hồ không nối được</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px;display:flex;flex-direction:column;gap:20px">
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Trả lời</span><span class="t-dim">vừa xong</span></header>
+      <div class="abody">
+        <p style="font-size:14px;line-height:1.6" class="t-muted">Dữ liệu này không có thông tin thời tiết. Bạn có thể hỏi:</p>
+        <div class="opts"><button class="opt" style="padding:5px 10px">Doanh thu theo tháng năm 2026</button><button class="opt" style="padding:5px 10px">Số đơn hàng theo trạng thái</button><button class="opt" style="padding:5px 10px">Tồn kho hiện tại theo miền</button></div>
+      </div>
+    </article>
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Trả lời</span><span class="t-dim">vừa xong</span></header>
+      <div class="abody"><p style="font-size:14px;line-height:1.6" class="t-muted">Mình chưa rõ câu này nối tiếp câu hỏi nào. Bạn hỏi lại đầy đủ giúp mình: nêu số liệu cần xem, kỳ và nhóm nếu có.</p></div>
+    </article>
+  </div></div></div>
+</section>
+
+<section class="sec" id="ans-def">
+  <h2>F11. Định nghĩa chỉ số</h2>
+  <p class="intro">Hỏi "tính thế nào", "lấy từ đâu". Không có dấu phán quyết. Tab Lineage mở sẵn.</p>
+  <div class="frame"><div class="cap"><b>F11</b><span>definition</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px">
+    <div class="bubble-row"><div class="bubble">Doanh thu gộp lấy từ đâu?</div><span class="uav">M</span></div>
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Định nghĩa</span><span class="mname">Doanh thu gộp</span><span class="mver">gmv v3</span><span class="t-dim">vừa xong</span></header>
+      <div class="abody">
+        <p style="font-size:14px;line-height:1.6" class="t-muted">Doanh thu gộp là tổng giá hàng cộng phí vận chuyển của các đơn không bị hủy.</p>
+        <ul class="ul"><li>Nguồn: raw.order_items.price và raw.order_items.freight_value, qua mart.fct_order_items.</li><li>Bộ lọc bắt buộc: order_status khác canceled và unavailable.</li><li>Kỳ tính theo ngày mua (order_purchase_timestamp).</li></ul>
+      </div>
+      <footer class="afoot"><button class="toggle"><span class="chev open">▶</span>Phiếu kiểm</button><ol class="att"><li><button class="on"><i style="background:var(--good)"></i>Lần 0: SQL chuẩn, Xanh</button></li></ol><div class="ftools"><span class="usage"><span>không gọi LLM</span><span>96 ms</span></span></div></footer>
+      <section class="checks"><div class="tabs"><button class="on">Lineage</button><button>Phát hiện (0 lỗi)</button><button>SQL</button><button>Trace</button><span class="el">kiểm trong 41 ms</span></div>
+        <div class="tpanel p4"><div class="lg">
+          <div class="col"><h4>Nguồn gốc</h4><span class="node">raw.order_items.price</span><span class="node">raw.order_items.freight_value</span></div><span class="ar">→</span>
+          <div class="col"><h4>Cột mart</h4><span class="node acc">fct_order_items.price</span><span class="node acc">fct_order_items.freight_value</span></div><span class="ar">→</span>
+          <div class="col"><h4>Phép đo</h4><span class="node">SUM(price + freight_value)</span></div><span class="ar">→</span>
+          <div class="col"><h4>Điều kiện</h4><span class="node">order_status ∉ (canceled, unavailable)</span></div><span class="ar">→</span>
+          <div class="col"><h4>Kết quả</h4><span class="node res">Doanh thu gộp<br><span class="t-faint" style="font-size:11px">định nghĩa chuẩn</span></span></div>
+        </div></div></section>
+    </article>
+  </div></div></div>
+</section>
+
+<section class="sec" id="ans-replied">
+  <h2>F12. Trả lời bằng chữ: vì sao, giải thích, câu hỏi về câu trước</h2>
+  <p class="intro">Không có con số to. Có câu được trích, nội dung, căn cứ, ý chính, số liệu và truy vấn đã chạy (gập lại), câu gợi ý hỏi tiếp.</p>
+  <div class="frame"><div class="cap"><b>F12a</b><span>replied: vì sao, có ý chính và truy vấn</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px">
+    <div class="bubble-row"><div class="bubble">vì sao quý 3 giảm</div><span class="uav">M</span></div>
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Về câu trước</span><span class="t-dim">vừa xong</span></header>
+      <div class="abody">
+        <div class="refrow"><span>↳</span><span>Nối với</span><button class="refbtn"><b>#1</b>doanh thu các quý trong năm nay như nào</button><span class="t-dim">hỏi vì sao</span></div>
+        <p class="quote">“Q3/2026: doanh thu 2.229.980,29 (−0,9% so với Q2/2026)”</p>
+        <p class="atext">Doanh thu quý 3 giảm nhẹ chủ yếu vì quý này chưa hết: dữ liệu mới đến 24/09/2026, thiếu khoảng một tuần. Tính theo ngày, quý 3 bán nhiều hơn quý 2.</p>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px" class="t-faint">Căn cứ <code class="qcode">data_until = 2026-09-24</code><code class="qcode">444 đơn</code></div>
+        <ul class="ul"><li>Q2 có 91 ngày, Q3 mới có 86 ngày dữ liệu.</li><li>Doanh thu bình quân ngày: Q2 24.728, Q3 25.930.</li><li>Số đơn giảm 3,1% nhưng giá trị đơn trung bình tăng 2,3%.</li></ul>
+        <button class="toggle t-muted"><span class="chev">▶</span>Số liệu và truy vấn</button>
+        <div class="opts"><button class="opt" style="padding:5px 10px">So sánh theo ngày trong quý</button><button class="opt" style="padding:5px 10px">Doanh thu theo tuần quý 3</button></div>
+      </div>
+    </article>
+  </div></div></div>
+  <div class="frame"><div class="cap"><b>F12b</b><span>replied: giải thích câu trả lời trước, số liệu hiện luôn, có SQL</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px">
+    <div class="bubble-row"><div class="bubble">bạn đang nói gì vậy</div><span class="uav">M</span></div>
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Về câu trước</span><span class="t-dim">vừa xong</span></header>
+      <div class="abody">
+        <p class="quote">“Tổng số lượng tồn kho: 6.200.548.”</p>
+        <p class="atext">Con số đó là tổng số món hàng đang nằm trong tất cả các kho, lấy theo lần kiểm kê gần nhất của từng sản phẩm ở từng kho.</p>
+        <ul class="evid"><li>Lần kiểm kê mới nhất: 17/12/2026</li><li>Số cặp sản phẩm và kho: 4.812</li></ul>
+        <div class="sql"><span class="copy">Chép SQL</span><pre><div><span class="g"></span><span><span class="kw">WITH</span> latest <span class="kw">AS</span> (<span class="kw">SELECT</span> on_hand_qty, <span class="fn">ROW_NUMBER</span>() <span class="fn">OVER</span> (<span class="fn">PARTITION</span> <span class="kw">BY</span> product_id, warehouse_id <span class="kw">ORDER BY</span> snapshot_at <span class="kw">DESC</span>) rn</span></div><div><span class="g"></span><span>  <span class="kw">FROM</span> src_43.inv_stg_stock_snapshot)</span></div><div><span class="g"></span><span><span class="kw">SELECT</span> <span class="fn">SUM</span>(on_hand_qty) <span class="kw">FROM</span> latest <span class="kw">WHERE</span> rn = 1</span></div></pre></div>
+      </div>
+    </article>
+  </div></div></div>
+  <div class="frame"><div class="cap"><b>F12c</b><span>replied: trò chuyện, hỏi bot làm được gì</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px">
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Trả lời</span><span class="t-dim">vừa xong</span></header>
+      <div class="abody">
+        <p class="atext">Mình trả lời câu hỏi số liệu trên dwhtest bằng cách viết SQL rồi tự kiểm trước khi chạy. Bạn cũng có thể dán một câu SQL để mình kiểm.</p>
+        <div class="opts"><button class="opt" style="padding:5px 10px">Doanh thu theo tháng năm 2026</button><button class="opt" style="padding:5px 10px">Có những bảng nào về tồn kho?</button></div>
+      </div>
+    </article>
+  </div></div></div>
+</section>
+
+<section class="sec" id="ans-sql">
+  <h2>F13. Dán SQL để kiểm</h2>
+  <p class="intro">Bong bóng hiện SQL chữ mono. Đầu thẻ ghi chỉ số dùng để so (nếu nhận ra). Câu Đỏ vẫn hiện kết quả nhưng có dòng "chỉ để tham khảo". Có dòng đối chiếu lệch với SQL chuẩn.</p>
+  <div class="frame"><div class="cap"><b>F13a</b><span>checked, red, so với chỉ số, đối chiếu lệch</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px">
+    <div class="bubble-row"><div class="bubble sql">SELECT p.payment_type, SUM(i.price + i.freight_value) AS gmv
+FROM mart.fct_order_items i
+JOIN mart.fct_orders o ON o.order_id = i.order_id
+JOIN mart.fct_payments p ON p.order_id = o.order_id
+GROUP BY p.payment_type</div><span class="uav">M</span></div>
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Kiểm SQL theo</span><span class="mname">Doanh thu gộp</span><span class="mver">gmv v3</span><span class="t-dim">tự nhận chỉ số</span><span class="t-dim">vừa xong</span><span class="stamp red"><span class="lamp"><i class="lit"></i><i></i><i></i></span><b>Đỏ</b></span></header>
+      <div class="abody">
+        <div class="warnbox">⚖<span>Đối chiếu với SQL chuẩn cùng bộ lọc: <b>lệch tới 12,4%</b>, thiếu/thừa 1 nhóm. Xem SQL chuẩn ở tab SQL.</span></div>
+        <p class="badbox">Câu SQL có lỗi cấu trúc. Kết quả bên dưới chỉ để tham khảo, chưa nên dùng.</p>
+        <table class="res"><thead><tr><th>payment_type</th><th class="r">gmv</th><th></th></tr></thead><tbody>
+          <tr><td>credit_card</td><td class="r num">12.542.084,19</td><td><span class="bar"><i style="width:100%"></i></span></td></tr>
+          <tr><td>boleto</td><td class="r num">2.869.361,27</td><td><span class="bar"><i style="width:23%"></i></span></td></tr>
+          <tr><td>voucher</td><td class="r num">379.436,87</td><td><span class="bar"><i style="width:3%"></i></span></td></tr>
+          <tr><td>debit_card</td><td class="r num">217.989,79</td><td><span class="bar"><i style="width:2%"></i></span></td></tr>
+        </tbody></table>
+      </div>
+      <footer class="afoot"><button class="toggle"><span class="chev open">▶</span>Phiếu kiểm</button><ol class="att"><li><button class="on"><i style="background:var(--bad)"></i>Lần 0: Bạn nhập, Đỏ <span class="mono t-bad">V05</span><span class="mono t-warn">V07</span></button></li></ol><div class="ftools"><span class="usage"><span>không gọi LLM</span><span>602 ms</span></span><span class="ib">⤓</span></div></footer>
+      <section class="checks"><div class="tabs"><button>Lineage</button><button>Phát hiện (2 lỗi)</button><button class="on">SQL</button><button>Trace</button><span class="el">kiểm trong 210 ms</span></div>
+        <div class="tpanel p4" style="display:flex;flex-direction:column;gap:8px">
+          <div class="sql"><span class="copy">Chép SQL</span><pre>
+<div><span class="g"></span><span><span class="kw">SELECT</span> p.payment_type, <span class="fn">SUM</span>(i.price + i.freight_value) <span class="kw">AS</span> gmv</span></div>
+<div><span class="g"></span><span><span class="kw">FROM</span> mart.fct_order_items i</span></div>
+<div><span class="g"></span><span><span class="kw">JOIN</span> mart.fct_orders o <span class="kw">ON</span> o.order_id = i.order_id</span></div>
+<div><span class="g"></span><span class="hl"><span class="kw">JOIN</span> mart.fct_payments p <span class="kw">ON</span> p.order_id = o.order_id</span></div>
+<div><span class="g"></span><span><span class="kw">GROUP BY</span> p.payment_type</span></div></pre></div>
+          <details style="font-size:12.5px" open><summary class="t-faint" style="cursor:pointer">SQL chuẩn dùng để đối chiếu</summary>
+            <div class="sql" style="margin-top:8px"><pre>
+<div class="del"><span class="g">−</span><span><span class="kw">SELECT</span> p.payment_type, <span class="fn">SUM</span>(i.price + i.freight_value) <span class="kw">AS</span> gmv</span></div>
+<div class="add"><span class="g">+</span><span><span class="kw">WITH</span> pay <span class="kw">AS</span> (<span class="kw">SELECT</span> order_id, <span class="fn">MIN</span>(payment_type) payment_type <span class="kw">FROM</span> mart.fct_payments <span class="kw">GROUP BY</span> order_id)</span></div>
+<div class="add"><span class="g">+</span><span><span class="kw">SELECT</span> p.payment_type, <span class="fn">SUM</span>(i.price + i.freight_value) <span class="kw">AS</span> gmv</span></div>
+<div><span class="g"></span><span><span class="kw">FROM</span> mart.fct_order_items i</span></div>
+<div class="add"><span class="g">+</span><span><span class="kw">JOIN</span> pay p <span class="kw">ON</span> p.order_id = i.order_id</span></div>
+<div><span class="g"></span><span><span class="kw">GROUP BY</span> p.payment_type</span></div></pre></div></details>
+        </div></section>
+    </article>
+  </div></div></div>
+  <div class="frame"><div class="cap"><b>F13b</b><span>checked, vàng, không khớp chỉ số nào; có cột cá nhân bị thay bí danh (viewer)</span></div><div class="body"><div class="w1020" style="padding:16px 32px 24px">
+    <article class="acard">
+      <header class="ahead"><span class="lmark">L</span><span class="t-faint">Kiểm SQL, không khớp chỉ số nào</span><span class="t-dim">vừa xong</span><span class="stamp yellow"><span class="lamp"><i></i><i class="lit"></i><i></i></span><b>Vàng</b></span></header>
+      <div class="abody">
+        <p class="smallnote">◌ Cột customer_unique_id là dữ liệu cá nhân nên được thay bằng Khách hàng 1, 2… theo thứ tự trong kết quả.</p>
+        <table class="res"><thead><tr><th>customer_unique_id</th><th style="width:100%">customer_state</th></tr></thead><tbody>
+          <tr><td>Khách hàng 1</td><td>RJ</td></tr><tr><td>Khách hàng 2</td><td>SP</td></tr><tr><td>Khách hàng 3</td><td>SP</td></tr></tbody></table>
+      </div>
+      <footer class="afoot"><button class="toggle"><span class="chev open">▶</span>Phiếu kiểm</button><ol class="att"><li><button class="on"><i style="background:var(--warn)"></i>Lần 0: Bạn nhập, Vàng</button></li></ol><div class="ftools"><span class="usage"><span>không gọi LLM</span><span>188 ms</span></span><span class="ib">⤓</span></div></footer>
+    </article>
+  </div></div></div>
+</section>
+
+<section class="sec" id="ans-misc">
+  <h2>F14. Các mảnh phụ của thẻ trả lời</h2>
+  <p class="intro">Những phần chỉ hiện trong vài trường hợp.</p>
+  <div class="frame"><div class="cap"><b>F14a</b><span>đầu thẻ: chỉ số nháp; chỉ số cần chứng nhận lại</span></div><div class="body pad" style="display:flex;flex-direction:column;gap:12px">
+    <div class="acard"><header class="ahead" style="border:0"><span class="lmark">L</span><span class="t-faint">Trả lời theo</span><span class="mname">Tỉ lệ giao trễ</span><span class="mver">late_rate v1</span><span class="pill warn">chỉ số nháp</span><span class="t-dim">vừa xong</span><span class="stamp yellow"><span class="lamp"><i></i><i class="lit"></i><i></i></span><b>Vàng</b></span></header></div>
+    <div class="acard"><header class="ahead" style="border:0"><span class="lmark">L</span><span class="t-faint">Trả lời theo</span><span class="mname">Doanh thu gộp</span><span class="mver">gmv v2</span><span class="pill warn">cần chứng nhận lại</span><span class="t-dim">3 giờ trước</span><span class="stamp yellow"><span class="lamp"><i></i><i class="lit"></i><i></i></span><b>Vàng</b></span></header></div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>F14b</b><span>gợi ý lưu thành chỉ số: engineer; người khác; đã đề xuất</span></div><div class="body pad" style="display:flex;flex-direction:column;gap:12px">
+    <div class="acard"><div class="hintbar" style="border:0"><span class="t-acc">⊕</span><span>Phép tính này đã được hỏi 4 lần. Lưu thành chỉ số để lần sau trả lời theo định nghĩa chuẩn.</span><button class="btn sm pri">Lưu thành chỉ số</button><button class="btn sm ghost">Bỏ qua</button></div></div>
+    <div class="acard"><div class="hintbar" style="border:0"><span class="t-acc">⊕</span><span>Phép tính này đã được hỏi 4 lần. Lưu thành chỉ số để lần sau trả lời theo định nghĩa chuẩn.</span><button class="btn sm">Đề xuất lưu</button><button class="btn sm ghost">Bỏ qua</button></div></div>
+    <div class="acard"><div class="hintbar" style="border:0"><span class="t-acc">⊕</span><span>Đã đề xuất lưu phép tính này thành chỉ số.</span></div></div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>F14c</b><span>chân thẻ: chưa đánh giá; đã đánh dấu đúng; đã đánh dấu sai</span></div><div class="body pad" style="display:flex;flex-direction:column;gap:12px">
+    <div class="acard"><footer class="afoot" style="border:0"><button class="toggle"><span class="chev">▶</span>Phiếu kiểm</button><ol class="att"><li><button class="on"><i style="background:var(--good)"></i>Lần 0: SQL chuẩn, Xanh</button></li></ol><div class="ftools"><span class="usage"><span>không gọi LLM</span><span>412 ms</span></span><span class="ib">↩</span><span class="ib">⤓</span><span class="ib">👍︎</span><span class="ib">👎︎</span></div></footer></div>
+    <div class="acard"><footer class="afoot" style="border:0"><button class="toggle"><span class="chev">▶</span>Phiếu kiểm</button><ol class="att"><li><button class="on"><i style="background:var(--good)"></i>Lần 0: SQL chuẩn, Xanh</button></li></ol><div class="ftools"><span class="usage"><span>không gọi LLM</span><span>412 ms</span></span><span class="ib">↩</span><span class="ib">⤓</span><span style="padding-left:4px">Bạn đánh dấu: đúng</span></div></footer></div>
+    <div class="acard"><footer class="afoot" style="border:0"><button class="toggle"><span class="chev">▶</span>Phiếu kiểm</button><ol class="att"><li><button><i style="background:var(--bad)"></i>Lần 0: LLM viết, Đỏ <span class="mono t-bad">Q03</span></button></li><li class="arrow">→</li><li><button class="on"><i style="background:var(--warn)"></i>Lần 1: Tự sửa, Vàng</button></li></ol><div class="ftools"><span class="usage"><span>gemini-3-flash-preview</span><span>21.728 ms</span></span><span class="ib">⤓</span><span style="padding-left:4px">Bạn đánh dấu: sai</span></div></footer></div>
+  </div></div>
+</section>
+
+<!-- ======================= G ======================= -->
+<section class="sec" id="checks">
+  <h2>G. Phiếu kiểm: bốn tab</h2>
+  <p class="intro">Mở bằng "Phiếu kiểm" ở chân thẻ. Bấm một lần thử ở chân thẻ thì phiếu hiện lần đó. Tab Phát hiện ghi số lỗi và ghi chú trong nhãn.</p>
+  <div class="frame"><div class="cap"><b>G1</b><span>Lineage: đường đi từ cột gốc tới kết quả, cạnh lỗi tô đỏ</span></div><div class="body pad"><div class="acard"><section class="checks" style="border:0">
+    <div class="tabs"><button class="on">Lineage</button><button>Phát hiện (1 lỗi)</button><button>SQL</button><button>Trace</button><span class="el">kiểm trong 840 ms</span></div>
+    <div class="tpanel p4"><div class="lg">
+      <div class="col"><h4>Nguồn gốc</h4><span class="node">inv_agg_stock_snapshot_monthly</span><span class="node">merch_fct_listing</span><span class="node">core_dim_region</span></div><span class="ar">→</span>
+      <div class="col"><h4>Join</h4><span class="node">product_id = p.id</span><span class="node bad">p.id = l.product_id ✕ nhân dòng</span><span class="node">st.region_id = r.id</span></div><span class="ar">→</span>
+      <div class="col"><h4>Phép đo</h4><span class="node acc">SUM(total_stock_value)</span></div><span class="ar">→</span>
+      <div class="col"><h4>Nhóm</h4><span class="node">area</span></div><span class="ar">→</span>
+      <div class="col"><h4>Kết quả</h4><span class="node res" style="border-color:var(--bad);background:var(--bad-soft)">3 dòng<br><span class="t-faint" style="font-size:11px">lần 0, Đỏ</span></span></div>
+    </div><div class="glegend"><span><i></i>đường dữ liệu</span><span><i style="background:var(--bad)"></i>phát hiện lỗi</span><span><i style="background:var(--accent)"></i>phép đo</span></div></div>
+  </section></div></div></div>
+  <div class="frame"><div class="cap"><b>G2</b><span>Phát hiện: mức Cao, Trung bình, Thấp, Lưu ý, Ghi chú, Đã sửa (so với lần trước)</span></div><div class="body pad"><div class="acard"><section class="checks" style="border:0">
+    <div class="tabs"><button>Lineage</button><button class="on">Phát hiện (2 lỗi, 1 ghi chú)</button><button>SQL</button><button>Trace</button><span class="el">kiểm trong 1.120 ms</span></div>
+    <div class="tpanel">
+      <div class="frow"><span class="k t-bad">Cao</span><span class="c">Q07</span><div><span style="color:var(--ink)">Cộng trùng bảng ảnh chụp.</span> SUM(on_hand_qty) cộng qua mọi lần chụp của inv_stg_stock_snapshot, phải lấy lần chụp mới nhất.<code>SUM(s.on_hand_qty)</code></div></div>
+      <div class="frow"><span class="k t-warn">Trung bình</span><span class="c">Q06</span><div><span style="color:var(--ink)">Đổi điều kiện lọc của câu trước.</span> Câu trước lọc status IN ('Hoàn tất'), câu này bỏ điều kiện đó.<code>WHERE o.ordered_at &gt;= '2026-07-01'</code></div></div>
+      <div class="frow"><span class="k t-muted">Thấp</span><span class="c">V09</span><div><span style="color:var(--ink)">Thiếu ORDER BY.</span> Kết quả nhiều dòng nhưng không sắp xếp.</div></div>
+      <div class="frow"><span class="k t-warn">Lưu ý</span><span class="c">—</span><div>Kỳ hiện tại chưa hết.</div></div>
+      <div class="frow"><span class="k t-muted">Ghi chú</span><span class="c">I03</span><div>Không có định nghĩa chỉ số chuẩn để so; chỉ áp các luật chung.</div></div>
+      <div class="frow"><span class="k t-good">Đã sửa</span><span class="c">Q03</span><div>Thêm điều kiện thời gian theo năm 2026.</div></div>
+    </div>
+  </section></div></div></div>
+  <div class="frame"><div class="cap"><b>G3</b><span>Phát hiện trống (câu sạch)</span></div><div class="body pad"><div class="acard"><section class="checks" style="border:0">
+    <div class="tabs"><button>Lineage</button><button class="on">Phát hiện (0 lỗi)</button><button>SQL</button><button>Trace</button><span class="el">kiểm trong 38 ms</span></div>
+    <div class="tpanel"><p style="padding:8px 0;font-size:13px" class="t-good">Không có phát hiện nào. Câu SQL khớp định nghĩa và các luật chung.</p></div>
+  </section></div></div></div>
+  <div class="frame"><div class="cap"><b>G4</b><span>SQL của lần 1, so với lần 0: dòng thêm nền xanh, dòng bỏ gạch đỏ; đoạn bị luật bắt tô vàng</span></div><div class="body pad"><div class="acard"><section class="checks" style="border:0">
+    <div class="tabs"><button>Lineage</button><button>Phát hiện (0 lỗi)</button><button class="on">SQL</button><button>Trace</button><span class="el">kiểm trong 510 ms</span></div>
+    <div class="tpanel p4" style="display:flex;flex-direction:column;gap:8px">
+      <p style="font-size:12px" class="t-faint">So với lần 0: dòng xanh là thêm, dòng đỏ gạch là bỏ.</p>
+      <div class="sql"><span class="copy">Chép SQL</span><pre>
+<div class="add"><span class="g">+</span><span><span class="kw">WITH</span> latest <span class="kw">AS</span> (<span class="kw">SELECT</span> on_hand_qty, <span class="fn">ROW_NUMBER</span>() <span class="fn">OVER</span> (<span class="fn">PARTITION</span> <span class="kw">BY</span> product_id, warehouse_id <span class="kw">ORDER BY</span> snapshot_at <span class="kw">DESC</span>) rn</span></div>
+<div class="add"><span class="g">+</span><span>  <span class="kw">FROM</span> src_43.inv_stg_stock_snapshot)</span></div>
+<div class="del"><span class="g">−</span><span><span class="kw">SELECT</span> <span class="fn">SUM</span>(s.on_hand_qty) <span class="kw">FROM</span> src_43.inv_stg_stock_snapshot s</span></div>
+<div class="add"><span class="g">+</span><span><span class="kw">SELECT</span> <span class="fn">SUM</span>(on_hand_qty) <span class="kw">FROM</span> latest <span class="kw">WHERE</span> rn = 1</span></div></pre></div>
+    </div>
+  </section></div></div></div>
+  <div class="frame"><div class="cap"><b>G5</b><span>Trace: mã yêu cầu, tổng thời gian, token, model; mỗi bước một dòng, bấm để xem chi tiết</span></div><div class="body pad"><div class="acard"><section class="checks" style="border:0">
+    <div class="tabs"><button>Lineage</button><button>Phát hiện (1 lỗi)</button><button>SQL</button><button class="on">Trace</button><span class="el">kiểm trong 840 ms</span></div>
+    <div class="tpanel">
+      <div class="trace-h"><span>request_id <b>a24099255443</b></span><span>tổng <b>29.337 ms</b></span><span>~<b>5.136</b> token</span><span>model <b>gemini-3.1-flash-lite</b></span></div>
+      <div class="trow"><span class="i">0</span><span class="s">U phiếu hiểu (JEV, 1 lần gọi)<em>: bộ quyết định: jev</em></span><span class="ms num">5.110 ms</span></div>
+      <div class="trow"><span class="i">1</span><span class="s">T1 phân loại lượt hội thoại<em>: bộ quyết định: jev; nối tiếp: refine</em></span><span class="ms num">7.420 ms</span></div>
+      <div class="trow"><span class="i">2</span><span class="s">M0 chuẩn hóa &amp; phân tích</span><span class="ms num">243 ms</span></div>
+      <div class="trow"><span class="i">3</span><span class="s">M5 gộp RRF + rerank<em>: bảng: inv_agg_stock_snapshot_monthly, merch_fct_listing, core_dim_region</em></span><span class="ms num">2 ms</span></div>
+      <div class="trow"><span class="i">4</span><span class="s">M10 sinh SQL<em> (LLM)</em><em>: ~5136 token, bấm để xem vào/ra</em></span><span class="ms num">6.647 ms</span></div>
+      <div class="trow"><span class="i">5</span><span class="s">M11 kiểm định 12 luật (lần 0)<em>: phán quyết Đỏ (V05)</em></span><span class="ms num">894 ms</span></div>
+      <div class="trow"><span class="i">6</span><span class="s">M12 thực thi an toàn<em>: 99 dòng</em></span><span class="ms num">443 ms</span></div>
+      <div class="trow" style="border:0"><span class="i">7</span><span class="s">M13 soạn đáp án &amp; Numeric Guard</span><span class="ms num">36 ms</span></div>
+    </div>
+  </section></div></div></div>
+  <div class="frame"><div class="cap"><b>G6</b><span>không dựng được lineage; câu không có trace</span></div><div class="body pad" style="display:flex;flex-direction:column;gap:6px">
+    <p style="font-size:13px" class="t-muted">Không dựng được lineage cho câu SQL này.</p>
+    <p style="font-size:13px" class="t-muted">Câu này không có trace.</p>
+  </div></div>
+</section>
+
+<!-- ======================= H ======================= -->
+<section class="sec" id="config">
+  <h2>H. Ngăn kéo "Chỉ số &amp; cấu hình"</h2>
+  <p class="intro">Mở từ thanh trên cùng, trượt từ phải, phiên hỏi vẫn ở dưới. Engineer có hai tab; viewer chỉ có tab Chỉ số và dòng báo quyền xem. Nội dung bên trong là trang Chỉ số và trang Cấu hình (ngoài phạm vi file này).</p>
+  <div class="frame"><div class="cap"><b>H1</b><span>viewer</span></div><div class="body">
+    <div class="drawer-wrap"><div class="scrim"></div>
+      <div class="drawer"><div class="dh"><b>Cấu hình agent</b><div class="tabs"><button class="on">Chỉ số</button></div><span class="iconbtn" style="margin-bottom:12px">✕</span></div>
+        <p class="note">Bạn có quyền xem. Sửa định nghĩa chỉ số cần engineer.</p>
+        <div class="ph">(trang Chỉ số)</div></div></div>
+  </div></div>
+  <div class="frame"><div class="cap"><b>H2</b><span>engineer</span></div><div class="body">
+    <div class="drawer-wrap"><div class="scrim"></div>
+      <div class="drawer"><div class="dh"><b>Cấu hình agent</b><div class="tabs"><button>Chỉ số</button><button class="on">Luật, mô hình &amp; giới hạn</button></div><span class="iconbtn" style="margin-bottom:12px">✕</span></div>
+        <div class="ph">(trang Luật, mô hình &amp; giới hạn)</div></div></div>
+  </div></div>
+</section>
+
+</main>
+</div>
+</body>
+</html>

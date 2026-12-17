@@ -272,3 +272,12 @@ def test_measure_clarify_buttons_send_a_full_question():
     assert [o["label"] for o in ans["options"]] == ["Số lượng hàng", "Giá trị tiền"]
     assert ans["options"][0]["question"] == "khách hay mua gì (tính theo số lượng hàng)"
     assert "suggestions" not in ans
+
+
+def test_period_from_basis_is_not_reanchored():
+    # log 17/12: câu hỏi tiếp giữ kỳ “62 ngày tới 26/09/2026” của lượt trước, M6 không được tính lại theo bảng khác
+    from lvda.rag.graph import _reanchor
+
+    st = {"time_ctx": {"main": {"label": "62 ngày tới 26/09/2026", "rel": {"kind": "rolling", "grain": "month", "n": 2}},
+                       "anchor": "2026-12-17"}, "flags": ["time_from_basis"]}
+    assert _reanchor(st, {"tables": []}, None, "src_43.sales_fct_order") == (None, None)

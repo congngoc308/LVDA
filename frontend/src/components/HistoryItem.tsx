@@ -3,82 +3,97 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { useSession } from "../session";
 import type { ConversationLite } from "../types";
-import { cx } from "./ui";
+import { cx, SignalBars, VERDICT_TONE } from "./ui";
 
-/** Một cuộc hội thoại trong lịch sử. Rê chuột hiện nút ⋯: sửa tên, ghim, xóa (chỉ của chính mình). */
-export function HistoryItem({ h, active, meta, onOpen, onChanged, onDeleted }: {
-  h: ConversationLite; active: boolean; meta: ReactNode; onOpen: () => void; onChanged: () => void; onDeleted?: () => void;
+/** Phán quyết hiển thị của một cuộc hội thoại: câu giữ lại dùng màu Giữ lại. */
+export const historyVerdict = (h: ConversationLite) => (h.status === "held" ? "held" : h.final_verdict);
+
+/** Con số của lượt cuối, hoặc chữ thay thế khi lượt cuối không có số. */
+export function historyValue(h: ConversationLite): string {
+  if (h.headline) return h.headline;
+  if (h.status === "held") return "giữ lại";
+  if (h.status === "replied") return "trả lời bằng chữ";
+  return "";
+}
+
+/** Nút ⋯ hiện khi rê chuột: sửa tên, ghim, xóa (xóa ngay, không hỏi lại). Đặt trong phần tử cha có class "group relative". */
+export function HistoryMenu({ h, onChanged, onDeleted, onRename, className }: {
+  h: ConversationLite; onChanged: () => void; onDeleted?: () => void; onRename: () => void; className?: string;
 }) {
   const { db } = useSession();
-  const [menu, setMenu] = useState(false);
-  const [confirm, setConfirm] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [name, setName] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const label = h.title || h.question;
 
   useEffect(() => {
-    if (!menu) return;
-    const onDown = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) { setMenu(false); setConfirm(false); } };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setMenu(false); setConfirm(false); } };
+    if (!open) return;
+    const onDown = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey, true);
     return () => { window.removeEventListener("mousedown", onDown); window.removeEventListener("keydown", onKey, true); };
-  }, [menu]);
+  }, [open]);
 
-  const call = async (fn: () => Promise<unknown>) => {
-    setError(null);
-    try { await fn(); onChanged(); } catch (e) { setError(e instanceof Error ? e.message : "Không thực hiện được."); }
-  };
-  const patch = (body: Record<string, unknown>) => call(() => api(`/db/${db!.id}/conversations/${h.id}`, { method: "PATCH", body }));
-  const save = () => {
-    setEditing(false);
-    const t = name.trim();
-    if (t !== label) patch({ title: t && t !== h.question ? t : null });
-  };
-
-  if (editing) {
-    return (
-      <div className="rounded-lg bg-hover p-2">
-        <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onBlur={save} aria-label="Tên cuộc hội thoại"
-          onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") { e.stopPropagation(); setEditing(false); } }}
-          className="w-full rounded-md border border-accent bg-surface px-2 py-1.5 text-[13px] outline-none" />
-      </div>
-    );
-  }
-
-  const item = "w-full rounded-md px-2.5 py-1.5 text-left text-[13px] hover:bg-hover";
+  const patch = (body: Record<string, unknown>) => api(`/db/${db!.id}/conversations/${h.id}`, { method: "PATCH", body }).then(onChanged);
+  const remove = () => api(`/db/${db!.id}/conversations/${h.id}`, { method: "DELETE" }).then(() => { onDeleted?.(); onChanged(); });
+  const item = "w-full rounded-[7px] px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-hover";
   return (
-    <div ref={box} className={cx("group relative rounded-lg hover:bg-hover", (active || menu) && "bg-hover")}>
-      <button onClick={onOpen} className="flex w-full flex-col gap-1 p-2.5 pr-9 text-left">
-        <span className={cx("line-clamp-2 text-pretty text-[13px] leading-[1.4] text-ink", h.input_kind === "sql" && !h.title && "font-mono text-[12px]")}>{label}</span>
-        {meta}
-      </button>
-      <button onClick={() => { setMenu(!menu); setConfirm(false); }} aria-label="Tùy chọn" aria-expanded={menu}
-        className={cx("absolute right-1.5 top-2 grid size-7 place-items-center rounded-md text-muted hover:bg-line hover:text-ink",
-          menu ? "visible" : "invisible group-hover:visible group-focus-within:visible")}>
+    <div ref={box} className={cx("absolute z-30", className)}>
+      <button onClick={(e) => { e.stopPropagation(); setOpen(!open); }} aria-label="Tùy chọn" aria-expanded={open}
+        className={cx("grid size-[26px] place-items-center rounded-md text-muted hover:bg-line-strong hover:text-ink",
+          open ? "visible bg-line-strong text-ink" : "invisible group-hover:visible group-focus-within:visible")}>
         <MoreHorizontal size={15} />
       </button>
-      {menu && (
-        <div role="menu" className="absolute right-1.5 top-10 z-30 flex w-[168px] flex-col rounded-lg border border-line bg-raised p-1 shadow-[0_10px_28px_rgba(0,0,0,.45)]">
-          {confirm ? (
-            <>
-              <span className="px-2.5 py-1.5 text-[12.5px] text-muted">Xóa cả cuộc hội thoại này?</span>
-              <button role="menuitem" onClick={() => { setMenu(false); call(() => api(`/db/${db!.id}/conversations/${h.id}`, { method: "DELETE" }).then(() => onDeleted?.())); }}
-                className={cx(item, "text-bad")}>Xóa</button>
-              <button role="menuitem" onClick={() => setConfirm(false)} className={item}>Hủy</button>
-            </>
-          ) : (
-            <>
-              <button role="menuitem" onClick={() => { setMenu(false); setName(label); setEditing(true); }} className={item}>Sửa tên</button>
-              <button role="menuitem" onClick={() => { setMenu(false); patch({ pinned: !h.pinned }); }} className={item}>{h.pinned ? "Bỏ ghim" : "Ghim"}</button>
-              <button role="menuitem" onClick={() => setConfirm(true)} className={cx(item, "text-bad")}>Xóa</button>
-            </>
-          )}
+      {open && (
+        <div role="menu" className="lv-menu absolute right-0 top-8 flex text-ink w-[170px] flex-col rounded-[10px] border border-line-strong bg-raised p-[5px] shadow-[0_14px_34px_rgba(0,0,0,.45)]">
+          <button role="menuitem" onClick={() => { setOpen(false); onRename(); }} className={item}>Sửa tên</button>
+          <button role="menuitem" onClick={() => { setOpen(false); patch({ pinned: !h.pinned }); }} className={item}>{h.pinned ? "Bỏ ghim" : "Ghim"}</button>
+          <button role="menuitem" onClick={() => { setOpen(false); remove(); }} className={cx(item, "text-bad")}>Xóa</button>
         </div>
       )}
-      {error && <p className="px-2.5 pb-2 text-[12px] text-bad">{error}</p>}
+    </div>
+  );
+}
+
+/** Ô sửa tên cuộc hội thoại tại chỗ; Enter hoặc rời ô thì lưu, Esc thì bỏ. */
+export function RenameBox({ h, onDone, onChanged }: { h: ConversationLite; onDone: () => void; onChanged: () => void }) {
+  const { db } = useSession();
+  const label = h.title || h.question;
+  const [name, setName] = useState(label);
+  const save = () => {
+    onDone();
+    const t = name.trim();
+    if (t !== label) api(`/db/${db!.id}/conversations/${h.id}`, { method: "PATCH", body: { title: t && t !== h.question ? t : null } }).then(onChanged);
+  };
+  return (
+    <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onBlur={save} aria-label="Tên cuộc hội thoại"
+      onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") { e.stopPropagation(); onDone(); } }}
+      className="w-full rounded-[7px] border border-accent bg-surface px-2.5 py-1.5 text-[13px] text-ink outline-none shadow-[0_0_0_3px_color-mix(in_oklch,var(--color-accent)_14%,transparent)]" />
+  );
+}
+
+/** Một cuộc hội thoại trong lịch sử thả xuống: tên và con số mang màu phán quyết, rê chuột hiện nút ⋯. */
+export function HistoryItem({ h, active, time, onOpen, onChanged, onDeleted }: {
+  h: ConversationLite; active: boolean; time: ReactNode; onOpen: () => void; onChanged: () => void; onDeleted?: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const v = historyVerdict(h);
+  if (editing) {
+    return <div className="rounded-[9px] bg-hover p-2"><RenameBox h={h} onDone={() => setEditing(false)} onChanged={onChanged} /></div>;
+  }
+  const value = historyValue(h);
+  return (
+    <div className={cx("group relative rounded-[9px] transition-colors hover:bg-hover", active && "bg-hover", VERDICT_TONE[v ?? ""] ?? "text-ink")}>
+      <button onClick={onOpen} className="flex w-full flex-col gap-[5px] py-[9px] pl-2.5 pr-[34px] text-left">
+        <span className={cx("line-clamp-2 text-pretty text-[13px] leading-[1.4]", h.input_kind === "sql" && !h.title && "font-mono text-[12px]")}>{h.title || h.question}</span>
+        <span className="flex w-full items-center gap-2 text-[11px]">
+          {value && <SignalBars verdict={v} small />}
+          <span className="num truncate">{value}</span>
+          {h.turns > 1 && <span className="shrink-0 text-dim">{h.turns} lượt</span>}
+          <span className="flex-1" />
+          <span className="shrink-0 text-dim">{time}</span>
+        </span>
+      </button>
+      <HistoryMenu h={h} onChanged={onChanged} onDeleted={onDeleted} onRename={() => setEditing(true)} className="right-1.5 top-[7px]" />
     </div>
   );
 }

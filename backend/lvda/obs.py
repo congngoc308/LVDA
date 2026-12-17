@@ -62,6 +62,23 @@ def node(name: str) -> None:
         log.debug("listener lỗi", exc_info=True)
 
 
+def notify(event: dict[str, Any], once: str | None = None) -> None:
+    """Gửi thêm một sự kiện tiến trình cho giao diện (ví dụ tên kết quả đã hiểu, phán quyết trước khi có số).
+    once: chỉ gửi lần đầu theo khóa này trong lượt (vòng sửa SQL đi qua node nhiều lần)."""
+    rec = _req.get()
+    if rec is None or rec.get("listener") is None:
+        return
+    if once:
+        sent = rec.setdefault("notified", set())
+        if once in sent:
+            return
+        sent.add(once)
+    try:
+        rec["listener"](event)
+    except Exception:  # noqa: BLE001 - giao diện ngắt kết nối không được làm hỏng câu trả lời
+        log.debug("listener lỗi", exc_info=True)
+
+
 def current() -> dict[str, Any] | None:
     return _req.get()
 

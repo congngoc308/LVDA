@@ -1,7 +1,8 @@
 import { CtaBand, GITHUB, PageHero, Section, SectionHead, usePageTitle } from "../ui";
 
 const ROADMAP = [
-  ["LLM thật", "Chạy lại bộ đánh giá với LLM thật thay cho model giả lập."],
+  ["Đo trên tập test", "Tập dev 25 câu đạt 48/51 lượt. Tập test 25 câu để dành cho một lần đo cuối."],
+  ["Thí nghiệm bật tắt", "Tắt lần lượt JEV, bộ nhớ hội thoại, rerank để đo mỗi phần đóng góp bao nhiêu."],
   ["Dữ liệu thật", "Đo lại trên bộ CSV Olist thật từ Kaggle."],
   ["CDC", "Đọc WAL hoặc binlog để thấy dòng bị xóa."],
   ["Thêm dialect", "sqlglot đã hỗ trợ nhiều dialect, catalog cần thêm bộ đọc cho từng loại."],
@@ -19,8 +20,9 @@ export default function AboutPage() {
           <div>
             <SectionHead className="!mb-5" eyebrow="Trạng thái" title="MVP mã nguồn mở" />
             <p className="text-[15.5px] leading-[1.7] text-muted">
-              Bộ kiểm, vòng tự sửa, phân quyền và đồng bộ dữ liệu chạy thật. Phần LLM dùng một model giả lập, cố ý viết SQL sai.
-              Dữ liệu là bộ tổng hợp theo schema Olist.
+              Pipeline LangGraph chạy với LLM thật (Gemini qua một cổng nhiều model) và JEV của TypeSafe cho các quyết định đóng.
+              Bộ kiểm, vòng tự sửa, bộ nhớ hội thoại, phân quyền và đồng bộ dữ liệu đều chạy thật. Phần đánh giá agent theo cấu
+              hình A đến D vẫn dùng model giả lập; dữ liệu mẫu là bộ tổng hợp theo schema Olist.
             </p>
           </div>
           <div>

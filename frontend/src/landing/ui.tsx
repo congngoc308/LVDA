@@ -212,11 +212,11 @@ export function CtaBand({ title = "Chạy thử LVDA trên máy", lead = "Cần 
   );
 }
 
-/** Dòng ghi chú trung thực về trạng thái MVP, đặt cạnh mọi con số đo trên model giả lập. */
+/** Dòng ghi chú trung thực về trạng thái MVP, đặt cạnh các con số đo trên lỗi tự sinh. */
 export function MvpNote({ className }: { className?: string }) {
   return (
     <p className={cx("text-[13px] leading-[1.6] text-faint", className)}>
-      Đo trên lỗi do dự án tự sinh, dữ liệu tổng hợp theo schema Olist và model giả lập. <Link to={L("danh-gia")} className="text-accent hover:underline">Xem phương pháp và giới hạn</Link>
+      Bộ kiểm đo trên lỗi do dự án tự sinh và dữ liệu tổng hợp theo schema Olist. <Link to={L("danh-gia")} className="text-accent hover:underline">Xem phương pháp và giới hạn</Link>
     </p>
   );
 }

@@ -460,8 +460,10 @@ def _resolve(database_id: int, cid: str | None, question: str, cs: list[dict[str
 
 def _first_turn(cid: str, question: str) -> dict[str, Any] | None:
     """Lượt đầu nói phạm vi cho các câu sau (“từ giờ chỉ xét bang SP. Doanh thu 2018?”): ghi ràng buộc và chạy câu đã viết
-    ràng buộc vào. Chỉ gọi LLM khi JEV đọc câu là đặt phạm vi (chắc hoặc chưa chắc); câu đầu thường không gọi LLM."""
-    if _jev_scope(question) is False:
+    ràng buộc vào. Chỉ gọi LLM khi JEV chắc câu đặt phạm vi; câu đầu thường không gọi LLM."""
+    if not _jev_scope(question):
+        # chỉ gọi LLM khi JEV chắc câu đặt phạm vi: JEV chưa chắc mà vẫn gọi thì gần như mọi câu đầu tốn một lần LLM
+        # (log 17/12: 4,6–13 s cho “doanh thu 2 tháng gần đây”, lúc Gemini 503 còn chạy qua ba model)
         return None
     try:
         r = _ask_llm(question, [], [], None, [])

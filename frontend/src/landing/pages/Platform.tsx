@@ -10,14 +10,14 @@ const PARTS = [
   { to: "ket-noi-nguon", icon: <Cable size={19} />, title: "Kết nối nguồn", body: "Nối Postgres hoặc MySQL bằng role chỉ đọc, đồng bộ tăng dần." },
 ];
 
-const FLOW = ["Hiểu câu hỏi", "Tìm bảng & chỉ số", "Viết SQL", "Kiểm lineage", "Tự sửa tối đa 2 vòng", "Chạy", "Đối chiếu SQL chuẩn", "Trả lời"];
+const FLOW = ["Hiểu câu và nhớ hội thoại", "Khớp chỉ số chuẩn", "Tìm bảng & đường join", "Viết SQL", "Kiểm 19 luật", "Tự sửa theo nguyên nhân", "Chạy & đối chiếu", "Trả lời"];
 
 export default function PlatformPage() {
   usePageTitle("Nền tảng");
   return (
     <>
       <PageHero eyebrow="Nền tảng" title="LVDA kiểm SQL do model viết trước khi trả con số"
-        lead="SQL gửi từ app, MCP hay CI đều qua cùng bộ kiểm 12 luật."
+        lead="SQL gửi từ app, MCP hay CI đều qua cùng bộ kiểm 19 luật."
         actions={<><Cta to={L("cach-hoat-dong")}>Xem cách hoạt động</Cta><Cta to={L("bat-dau")} variant="secondary">Chạy thử trên máy</Cta></>}>
         <Frame><Shot name="column" eager alt="Canvas lineage của mart.fct_orders: cột gmv được chọn, đường từ raw.order_items qua stg_order_items sáng lên, khung bên phải hiện độ tin cậy 98% Xanh trên 40 câu hỏi." /></Frame>
       </PageHero>
@@ -28,17 +28,17 @@ export default function PlatformPage() {
         </div>
       </Section>
       <Section>
-        <SectionHead eyebrow="Quy trình" title="Một câu hỏi đi qua tám bước, bộ kiểm nằm ở bước 4"
-          lead="SQL bị kết luận Đỏ thì không được chạy. Agent tự sửa tối đa hai vòng, vẫn Đỏ thì câu trả lời bị giữ lại." />
+        <SectionHead eyebrow="Quy trình" title="Một câu hỏi đi qua tám bước, bộ kiểm nằm ở bước 5"
+          lead="SQL bị kết luận Đỏ thì được đưa đi sửa trước khi chạy. Hết vòng sửa vẫn Đỏ thì số bị ẩn sau lý do; câu đụng dữ liệu cá nhân thì không chạy." />
         <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {FLOW.map((s, i) => (
-            <li key={s} className={i === 3 ? "rounded-2xl border border-accent-line bg-accent-soft/50 p-5" : "rounded-2xl border border-line bg-panel p-5"}>
+            <li key={s} className={i === 4 ? "rounded-2xl border border-accent-line bg-accent-soft/50 p-5" : "rounded-2xl border border-line bg-panel p-5"}>
               <div className="font-mono text-[12.5px] text-accent">{String(i + 1).padStart(2, "0")}</div>
               <div className="mt-2 text-[16px] font-semibold">{s}</div>
             </li>
           ))}
         </ol>
-        <div className="mt-8"><Cta to={L("cach-hoat-dong")} variant="text">Xem 12 luật kiểm</Cta></div>
+        <div className="mt-8"><Cta to={L("cach-hoat-dong")} variant="text">Xem 19 luật kiểm</Cta></div>
       </Section>
       <CtaBand />
     </>

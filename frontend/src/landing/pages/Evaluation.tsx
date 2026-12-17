@@ -63,15 +63,29 @@ export default function EvaluationPage() {
   return (
     <>
       <PageHero eyebrow="Đánh giá" title="Kết quả đánh giá bộ kiểm và agent, kèm cách đo"
-        lead="Mọi số trên trang được tạo lại bằng lệnh make eval. Mỗi phần ghi rõ chỗ nào đo thật, chỗ nào dùng model giả lập.">
+        lead="Phần 1 đo hỏi đáp đầu-cuối với LLM thật. Các phần sau tạo lại bằng make eval; mỗi phần ghi rõ chỗ nào đo thật, chỗ nào dùng model giả lập.">
         <div className="flex gap-3 rounded-xl border border-warn/40 bg-warn-soft/60 p-5 text-[14.5px] leading-[1.65] text-ink-2">
           <AlertTriangle size={18} className="mt-0.5 shrink-0 text-warn" aria-hidden />
-          <div><b className="font-semibold text-ink">Các phần dùng LLM đều chạy bằng model giả lập.</b> Model viết SQL và LLM chấm được cài sẵn lỗi; bộ kiểm lineage chạy code thật. Vì vậy các bảng so sánh chỉ kiểm quy trình, chưa đo chất lượng model.</div>
+          <div><b className="font-semibold text-ink">Phần 3 và 4 vẫn dùng model giả lập.</b> Model viết SQL và LLM chấm ở đó được cài sẵn lỗi, nên hai bảng ấy chỉ kiểm quy trình. Phần 1 chạy với Gemini thật trên tập dev nhỏ; tập test chưa chạy.</div>
         </div>
       </PageHero>
 
+      <Section>
+        <SectionHead eyebrow="1. Hỏi đáp với LLM thật" title="48/51 lượt hỏi đạt cả bốn tiêu chí trên tập dev"
+          lead="25 câu hỏi có nhãn trên Olist, 51 lượt kể cả câu hỏi tiếp, chạy như người dùng thật (vai viewer, không dùng cache), Gemini viết SQL. Mỗi lượt được chấm 1–5 theo bốn tiêu chí; các lượt bị chấm thấp được đọc lại tay. Đo ngày 14/12/2026." />
+        <div className="grid gap-8 sm:grid-cols-4">
+          <Stat value="48/51" label="lượt đạt cả 4 tiêu chí" note="lần đầu 39/51 về độ đúng" />
+          <Stat value="26/26" label="câu hỏi tiếp nối đúng lượt" />
+          <Stat value="4,92" label="điểm độ đúng trung bình" note="đủ ý 4,86, đúng trọng tâm 4,98, mạch lạc 4,94" />
+          <Stat value="3,7 s" label="p50 mỗi lượt" note="p95 9,4 s; biểu đồ chọn sau khi số đã hiện" />
+        </div>
+        <p className="mt-6 max-w-[820px] text-[14px] leading-[1.65] text-muted">
+          <b className="font-semibold text-ink-2">Cách đọc:</b> tập dev nhỏ và đã được dùng để sửa pipeline, nên con số này lạc quan hơn thực tế. Tập test 25 câu được giữ riêng cho một lần đo cuối. Thời gian đo khi máy rảnh; log hội thoại thật trên kho lớn chậm hơn nhiều khi LLM quá tải.
+        </p>
+      </Section>
+
       <Section sunk>
-        <SectionHead eyebrow="1. Bộ kiểm trên SQL có nhãn" title="Bộ kiểm bắt cả 142 câu SQL sai và báo nhầm 0/60 câu đúng"
+        <SectionHead eyebrow="2. Bộ kiểm trên SQL có nhãn" title="Bộ kiểm bắt cả 142 câu SQL sai và báo nhầm 0/60 câu đúng"
           lead="SQL sai lấy từ hai nguồn: (a) biến thể cấy lỗi vào SQL chuẩn, gồm cả 8 ca lỗi chung, và (b) bản nháp đầu của agent. SQL đúng là truy vấn chuẩn của các chỉ số." />
         <div className="grid gap-8 sm:grid-cols-3">
           <Stat value="142/142" label="SQL sai bị bắt" note="(a) 60/60, (b) 82/82" />
@@ -95,7 +109,7 @@ export default function EvaluationPage() {
       </Section>
 
       <Section>
-        <SectionHead eyebrow="2. So với LLM chấm" title="Bộ kiểm cho cùng kết luận ở cả ba lần chạy"
+        <SectionHead eyebrow="3. So với LLM chấm" title="Bộ kiểm cho cùng kết luận ở cả ba lần chạy"
           lead="Hai bên chấm cùng 202 ca, mỗi bên 3 lần. LLM chấm ở đây là model giả lập, độ nhiễu được chỉnh theo mức thường gặp ở LLM chấm." />
         <div className="scroll-thin overflow-x-auto rounded-2xl border border-line bg-panel">
           <table className="w-full min-w-[760px] text-[14px]">
@@ -116,7 +130,7 @@ export default function EvaluationPage() {
       </Section>
 
       <Section sunk>
-        <SectionHead eyebrow="3. Agent theo model và cấu hình" title="Kết quả của agent qua bốn cấu hình A đến D"
+        <SectionHead eyebrow="4. Agent theo model và cấu hình (model giả lập)" title="Kết quả của agent qua bốn cấu hình A đến D"
           lead="Bộ gồm 116 câu hỏi tiếng Việt trên 12 chỉ số, trong đó có 9 câu ngoài phạm vi và 4 câu hỏi về định nghĩa." />
         <div className="mb-5 flex flex-wrap gap-x-5 gap-y-2 text-[13px] text-ink-2" aria-hidden>
           {SERIES.map((s) => <span key={s.key} className="inline-flex items-center gap-2"><span className={`${s.cls} size-2.5 rounded-[3px]`} />{s.label}</span>)}
@@ -151,7 +165,7 @@ export default function EvaluationPage() {
       </Section>
 
       <Section>
-        <SectionHead eyebrow="4. Hiểu câu hỏi và tìm bảng" title="Agent phân loại sai 2/50 câu, cả hai dùng cách diễn đạt lạ" />
+        <SectionHead eyebrow="5. Hiểu câu hỏi và tìm bảng" title="Agent phân loại sai 2/50 câu, cả hai dùng cách diễn đạt lạ" />
         <div className="grid gap-8 sm:grid-cols-3">
           <Stat value="96,0%" label="phân loại ý định" note="48/50, tập gán nhãn tay" />
           <Stat value="95,2%" label="khớp đúng chỉ số" note="40/42 câu có nêu chỉ số" />
@@ -164,7 +178,7 @@ export default function EvaluationPage() {
           <div>
             <H2>Giới hạn</H2>
             <ul className="mt-6 space-y-4 text-[15px] leading-[1.65] text-ink-2">
-              <li><b className="font-semibold">Chưa có LLM thật.</b> So sánh model, LLM chấm và nguồn lỗi (b) cần chạy lại với model thật và người gán nhãn.</li>
+              <li><b className="font-semibold">Tập đo LLM thật còn nhỏ.</b> 25 câu dev, chấm bằng LLM rồi đọc lại tay. So sánh model và cấu hình A–D vẫn cần chạy lại với model thật.</li>
               <li><b className="font-semibold">Dữ liệu tổng hợp.</b> Số dòng và phân phối sinh theo schema Olist. Có lệnh nạp CSV Olist thật từ Kaggle để chạy lại.</li>
               <li><b className="font-semibold">Chỉ một dialect SQL.</b> Hiện chỉ hỗ trợ Postgres, mỗi database ứng với một warehouse.</li>
             </ul>

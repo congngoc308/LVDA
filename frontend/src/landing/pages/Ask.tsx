@@ -36,12 +36,31 @@ function YellowMock() {
   );
 }
 
+function FollowMock() {
+  return (
+    <Frame glow={false}>
+      <div className="p-5 sm:p-6">
+        <div className="ml-auto w-fit rounded-xl bg-raised px-4 py-2.5 text-[14.5px]">còn theo miền thì sao</div>
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-[13px] text-faint">
+          <span>Nối với</span><span className="rounded-md bg-sunk px-2 py-0.5 text-ink-2"><span className="font-mono text-accent">#1</span> doanh thu 2 tháng gần đây</span><span>hỏi tiếp</span>
+        </div>
+        <p className="mt-2.5 text-[13px] text-faint">Hiểu là: <span className="text-ink-2">doanh thu 27/07–26/09/2026 chia theo miền</span></p>
+        <div className="mt-4 space-y-2 rounded-lg bg-sunk p-4 font-mono text-[13px] text-ink-2">
+          <div className="flex justify-between"><span>Miền Nam</span><span>812.430,11</span></div>
+          <div className="flex justify-between"><span>Miền Bắc</span><span>701.902,47</span></div>
+          <div className="flex justify-between"><span>Miền Trung</span><span>299.715,43</span></div>
+        </div>
+      </div>
+    </Frame>
+  );
+}
+
 export default function AskPage() {
   usePageTitle("Hỏi & kiểm");
   return (
     <>
       <PageHero eyebrow="Hỏi & kiểm" title="Mỗi câu trả lời kèm phiếu kiểm và lineage"
-        lead="Bạn hỏi bằng tiếng Việt, LVDA trả con số kèm kết luận Xanh, Vàng hoặc Đỏ."
+        lead="Bạn hỏi bằng tiếng Việt, kể cả gõ không dấu hay viết tắt. LVDA trả con số kèm kết luận Xanh, Vàng hoặc Đỏ và nhớ ngữ cảnh cho câu hỏi tiếp."
         actions={<><Cta to={`${L()}#demo`}>Xem demo</Cta><Cta to={L("cach-hoat-dong")} variant="secondary">Bộ kiểm hoạt động thế nào</Cta></>}>
         <Frame className="mx-auto max-w-[980px]"><Shot name="answer" eager alt="Thẻ trả lời doanh thu theo loại thanh toán năm 2017 với kết luận Đã kiểm: Xanh, bảng bốn loại thanh toán, phiếu kiểm hai lần và đồ thị lineage." /></Frame>
       </PageHero>
@@ -71,7 +90,13 @@ GROUP BY o.customer_state
 -- chỉ số customer_count đếm theo customer_unique_id`}</Code>} />
       </Section>
       <Section>
-        <Feature flip eyebrow="Khi không có chỉ số" title="Câu hỏi chưa có chỉ số vẫn được trả lời, cao nhất là Vàng"
+        <Feature flip eyebrow="Hỏi tiếp" title="Hỏi tiếp như đang nói chuyện"
+          body="“Còn theo miền thì sao”, “số trước sai rồi, chỉ tính đơn đã giao”: bộ nhớ hội thoại biết câu mới nối với lượt nào và giữ bộ lọc, kỳ của lượt đó."
+          points={["Thẻ trả lời ghi rõ đang nối với lượt nào, bấm để cuộn tới", "Không chắc nối lượt nào thì hỏi lại bằng nút chọn", "Luật Q06 bắt câu hỏi tiếp lỡ bỏ bộ lọc của câu trước"]}
+          visual={<FollowMock />} />
+      </Section>
+      <Section sunk>
+        <Feature eyebrow="Khi không có chỉ số" title="Câu hỏi chưa có chỉ số vẫn được trả lời, cao nhất là Vàng"
           body="Agent tự viết SQL rồi gửi câu trả lời vào hàng đợi duyệt. Được duyệt thì câu đó thành truy vấn mẫu."
           visual={<YellowMock />} />
       </Section>

@@ -1,273 +1,291 @@
-# LVDA — Lineage-Verified Data Agent (MVP)
+# LVDA: Lineage-Verified Data Agent
 
-Agent dữ liệu trả lời câu hỏi về warehouse bằng tiếng Việt và **kiểm từng con số theo lineage cột trước khi trả lời**.
+Agent hỏi đáp trên data warehouse bằng tiếng Việt. Agent viết SQL, rồi **một bộ kiểm tất định đối chiếu câu SQL đó với lineage cột,
+định nghĩa chỉ số đã chứng nhận và chính câu hỏi** trước khi con số được hiện ra.
 
 ![Demo LVDA](docs/media/demo.gif)
 
-Video đầy đủ (2 phút 30 giây, kịch bản KB-1 đến KB-5): [docs/media/demo.mp4](docs/media/demo.mp4). Gồm:
-- câu trả lời Xanh;
-- cột đo sai được tự sửa;
-- join nhân dòng bị bắt;
-- câu hỏi chưa có chỉ số chuẩn được trả lời ở mức Vàng;
-- SQL được kiểm qua MCP.
+Video đầy đủ 2 phút 30 giây: [docs/media/demo.mp4](docs/media/demo.mp4). Video quay giao diện bản trước, chưa có bộ nhớ hội thoại.
 
-## Vấn đề và cách LVDA giải
+**Mục lục**
+1. [Bài toán](#1-bài-toán)
+2. [Dữ liệu](#2-dữ-liệu)
+3. [Phương pháp](#3-phương-pháp)
+4. [Thực nghiệm](#4-thực-nghiệm)
+5. [Kết quả](#5-kết-quả)
+6. [Hạn chế và hướng cải thiện](#6-hạn-chế-và-hướng-cải-thiện)
+7. [Cài đặt và chạy](#7-cài-đặt-và-chạy)
+8. [Tái tạo kết quả](#8-tái-tạo-kết-quả)
+9. [Cấu trúc repository](#9-cấu-trúc-repository)
+10. [Phần việc của tác giả](#10-phần-việc-của-tác-giả)
 
-Text-to-SQL thường sai theo kiểu **vẫn chạy được**: chọn nhầm cột đo, thiếu bộ lọc nghiệp vụ, join làm nhân dòng, đếm theo
-sai khóa. Người hỏi nhận một con số trông hợp lý mà không biết nó sai.
+---
 
-LVDA đọc câu SQL model vừa viết và rút ra **dấu vân tay lineage**: cột đo, bộ lọc, join, cột thời gian, độ chi tiết. Sau đó
-so với định nghĩa chỉ số đã chứng nhận và đưa ra phán quyết **Xanh / Vàng / Đỏ** kèm bằng chứng.
+## 1. Bài toán
 
-- **Đỏ:** agent tự sửa tối đa hai vòng. Vẫn Đỏ thì con số bị giữ lại và chuyển vào hàng đợi duyệt.
-- **Xanh:** câu trả lời còn được đối chiếu với SQL chuẩn của chỉ số trước khi hiển thị.
-- **Câu hỏi không chỉ số nào diễn đạt được** (ví dụ "người bán ở SP có trên 10 đơn"): agent viết SQL riêng, chỉ kiểm bằng
-  luật chung, tối đa ở mức Vàng và gửi data engineer duyệt.
+**Vấn đề.** Text-to-SQL thường sai theo kiểu *vẫn chạy được*. Model lấy nhầm cột đo, quên lọc đơn đã giao, join làm nhân dòng,
+hay cộng số tồn kho qua mọi lần chụp. Câu SQL vẫn chạy và vẫn ra một con số trông hợp lý, nên người hỏi không biết nó sai.
 
-> **Trạng thái MVP.** Dữ liệu là bộ tổng hợp theo lược đồ Olist (có sẵn bộ nạp CSV cho dữ liệu Kaggle thật). Mọi phần cần
-> LLM chạy bằng **model mô phỏng** có cài sẵn lỗi, qua cùng giao diện mà một model tương thích OpenAI sẽ dùng: viết SQL,
-> sửa SQL, viết câu trả lời và baseline LLM-as-judge. Những phần còn lại là thật: bộ kiểm định, vòng tự sửa, đối chiếu,
-> phân quyền và bộ đánh giá.
+Ví dụ thật trong log ngày 17/12/2026: hỏi tồn kho theo miền, model nối bảng tồn kho qua bảng niêm yết sản phẩm (mỗi sản phẩm
+bày ở 4–5 cửa hàng). Tổng ba miền tháng 1/2024 ra **7,04 triệu**, trong khi tổng thật là **1,57 triệu**, gấp 4,47 lần. Bộ kiểm
+bắt được lỗi này bằng luật V05 (nhân dòng do join).
 
-## Kết quả
+**Mục tiêu.** Trả lời câu hỏi số liệu bằng tiếng Việt (có dấu, không dấu, viết tắt, hỏi tiếp) với ba yêu cầu:
+1. **Đúng:** mọi con số phải đi qua bộ kiểm; câu có lỗi bị ẩn số hoặc không chạy.
+2. **Giải thích được:** mỗi câu trả lời kèm phiếu kiểm (lineage, các lần thử, phát hiện, SQL, trace).
+3. **Nhanh và rẻ:** câu khớp chỉ số chuẩn không gọi LLM viết SQL; LLM dùng model nhỏ trước.
 
-| | Kết quả |
+**Phạm vi.**
+
+| Trong phạm vi | Ngoài phạm vi |
 |---|---|
-| Bắt câu SQL lỗi | **142/142** (60 lỗi gài vào SQL chuẩn + 82 bản nháp đầu của agent) |
-| Báo nhầm | **0/60** câu SQL đúng |
-| Thời gian kiểm | p50 ≈ 12 ms, p95 ≈ 17 ms, không gọi LLM |
-| So với LLM-as-judge (mô phỏng) | judge bắt 60–65%, báo nhầm 8–24%, 3 lần chạy cho cùng kết quả chỉ 48–75% số câu |
-| Agent, mock-small | 31% đúng khi không kiểm → **91%** khi có bộ kiểm + tự sửa; câu sai lọt qua từ 80 xuống 1 |
+| Câu hỏi số liệu, xu hướng, xếp hạng, so sánh kỳ trên Postgres | Dự báo, mô hình hóa thống kê |
+| Câu hỏi tiếp trong một cuộc hội thoại, hỏi “vì sao”, hỏi định nghĩa, schema, lineage | Ghi dữ liệu vào nguồn (chỉ nhận role chỉ đọc) |
+| Kiểm SQL người dùng dán vào, qua app, MCP hoặc CLI | Dialect khác Postgres (sqlglot hỗ trợ, catalog chưa có bộ đọc) |
+| Nguồn ngoài Postgres, MySQL qua đồng bộ tăng dần | CDC đọc WAL/binlog |
 
-Tập lỗi do chính dự án sinh ra. Vì vậy các con số đo được **những loại lỗi đã biết**, chưa phải các kiểu sai chưa biết của
-một model thật.
-- Phương pháp, bảng đầy đủ và giới hạn: [EVAL.md](EVAL.md).
-- Kiến trúc: [ARCHITECTURE.md](ARCHITECTURE.md).
+## 2. Dữ liệu
 
-## Chạy thử
+| Bộ dữ liệu | Nguồn | Quy mô | Dùng để |
+|---|---|---|---|
+| **Olist (mặc định)** | Sinh tổng hợp theo lược đồ của [Brazilian E-Commerce Public Dataset by Olist](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce). Có bộ nạp CSV thật: `--olist-dir <thư mục>` | 9 bảng `raw` → view `stg_*` → 26 bảng/view ở `mart`; 12 chỉ số chuẩn | Hỏi đáp, bộ kiểm, đánh giá |
+| **Bán lẻ đa kênh** | Sinh tổng hợp (`backend/lvda/seed/enterprise.py`) | 500 bảng, 4.081 cột, 10 miền, 237 join khai báo, 225 cột dữ liệu cá nhân, 20 bảng ngừng dùng | Thử catalog và lineage ở quy mô doanh nghiệp |
+| **Database ngoài** | Postgres/MySQL người dùng kết nối, chép vào schema `src_<id>` | Tùy nguồn | Hỏi đáp trên dữ liệu không phải Olist, chưa có chỉ số chuẩn |
 
-**Cách 1: toàn bộ trong Docker** (cần Docker Desktop):
+**Xử lý.** Lớp `mart` là các view SQL trong `backend/warehouse/mart/`. Catalog đọc định nghĩa view từ `pg_views`, phân tích
+bằng sqlglot thành lineage cột rồi lưu snapshot. Cột dữ liệu cá nhân được đánh dấu trong catalog: không vào chỉ mục giá trị,
+bị thay bằng bí danh khi viewer xem, và chỉ đi tới LLM dưới dạng tham số `:pN`.
 
-```powershell
-docker compose up -d --build           # db :5460, api :8020, web :5179 (lần đầu tự seed dữ liệu), nguồn mẫu :5461
-docker compose --profile mysql up -d   # tùy chọn: nguồn MySQL mẫu ở :3307
+**Quyền sử dụng.** Dữ liệu trong repo là dữ liệu tổng hợp, không có thông tin người thật. Bộ Olist gốc trên Kaggle dùng giấy phép
+CC BY-NC-SA 4.0; repo không kèm bộ này, chỉ kèm bộ nạp.
+
+**Tập đánh giá.** Mô tả ở [mục 4](#4-thực-nghiệm).
+
+## 3. Phương pháp
+
+### Ý tưởng chính
+
+1. **Metric-first.** Câu khớp chỉ số đã chứng nhận (YAML có phiên bản, người ký) thì dựng SQL thẳng từ định nghĩa, không cần LLM
+   viết SQL. Chỉ câu ad-hoc mới đi qua truy xuất và LLM.
+2. **Kiểm tất định thay cho LLM-as-judge.** Bộ kiểm dùng sqlglot rút *dấu vân tay lineage* của câu SQL (cột đo, bộ lọc, join, cột
+   thời gian, độ chi tiết), rồi áp 19 luật. Mỗi lần kiểm khoảng 12 ms, không tốn token, cùng câu SQL luôn ra cùng kết luận, và mỗi
+   phát hiện nói rõ sai ở đâu, đủ để model sửa.
+3. **Hiểu câu bằng câu hỏi đóng, không bằng luật bắt chữ.** Loại lượt, câu nối với lượt nào, dạng kết quả, kỳ có tương đối không:
+   các quyết định này do JEV (TypeSafe) trả lời trong **một** lần gọi mỗi lượt, kèm xác suất đã hiệu chỉnh. Không có JEV thì dùng
+   luật dự phòng. Code chỉ kiểm những gì kiểm được bằng cấu trúc (tên bảng, cột, khóa, kỳ trong SQL).
+4. **Số liệu luôn từ SQL.** LLM không tự viết con số. Câu trả lời dựng từ bảng kết quả; Numeric Guard loại câu chữ có số không có
+   trong kết quả.
+
+### Pipeline của một câu hỏi
+
+```
+câu hỏi ──▶ Guards ──▶ Bộ nhớ hội thoại ∥ Phiếu hiểu JEV   (chạy song song)
+                              │
+                              ▼
+            T1 loại lượt ──▶ trả lời bằng chữ (vì sao, giải thích, định nghĩa, schema, lineage)
+                │ câu số liệu
+                ▼
+            M0 chuẩn hóa, tính kỳ ──▶ M1 cache ──▶ M2 định tuyến ──▶ M3 khớp chỉ số ──(khớp)──▶ SQL từ định nghĩa ─┐
+                                                                         │ ad-hoc                               │
+                                       M5 truy xuất 5 chỉ mục × (từ khóa, vector) ∥ M9a ví dụ                   │
+                                       M6 chọn bảng ──▶ M7 đường join ∥ M8 giá trị, PII ∥ M9b xếp ví dụ          │
+                                       M10 LLM viết SQL (JSON có kiểm) ──────────────────────────────────────────┤
+                                                                                                                 ▼
+                                       M11 kiểm 19 luật ──(Đỏ)──▶ sửa theo nguyên nhân ──▶ M11
+                                            │ Xanh/Vàng, hoặc hết vòng sửa
+                                            ▼
+                                       M12 EXPLAIN + chạy chỉ đọc + đối chiếu ──▶ M13 đáp án, Numeric Guard ──▶ M14 outbox
 ```
 
-**Cách 2: chạy dev** (Python 3.11, Node 20 trở lên):
+| Thành phần | Chọn gì | Vì sao |
+|---|---|---|
+| Điều phối | LangGraph, nhánh song song bằng `Send`, không checkpointer | Rẽ nhánh tất định theo ý định, vùng tin cậy và phán quyết; bộ nhớ lưu có chủ đích thay vì ghi state sau mỗi bước |
+| Bộ nhớ hội thoại | Thẻ lượt có cấu trúc, phiếu phân tích của hội thoại, một lần LLM viết lại câu hỏi tiếp | Câu hỏi tiếp phải giữ đúng bộ lọc và kỳ của lượt được nhắc tới; luật Q06 kiểm lại điều này trên SQL |
+| Tiếng Việt | Aho-Corasick trên hai luồng có dấu/không dấu, MinHash LSH cho giá trị, ngữ pháp thời gian, lịch âm | Người dùng gõ không dấu và viết tắt; LLM hay tính sai ngày, nên code tính kỳ, LLM chỉ dịch cụm lạ sang cấu trúc |
+| Truy xuất | 5 chỉ mục (bảng, cột, chỉ số, join, giá trị) × FTS/trigram và vector BGE-M3, gộp RRF, rerank khi sát điểm | Schema không phải văn bản; mỗi loại thẻ có cách tìm riêng. Bảng bị cấm lọc ngay trong truy vấn tìm kiếm |
+| Đường join | Cây Steiner có trọng số ngữ cảnh, phát hiện fan-out và chasm trap | Chọn đường join ngắn nhất dễ đi qua bảng trung gian sai và làm nhân dòng |
+| LLM | Một cổng cho Gemini, Groq, DeepSeek…; model yếu chạy trước, lỗi thì chuyển ngay model kế tiếp, gửi kép sau 6 s | Gói miễn phí hay 503 và hết hạn mức; mỗi lượt có trần 30 s |
+| Embedding, rerank | BGE-M3 và bge-reranker-v2-m3, ONNX INT8 trên CPU | Không gửi schema ra ngoài, không tốn hạn mức |
+
+Chi tiết từng module: [ARCHITECTURE.md](ARCHITECTURE.md) và báo cáo kiến trúc [docs/LVDA_Kien_truc_he_thong_v3.pdf](docs/LVDA_Kien_truc_he_thong_v3.pdf).
+
+### 19 luật của bộ kiểm
+
+| Nhóm | Luật |
+|---|---|
+| Lineage và định nghĩa (V01–V12) | định danh không tồn tại, sai cột đo, thiếu bộ lọc bắt buộc, bộ lọc khác định nghĩa, **nhân dòng do join**, sai hàm tổng hợp, sai khóa thực thể, sai cột thời gian, đường join chưa khai báo, lộ cột nhạy cảm, dùng đối tượng ngừng dùng, không phân tích được SQL |
+| Đối chiếu câu hỏi (Q01–Q07) | lệch đối tượng, lệch số đo, thiếu hoặc sai kỳ, thiếu ngưỡng, suy thuộc tính từ dữ liệu cá nhân, câu hỏi tiếp đổi bộ lọc của câu trước, cộng trùng bảng ảnh chụp |
+
+**Kết luận:** Xanh (khớp định nghĩa), Vàng (chưa có định nghĩa để so, tối đa cho câu ad-hoc), Đỏ (sai luật: đưa đi sửa; hết vòng sửa
+vẫn Đỏ thì số bị ẩn sau lý do), Giữ lại (đụng dữ liệu cá nhân: không chạy).
+
+## 4. Thực nghiệm
+
+| Thí nghiệm | Dữ liệu | Cách chia | Chỉ số |
+|---|---|---|---|
+| **A. Bộ kiểm trên SQL có nhãn** | (a) 60 SQL đột biến từ SQL chuẩn của 12 chỉ số, kể cả 8 lỗi chung; (b) bản nháp đầu của agent; 60 SQL đúng | Toàn bộ là tập đánh giá; bộ kiểm không học từ dữ liệu | Recall, tỉ lệ báo nhầm, độ trễ p50/p95 |
+| **B. Bộ kiểm so với LLM-as-judge** | 202 ca của A, mỗi bên chạy 3 lần | Như A | Recall, báo nhầm, tỉ lệ cùng kết luận qua 3 lần, chi phí |
+| **C. Agent theo cấu hình A–D** | 116 câu hỏi tiếng Việt: 12 chỉ số × 9 mẫu câu, 9 câu ngoài phạm vi, 4 câu định nghĩa | Toàn bộ | Đúng / sai có cảnh báo / bị giữ / sai im lặng |
+| **D. Hỏi đáp đầu-cuối với LLM thật** | Golden v0: 100 câu có nhãn trên Olist, chọn 50 câu rồi chia **dev 25 / test 25**; câu hỏi tiếp được tính thành lượt riêng (51 lượt ở dev) | Chỉ làm việc trên dev; **test giữ kín cho một lần đo cuối** | 4 tiêu chí chấm 1–5 (Correctness, Completeness, Relevance, Coherence) bằng LLM, đọc lại tay các lượt bị chấm thấp; đúng nối ngữ cảnh; p50/p95 |
+| **E. Log hội thoại thật** | `backend/logs/trace.jsonl` + `app.qa_runs` | Không chia, dùng để tìm lỗi mới | Thời gian từng bước, số lần gọi model, loại lỗi |
+
+Ở thí nghiệm D, agent chạy với vai viewer, không dùng cache, gửi `conversation_id` như app thật (không chỉ định trước lượt được
+hỏi tiếp, để điểm bộ nhớ không bị cao giả).
+
+## 5. Kết quả
+
+### Bộ kiểm (thí nghiệm A, B)
+
+| Phép đo | Kết quả |
+|---|---|
+| SQL sai bị bắt | **142/142**: (a) 60/60, (b) 82/82 |
+| Báo nhầm trên SQL đúng | **0/60** |
+| Thời gian kiểm | p50 **11,9 ms**, p95 17,4 ms, không gọi LLM |
+
+| Bên kiểm | Recall | Báo nhầm | Cùng kết luận qua 3 lần | Chi phí mỗi ca |
+|---|---|---|---|---|
+| Bộ kiểm lineage | 100,0% | 0,0% | 100% | 0 USD |
+| LLM chấm (mock-large) | 64,8% | 8,3% | 74,8% | 0,00063 USD |
+| LLM chấm (mock-small) | 60,3% | 23,9% | 48,5% | 0,00004 USD |
+
+### Hỏi đáp đầu-cuối với LLM thật (thí nghiệm D, tập dev, 14/12/2026)
+
+| Phép đo | Kết quả |
+|---|---|
+| Lượt đạt cả 4 tiêu chí | **48/51** (lần chạy đầu: 39/51 về Correctness) |
+| Câu hỏi tiếp nối đúng lượt | **26/26** |
+| Điểm trung bình (1–5) | Correctness 4,92, Completeness 4,86, Relevance 4,98, Coherence 4,94 |
+| Thời gian mỗi lượt | p50 **3,7 s**, p95 9,4 s (biểu đồ chọn sau khi số đã hiện, thêm 1,2–5,3 s) |
+
+Báo cáo từng lượt: [backend/eval/golden_dev_ket_qua.html](backend/eval/golden_dev_ket_qua.html).
+
+### Agent theo cấu hình (thí nghiệm C, model giả lập)
+
+| Cấu hình | mock-small đúng | Sai im lặng |
+|---|---|---|
+| A. chỉ schema | 31,0% | 80/116 |
+| B. + chỉ số và truy vấn mẫu | 57,8% | 49/116 |
+| C. + nhãn của bộ kiểm | 56,9% | 0/116 |
+| D. + tự sửa | 91,4% | 1/116 |
+
+Bảng đầy đủ và cách đọc: [EVAL.md](EVAL.md).
+
+### Ví dụ đầu ra
+
+```
+Hỏi:   giá trị đơn trung bình năm 2018
+Đáp:   212,03 BRL                                   [Xanh, theo chỉ số aov]
+       Giả định: chỉ tính đơn đã giao; mẫu số là số đơn, không phải số món
+Phiếu: Lần 0: SQL chuẩn, Xanh
+
+Hỏi:   thế xét theo phân bố miền thì s              (hỏi tiếp lượt #2: tồn kho theo tháng)
+Đáp:   [Đỏ, số bị ẩn]  Câu SQL vẫn vi phạm luật kiểm định sau khi tự sửa nên con số dễ sai.
+Phiếu: Lần 0: LLM viết, Đỏ V05
+       V05 Nhân dòng do join: JOIN src_43.merch_fct_listing AS l ON p.id = l.product_id
+```
+
+## 6. Hạn chế và hướng cải thiện
+
+| Hạn chế | Hệ quả | Hướng cải thiện |
+|---|---|---|
+| Lỗi ở thí nghiệm A do dự án tự sinh | 100% chỉ nói bộ kiểm bắt được **loại lỗi đã biết**, chưa nói gì về lỗi lạ của model thật | Gán nhãn tay các SQL sai lấy từ log thật |
+| Thí nghiệm B, C dùng model giả lập | Hai bảng đó kiểm quy trình, chưa đo chất lượng model | Chạy lại với Gemini, Groq, DeepSeek |
+| Tập dev nhỏ (25 câu) và đã dùng để sửa pipeline | Con số D lạc quan hơn thực tế | Chạy tập test một lần; mở rộng golden |
+| Hết ngân sách 30 s khi LLM quá tải | Câu Đỏ có thể không kịp vòng sửa, chạy với số bị ẩn (log 17/12) | Ưu tiên vòng sửa cho lỗi nhân dòng; trần thời gian cho bước tìm giá trị |
+| Câu hỏi tiếp có thể giữ bảng không chia được theo nhóm mới | Model đi đường vòng qua bảng trung gian, nhân dòng | Chỉ giữ bảng của câu trước khi bảng đó nối được tới nhóm mới |
+| Luật Q07 bỏ sót khi SQL có lọc thời gian | Cộng nhiều lần chụp tồn kho trong một năm vẫn lọt | Báo lỗi khi khoảng lọc bao nhiều lần chụp mà không chọn một lần |
+| Một dialect, đồng bộ tăng dần không thấy dòng bị xóa | Chỉ Postgres; bản sao có thể lệch | Bộ đọc catalog cho dialect khác; CDC |
+
+## 7. Cài đặt và chạy
+
+**Yêu cầu:** Docker Desktop. Chạy dev thêm Python 3.11 và Node 20.
 
 ```powershell
+# Cách 1: toàn bộ trong Docker (lần đầu tự seed dữ liệu)
+docker compose up -d --build           # db :5460, api :8020, web :5179, nguồn mẫu Postgres :5461
+docker compose --profile mysql up -d   # tùy chọn: nguồn MySQL mẫu :3307
+
+# Cách 2: chạy dev
 docker compose up -d --wait db
 cd backend
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -e ".[mcp,dev]"
-.\.venv\Scripts\python -m lvda.seed.bootstrap            # --reset làm lại từ đầu, --olist-dir <đường dẫn> dùng CSV thật, --no-enterprise bỏ warehouse 500 bảng
+.\.venv\Scripts\python -m lvda.seed.bootstrap     # --reset, --olist-dir <csv Kaggle>, --no-enterprise
+make models                                       # BGE-M3 + reranker ONNX INT8 (~1,1 GB) vào backend/models
 .\.venv\Scripts\python -m uvicorn lvda.main:app --port 8020
 cd ..\frontend; npm install; npm run dev
 ```
 
-Sau lần cài đầu, `.\scripts\dev.ps1` bật cả ba. Nếu có `make`: `make up`, `make seed`, `make api`, `make web`. Trên Windows,
-nếu bootstrap báo `UnicodeEncodeError` thì đặt `PYTHONUTF8=1` trước khi chạy.
-
-Mở http://localhost:5179. Mật khẩu của các tài khoản mẫu là `lvda1234`:
+Mở http://localhost:5179, mật khẩu chung `lvda1234`:
 
 | Email | Vai trò |
 |---|---|
-| `engineer@lvda.dev` | engineer: định nghĩa và chứng nhận chỉ số, duyệt, quản lý thành viên, link chia sẻ, cấu hình |
-| `analyst@lvda.dev` | viewer: hỏi, kiểm SQL, xem chỉ số và dữ liệu (cột dữ liệu cá nhân bị che) |
-| `guest@lvda.dev` | chưa có quyền gì: dùng để thử link chia sẻ |
+| `engineer@lvda.dev` | engineer: chứng nhận chỉ số, duyệt, cấu hình, cắm khóa LLM |
+| `analyst@lvda.dev` | viewer: hỏi, kiểm SQL, xem dữ liệu (cột cá nhân bị che) |
+| `guest@lvda.dev` | chưa có quyền, dùng để thử link chia sẻ |
 
-Trang đăng nhập có nút đăng ký. Tài khoản mới chưa có quyền vào database nào cho tới khi được mời hoặc mở link chia sẻ.
+**Cắm LLM:** engineer vào **Chỉ số & cấu hình → Luật, mô hình & giới hạn**, dán khóa Gemini, Groq hoặc DeepSeek (mã hóa Fernet,
+chỉ hiện 4 ký tự cuối). Hoặc đặt `GEMINI_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY` trong `.env`. Khóa JEV (tùy chọn) dán ở cùng
+chỗ. Không có khóa LLM thì câu khớp chỉ số chuẩn và chế độ kiểm SQL vẫn chạy đầy đủ.
 
-Trang giới thiệu sản phẩm (14 trang, không cần đăng nhập) ở http://localhost:5179/gioi-thieu.
+Các biến môi trường khác: [.env.example](.env.example). Trên Windows, nếu bootstrap báo `UnicodeEncodeError` thì đặt `PYTHONUTF8=1`.
 
-Cấu hình qua biến môi trường, xem [.env.example](.env.example).
+**Tính năng khác:**
+- **Kiểm SQL từ ngoài app:** `lvda verify --sql "…" --metric order_count` (thoát mã 1 khi Đỏ, dùng được trong CI); server MCP với
+  5 tool `verify_sql`, `explain_sql_lineage`, `list_metrics`, `get_metric_definition`, `run_certified_metric`
+  (`claude mcp add lvda -- <python> backend\mcp_server.py`).
+- **Kết nối database:** dán chuỗi kết nối Postgres/MySQL, LVDA kiểm role chỉ đọc, chép vào `src_<id>`, đồng bộ tăng dần theo lịch.
+- **Catalog và lineage cột** cho hàng trăm bảng; **chỉ số YAML** có phiên bản và chứng nhận; **chia sẻ** bằng link có hạn và
+  nhật ký chỉ ghi thêm.
+- Mô tả đầy đủ các màn hình: [docs/LVDA-chuc-nang-va-workflow.md](docs/LVDA-chuc-nang-va-workflow.md); trang giới thiệu ở
+  http://localhost:5179/gioi-thieu.
 
-## Các màn hình
+## 8. Tái tạo kết quả
 
-Thanh trên cùng có bốn tab và hai nút: database đang mở, **Chỉ số & cấu hình**. Viewer thấy Hỏi & kiểm và Dữ liệu; engineer
-thấy cả bốn tab.
+| Kết quả | Lệnh | Đầu ra |
+|---|---|---|
+| Test, lint, kiểu | `make check` (ruff, mypy, 479 test, ngưỡng phủ bộ kiểm 80%) | terminal |
+| Thí nghiệm A, B, C | `make eval` (Windows: `.\scripts\eval.ps1`) | `backend/eval/results/*.md`, `app.eval_runs`, [EVAL.md](EVAL.md) |
+| Thí nghiệm D | `cd backend; $env:PYTHONUTF8=1; python -m eval.dev_eval; python -m eval.dev_judge; python -m eval.dev_report` | `backend/eval/results/dev-latest.*`, `backend/eval/golden_dev_ket_qua.html` |
+| Phân loại lượt và ý định | `python -m eval.routing_eval --days 7` | `backend/eval/results/routing-latest.json` |
 
-### Hỏi & kiểm
+Thí nghiệm A, B, C tất định (model giả lập có seed, dữ liệu tổng hợp có seed). Thí nghiệm D cần khóa LLM; kết quả dao động theo
+model và lúc gọi, và bộ chấm nhớ kết quả trong `results/judge-cache.json`.
 
-Một ô nhập cho cả câu hỏi và SQL: gõ `SELECT`/`WITH` thì ô tự chuyển sang chế độ kiểm SQL.
-- **Trước khi gửi:** ô nhập cho thấy câu hỏi được hiểu thế nào, và đưa ra các chỉ số khác nếu câu hỏi mơ hồ.
-- **Trang đầu:** câu hỏi mẫu, câu SQL mẫu có lỗi thường gặp và lịch sử hỏi.
-- **Câu trả lời:** con số, phán quyết, kết quả đối chiếu với SQL chuẩn, các giả định.
-- **Phiếu kiểm** (gập lại với câu Xanh) có chuỗi các lần thử (Lần 0: LLM viết, Đỏ → Lần 1: Tự sửa, Xanh) và bốn tab:
-  - **Lineage:** đồ thị nguồn → mart → phép tính → kết quả; nút sai tô đỏ, bộ lọc thiếu vẽ nét đứt.
-  - **Phát hiện:** lỗi theo từng luật, kèm cách sửa.
-  - **SQL:** so sánh giữa các vòng sửa.
-  - **Trace:** các bước, token, chi phí, ms, request_id.
-- **Cuối câu trả lời:** hỏi tiếp, tải CSV, đánh dấu số đúng hoặc sai (sai thì gửi duyệt).
+Test dùng chung database với app (:5460). Nếu dữ liệu dev đã bị sửa tay (ví dụ gỡ quyền của `analyst@lvda.dev`), chạy trên một
+Postgres sạch sau `lvda.seed.bootstrap`, giống CI. CI (`.github/workflows/ci.yml`): gitleaks, ruff, mypy, bootstrap, pytest kèm
+coverage, đánh giá, build frontend.
 
-**Chỉ số & cấu hình** mở một panel đè lên phiên hỏi:
-- **Chỉ số:** định nghĩa YAML, đồ thị lineage, chứng nhận hoặc ngừng dùng, so sánh phiên bản, nhắc "cần chứng nhận lại",
-  xuất YAML, nhập từ MetricFlow, form thêm chỉ số mới. Viewer chỉ xem được.
-- **Luật, model & truy vấn mẫu** (chỉ engineer): bật/tắt và đổi mức của từng luật, chọn model, đặt giới hạn.
+## 9. Cấu trúc repository
 
-### Đánh giá (engineer)
-
-Dashboard với 8 **card hệ thống**: Cần bạn xử lý, Phán quyết 30 ngày, Chỉ số vận hành, Xu hướng theo ngày, Từ câu hỏi tới con
-số, Lỗi agent hay mắc, Chỉ số × phán quyết, Độ tin cậy của bộ kiểm định.
-- Bố cục cố định, chỉ để xem thống kê. Bấm vào một card để mở trang liên quan (hàng đợi duyệt, lịch sử câu hỏi,
-  báo cáo đánh giá, chỉ số chuẩn).
-- **Cần bạn xử lý:** mở hàng đợi duyệt. Duyệt một câu trả lời thì nó thành truy vấn mẫu cho agent.
-
-**Báo cáo chi tiết** giữ các kết quả kỹ thuật:
-- bộ kiểm theo từng luật và nguồn lỗi;
-- so sánh với LLM-as-judge;
-- agent theo model và cấu hình A–D.
-
-### Dữ liệu
-
-Catalog thiết kế cho hàng trăm bảng.
-- **Trang đầu:** không liệt kê mọi bảng. Thay vào đó là bảng vừa xem, bảng agent dùng nhiều nhất, bảng đứng sau chỉ số đã
-  chứng nhận, và các miền nghiệp vụ.
-- **Tìm kiếm:** xếp hạng bảng và cột theo tên, mô tả (gõ không dấu cũng được) và mức agent đã dùng.
-- **Canvas lineage (React Flow):** mỗi bảng mở ra một canvas, mỗi lớp một làn (nguồn → staging → mart → chỉ số). Bấm vào một
-  cột thì cả đường đi của nó hiện ra, kèm panel:
-  - **độ tin cậy:** câu hỏi đã dùng cột, tỉ lệ Xanh, lỗi bộ kiểm từng bắt, chỉ số đã chứng nhận;
-  - **ảnh hưởng:** bảng, cột, chỉ số và truy vấn mẫu phía sau.
-- **Mô tả:** engineer sửa và duyệt mô tả do AI viết nháp.
-- **Nạp lại warehouse:** crawl lại các view và đánh dấu chỉ số có lineage thay đổi.
-
-### Chia sẻ & nhật ký (engineer)
-
-Ba tab:
-- **Thành viên:** vai trò theo từng database.
-- **Link chia sẻ:** có hạn dùng, giới hạn số lần dùng, thu hồi được. Link không bao giờ cấp quyền chứng nhận.
-- **Nhật ký:** chỉ ghi thêm, không sửa được; lọc theo truy cập, chỉ số, duyệt, cấu hình và dữ liệu.
-
-### Đường dẫn cũ
-
-Các đường dẫn cũ vẫn mở được:
-- `/reviews` → hàng đợi duyệt;
-- `/members`, `/audit` → Chia sẻ & nhật ký;
-- `/metrics`, `/settings` → panel cấu hình.
-
-## Hai database: Olist và một warehouse 500 bảng
-
-Bootstrap dựng thêm **"Bán lẻ đa kênh (500 bảng)"**, một warehouse bán lẻ tổng hợp để thử catalog ở quy mô doanh nghiệp:
-- 10 miền × (20 bảng nguồn + 16 view staging + 14 view mart);
-- 237 join được khai báo, 225 cột dữ liệu cá nhân, một khóa cố tình bị trùng, 20 bảng đã ngừng dùng, và join giữa các miền.
-
-Lineage của warehouse này không được ghi sẵn ở đâu. Catalog đọc định nghĩa view từ Postgres (`pg_views`), phân tích bằng
-sqlglot và lưu snapshot, giống một metadata crawler.
-
-| Phép đo (500 bảng, 4.081 cột, Docker trên máy) | Kết quả |
-|---|---|
-| Crawl và phân tích mọi view thành lineage cột | 1,4 s (63 s trước khi dùng lại một `MappingSchema` của sqlglot) |
-| Số view phân tích được lineage | 300 / 300 |
-| Tìm trên mọi bảng và cột | ~100 ms, vài KB mỗi trang |
-| Lân cận lineage; chi tiết bảng kèm độ tin cậy và ảnh hưởng | ~60 ms và ~140 ms, dưới 20 KB |
-
-Database này chỉ có catalog. Nó không có chỉ số đã chứng nhận, nên agent không trả lời câu hỏi trên nó và tab Hỏi & kiểm có
-báo rõ điều đó. Bộ kiểm và agent vẫn chạy trên Olist.
-
-## Kết nối database của bạn (đồng bộ tăng dần)
-
-Bấm vào database đang mở trên thanh trên cùng để mở cửa sổ **Chọn database**:
-- **Của bạn:** các database bạn quản lý, kèm trạng thái đồng bộ.
-- **Được chia sẻ:** kèm người chia sẻ và ngày hết hạn.
-- **Quản lý nguồn** mở trang `/sources`:
-  - nguồn được nhóm theo môi trường (prod / staging / dev);
-  - lọc theo lỗi, đang sao chép, dữ liệu cũ (lần đồng bộ thành công cuối cách đây quá hai lần lịch chạy);
-  - chi tiết mỗi nguồn có ba tab: Bảng, Lịch sử, Cài đặt.
-
-**Kết nối database** là một trang bốn bước:
-1. **Nguồn.** Dán chuỗi kết nối (`postgresql://`, `mysql://` hoặc JDBC), LVDA tách sẵn thành host / port / database /
-   user / password, giữ các tham số phụ như `sslmode`.
-2. **Kiểm tra.** Bốn bước theo thứ tự: mạng, xác thực, role chỉ đọc, đọc được schema. Hỏng ở bước nào thì dừng ở đó và chỉ
-   rõ ô cần sửa.
-3. **Chọn bảng.** Tên, môi trường (đoán từ host), lịch chạy và danh sách bảng. Mặc định chọn mọi bảng đọc được, cursor
-   được gợi ý sẵn, chạy mỗi giờ.
-4. **Sao chép lần đầu.** Số bảng xong, số dòng đã chép, thời gian còn lại ước theo tốc độ đo được. Việc chép chạy nền nên
-   có thể đóng trang.
-
-Phía sau form:
-
-1. **Chỉ nhận role chỉ đọc.**
-   - **PostgreSQL:** role không được là superuser, replication, CREATEROLE hay CREATEDB. Role cũng không được có CREATE trên
-     database hay schema, và không có INSERT/UPDATE/DELETE/TRUNCATE trên bảng nào.
-   - **MySQL:** `SHOW GRANTS` chỉ được có SELECT / SHOW VIEW.
-
-   Role có quyền ghi bị từ chối, kèm câu SQL để tạo role chỉ đọc. Phiên kết nối cũng chạy ở chế độ chỉ đọc. Chuỗi kết nối
-   được mã hóa bằng Fernet (`LVDA_SECRET_KEY`) và API không bao giờ trả nó ra.
-2. **Mỗi bảng có khóa chính và một cột cursor.** `updated_at` được gợi ý tự động. Id tăng dần cũng dùng được, kèm cảnh báo
-   rằng nó chỉ đúng với bảng chỉ thêm dòng.
-3. **Chép vào schema `src_<id>` trong Postgres của LVDA.**
-   - Lần đầu và mỗi lần làm mới toàn bộ dùng `COPY`: 158 nghìn dòng trong khoảng 8 s.
-   - Các lần sau chỉ đọc dòng có `cursor >= watermark trước − lookback` (mặc định 5 phút, để không sót giao dịch commit
-     muộn), phân trang theo `(cursor, khóa)` và upsert theo khóa.
-   - Bảng không có cursor được làm mới toàn bộ mỗi lần chạy. Bảng không có khóa bị giới hạn 200.000 dòng.
-4. **Crawl lại catalog sau mỗi lần chạy.** Độ chi tiết lấy từ khóa chính, join lấy từ khóa ngoại, mô tả lấy từ comment ở
-   nguồn.
-
-Lịch chạy có các mức: tắt, 15 phút, mỗi giờ, mỗi ngày. Một luồng nền trong API chạy lịch này (`LVDA_SCHEDULER=0` để tắt).
-Nếu cột hoặc khóa ở nguồn thay đổi, bản sao được dựng lại.
-
-**Giới hạn:**
-- **Dòng bị xóa ở nguồn:** đồng bộ tăng dần không thấy. LVDA so số dòng sau mỗi lần chạy và đánh dấu bảng nào có bản sao
-  nhiều dòng hơn nguồn; **Làm mới toàn bộ** sẽ sửa.
-- **Dòng có cursor NULL:** chỉ về khi làm mới toàn bộ.
-
-Đọc thay đổi từ WAL/binlog (CDC) sẽ bỏ được cả hai giới hạn. Nhưng CDC cần quyền replication và hạ tầng thêm
-(Debezium/Kafka), nên nằm ngoài phạm vi MVP. Database đồng bộ về chỉ có catalog cho tới khi có chỉ số được chứng nhận.
-
-**Thử trên máy.** `docker compose up` bật kèm một shop mẫu trên Postgres (`demo-pg`, :5461). Thêm `--profile mysql` để có
-cùng shop đó trên MySQL 8.4 (:3307). Cả hai có user chỉ đọc `lvda_ro`, và màn kết nối có nút điền sẵn cho chúng. Để tạo thay
-đổi ở nguồn (đơn mới, đổi trạng thái, đổi giá, sự kiện mới và một đơn bị xóa):
-
-```powershell
-docker compose exec api python -m lvda.demo_source            # --kind mysql cho nguồn MySQL
+```
+backend/
+  lvda/
+    rag/          pipeline LangGraph: graph.py, bộ nhớ hội thoại, phiếu hiểu JEV, M0–M14, ModelGateway, DecisionPort
+    verifier/     guard, dấu vân tay lineage (sqlglot), 19 luật
+    agent/        điều phối một lượt hỏi, soạn đáp án, biểu đồ, đường cũ dùng cho thí nghiệm C
+    api/          FastAPI
+    seed/         dữ liệu tổng hợp Olist và kho 500 bảng
+    obs.py        trace từng lượt, ngân sách thời gian
+  warehouse/      view mart, schema.yml
+  metrics/        định nghĩa chỉ số YAML, Metric Skills
+  eval/           tập đánh giá, script chạy, kết quả
+  tests/          pytest
+  mcp_server.py   server MCP
+frontend/src/     React + Vite: pages/, components/, landing/ (trang giới thiệu), charts/
+docs/             báo cáo kiến trúc, mô tả chức năng, media demo, file trạng thái giao diện
+demo-warehouse/   script sinh kho mẫu
+docker/, scripts/ image Postgres có pgvector, script chạy trên Windows
 ```
 
-## CLI và MCP
+## 10. Phần việc của tác giả
 
-```powershell
-lvda verify --sql "SELECT COUNT(o.order_id) FROM mart.fct_orders o" --metric order_count   # thoát với mã 1 nếu Đỏ hoặc bị chặn
+Dự án cá nhân. Ý tưởng bộ phân tích SQL và đồ thị lineage bắt nguồn từ dự án nhóm P-116 Lineage AI (VinUni AI20K); LVDA
+không dùng lại mã của dự án đó mà viết lại từ đầu thành một agent riêng. Tác giả làm toàn bộ phần trong repo này:
+- thiết kế và cài đặt bộ kiểm 19 luật, dấu vân tay lineage, bộ sinh SQL đột biến và các thí nghiệm A–E;
+- pipeline LangGraph M0–M14, bộ nhớ hội thoại, cổng LLM nhiều model, tích hợp JEV và ONNX;
+- catalog, đồng bộ tăng dần, phân quyền, server MCP, CLI;
+- giao diện React và trang giới thiệu;
+- tập golden và việc gán nhãn.
 
-# MCP: verify_sql, explain_sql_lineage, list_metrics, get_metric_definition, run_certified_metric
-claude mcp add lvda -- D:\CODE\LVDA\backend\.venv\Scripts\python D:\CODE\LVDA\backend\mcp_server.py   # stdio
-python backend\mcp_server.py --http                                                                  # http://127.0.0.1:8021/mcp
-```
-
-## Kiểm thử và đánh giá
-
-```powershell
-make check     # ruff + mypy (strict cho bộ kiểm) + 285 test, coverage bộ kiểm phải từ 80%
-make eval      # chạy lại mọi con số trong EVAL.md; báo cáo ở backend/eval/results/*.md|json
-.\scripts\eval.ps1          # giống make eval, cho Windows không có make
-```
-
-Test dùng chung database với app (mặc định :5460). Nếu dữ liệu dev đã bị đổi tay, ví dụ gỡ `analyst@lvda.dev` khỏi
-database 1, vài test phân quyền sẽ lỗi. Khi đó chạy trên một Postgres sạch sau `lvda.seed.bootstrap`, giống CI.
-
-CI (`.github/workflows/ci.yml`) chạy lần lượt:
-1. quét secret bằng gitleaks;
-2. ruff, rồi mypy;
-3. bootstrap;
-4. pytest kèm coverage;
-5. đánh giá (báo cáo được tải lên làm artifact);
-6. build frontend.
-
-## Chatbot hỏi warehouse: pipeline RAG trên LangGraph (M0–M14)
-
-Câu hỏi ở tab Hỏi & kiểm đi qua `lvda/rag/` (chi tiết trong [ARCHITECTURE.md](ARCHITECTURE.md)):
-- **Metric-first:** câu khớp chỉ số đã chứng nhận được dựng SQL tất định từ định nghĩa, **không gọi LLM**.
-- **M0** hiểu câu có dấu hoặc không dấu: từ điển Aho-Corasick, ngữ pháp thời gian tiếng Việt (quý trước, cùng kỳ năm ngoái,
-  30 ngày qua, đầu năm đến nay…), bắt giá trị bằng MinHash LSH, câu nối tiếp (“còn ở RJ thì sao”).
-- **M1** cache 2 tầng (chính xác + ngữ nghĩa có so chữ ký tham số), tự hết hạn khi chỉ số, catalog hay dữ liệu đồng bộ đổi.
-- Câu **ad-hoc** đi đường RAG: truy xuất lai 5 chỉ mục (FTS + trigram + pgvector, RRF, rerank ONNX), cắt schema, lập đường
-  join (bắt bẫy fan-out/chasm), liên kết giá trị, ví dụ mẫu → LLM viết SQL → bộ kiểm 12 luật, sửa tối đa 2 vòng
-  (theo luật, truy xuất sửa, hoặc model mạnh hơn) → cổng EXPLAIN → chạy → Numeric Guard.
-- Trace từng bước hiện trong tab Trace của câu trả lời.
-
-Cài đặt một lần:
-1. `make models`: tải BGE-M3 và bge-reranker-v2-m3 bản ONNX INT8 (~1,1 GB) vào `backend/models/`.
-2. Đặt `GROQ_API_KEY` và/hoặc `DEEPSEEK_API_KEY` trong `.env` (xem `.env.example`). Thiếu khóa thì đường chỉ số chuẩn vẫn
-   chạy đầy đủ; câu ad-hoc chỉ trả lời được loại có ngưỡng (“người bán có trên 10 đơn”), còn lại báo cần LLM.
-3. Postgres cần pgvector: `docker compose build db && docker compose up -d db` (image alpine cũ + pgvector, giữ volume).
-4. Chỉ mục RAG tự dựng ở câu hỏi đầu tiên, hoặc chạy `make rag-index`.
-
-Ý tưởng bộ phân tích SQL và đồ thị lineage bắt nguồn từ dự án nhóm P-116 Lineage AI (VinUni AI20K); LVDA viết lại từ đầu.
+Công cụ AI (Claude Code) được dùng để hỗ trợ viết mã và tài liệu; quyết định thiết kế và kiểm chứng kết quả do tác giả thực hiện.

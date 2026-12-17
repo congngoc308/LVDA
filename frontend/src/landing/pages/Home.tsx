@@ -58,7 +58,7 @@ function Numbers() {
     [<>142<span className="text-dim">/142</span></>, "SQL sai bị bắt"],
     [<>0<span className="text-dim">/60</span></>, "báo nhầm trên SQL đúng"],
     [<>12<span className="text-dim"> ms</span></>, "mỗi lần kiểm, không gọi LLM"],
-    [<span className="text-accent-2">91%</span>, "câu trả lời đúng, trước đó 31%"],
+    [<span className="text-accent-2">48<span className="text-dim">/51</span></span>, "lượt hỏi đạt cả 4 tiêu chí, LLM thật"],
   ];
   return (
     <section className="pt-6 pb-22">
@@ -71,7 +71,7 @@ function Numbers() {
             </div>
           ))}
         </div>
-        <p className="mt-4.5 ml-6 text-[12.5px] text-dim">Đo trên dữ liệu tổng hợp và model giả lập. <Link to={L("danh-gia")} className="text-accent-2 hover:underline">Phương pháp</Link></p>
+        <p className="mt-4.5 ml-6 text-[12.5px] text-dim">Ba số đầu đo bộ kiểm trên lỗi do dự án tự sinh. Số cuối đo hỏi đáp đầu-cuối với Gemini trên tập dev 25 câu. <Link to={L("danh-gia")} className="text-accent-2 hover:underline">Phương pháp</Link></p>
       </Container>
     </section>
   );
@@ -82,6 +82,7 @@ const MISTAKES = [
   { rule: "V03", title: "Thiếu bộ lọc bắt buộc", sql: "-- thiếu: order_status = 'delivered'" },
   { rule: "V05", title: "Join làm nhân dòng", sql: "JOIN mart.fct_payments p ON …" },
   { rule: "V07", title: "Đếm sai khóa", sql: "COUNT(DISTINCT customer_id)" },
+  { rule: "Q07", title: "Cộng mọi lần chụp tồn kho", sql: "SUM(s.on_hand_qty) -- mọi snapshot" },
 ];
 
 function Problem() {
@@ -93,8 +94,8 @@ function Problem() {
           <Eyebrow className="text-bad">Vấn đề</Eyebrow>
           <h2 className="text-[32px] leading-[1.05] font-semibold tracking-[-0.03em] sm:text-[48px]">SQL sai vẫn chạy được và vẫn ra số</h2>
           <p className="mt-4.5 text-[16.5px] leading-[1.65] text-muted">Con số trông hợp lý, nhưng câu SQL có thể đã lấy nhầm cột, quên lọc đơn đã giao hoặc join làm nhân dòng.</p>
-          <div className="mt-8 font-mono text-[56px] leading-none font-medium tracking-[-0.03em] text-bad">80<span className="text-[28px] text-dim"> / 116</span></div>
-          <p className="mt-2.5 max-w-[420px] text-[14.5px] leading-[1.6] text-ink-2">câu model nhỏ trả lời sai <b className="font-semibold text-ink">mà không có cảnh báo nào</b>, khi chưa bật bộ kiểm.</p>
+          <div className="mt-8 font-mono text-[56px] leading-none font-medium tracking-[-0.03em] text-bad">×4,5</div>
+          <p className="mt-2.5 max-w-[420px] text-[14.5px] leading-[1.6] text-ink-2">số tồn kho theo miền bị nhân lên khi model join qua bảng niêm yết sản phẩm. Câu SQL <b className="font-semibold text-ink">vẫn chạy và vẫn ra số</b>; bộ kiểm bắt được bằng luật V05.</p>
         </div>
         <ul className="divide-y divide-sunk overflow-hidden rounded-2xl border border-line bg-paper">
           {MISTAKES.map((m) => (
@@ -119,8 +120,9 @@ function Row({ icon, children }: { icon: ReactNode; children: ReactNode }) {
 function WhereItFits() {
   const layer = [
     { icon: <BadgeCheck size={18} />, title: "Chỉ số đã chứng nhận", body: "YAML có phiên bản và người ký.", to: "chi-so" },
-    { icon: <GitBranch size={18} />, title: "Bộ kiểm lineage", body: "12 luật, khoảng 12 ms, không gọi LLM.", to: "cach-hoat-dong" },
-    { icon: <RefreshCcw size={18} />, title: "Tự sửa", body: "Đỏ thì sửa tối đa 2 vòng, vẫn Đỏ thì giữ con số lại.", to: "hoi-va-kiem" },
+    { icon: <Users size={18} />, title: "Hiểu câu và nhớ hội thoại", body: "JEV đọc câu bằng câu hỏi đóng, bộ nhớ nối câu hỏi tiếp với đúng lượt.", to: "hoi-va-kiem" },
+    { icon: <GitBranch size={18} />, title: "Bộ kiểm lineage", body: "19 luật, khoảng 12 ms, không gọi LLM.", to: "cach-hoat-dong" },
+    { icon: <RefreshCcw size={18} />, title: "Tự sửa", body: "Đỏ thì sửa theo nguyên nhân; vẫn Đỏ thì số bị ẩn sau lý do.", to: "hoi-va-kiem" },
   ];
   const tier = "lp-lift rounded-2xl border border-line bg-panel p-6";
   const label = "font-mono text-[11.5px] tracking-[0.08em] uppercase";
@@ -470,7 +472,7 @@ function Demo() {
 
 function Beliefs() {
   const items: [string, string, string][] = [
-    ["bg-good", "Con số Đỏ không được trả về", "Sau 2 vòng sửa vẫn Đỏ thì câu trả lời vào hàng đợi chờ duyệt."],
+    ["bg-good", "Con số Đỏ không hiện thẳng", "Hết vòng sửa vẫn Đỏ thì số bị ẩn sau lý do, người xem phải bấm mới thấy. Câu đụng dữ liệu cá nhân thì không chạy."],
     ["bg-warn", "Kiểm bằng luật tất định", "Cùng một câu SQL luôn ra cùng kết luận. LLM chấm thì mỗi lần chạy một khác."],
     ["bg-bad", "Quyền tối thiểu", "Kết nối bằng role chỉ đọc. Link mời không cấp được quyền chứng nhận chỉ số."],
   ];
@@ -493,7 +495,7 @@ function Beliefs() {
             <p className="mt-2.5 text-[14.5px] leading-[1.65] text-muted">Hai lệnh dưới đây chạy test và tái tạo các số trong EVAL.md.</p>
           </div>
           <pre className="scroll-thin overflow-x-auto rounded-[10px] bg-sunk px-5 py-4.5 font-mono text-[13px] leading-[1.75] text-ink-2"><code>
-            <span className="text-accent-2">make check</span>{"   "}<span className="text-dim"># ruff + mypy + 285 test, ngưỡng phủ 80%</span>{"\n"}
+            <span className="text-accent-2">make check</span>{"   "}<span className="text-dim"># ruff + mypy + 479 test</span>{"\n"}
             <span className="text-accent-2">make eval</span>{"    "}<span className="text-dim"># tái tạo mọi số trong EVAL.md</span>{"\n\n"}
             <span className="text-dim"># Windows không có make</span>{"\n"}
             .\scripts\eval.ps1
@@ -508,7 +510,8 @@ const FAQ: [string, ReactNode][] = [
   ["LVDA khác text-to-SQL ở đâu?", "Text-to-SQL coi câu SQL chạy được là xong. LVDA kiểm thêm câu đó có khớp định nghĩa chỉ số không, sai thì sửa hoặc giữ con số lại."],
   ["Bộ kiểm có gọi LLM không?", "Không. Phân tích bằng sqlglot, khoảng 12 ms, không tốn token."],
   ["Không có chỉ số phù hợp thì sao?", "Kết luận tối đa là Vàng và chờ data engineer duyệt."],
-  ["Dùng LLM thật được không?", "Có client tương thích OpenAI, bật bằng biến môi trường. Chưa thử với endpoint thật."],
+  ["Dùng LLM nào?", "Engineer cắm khóa Gemini, Groq, DeepSeek… ngay trên giao diện. Model yếu chạy trước; lỗi hay hết hạn mức thì chuyển ngay model kế tiếp. Embedding và rerank chạy trên máy."],
+  ["Hỏi tiếp có nhớ câu trước không?", "Có. Bộ nhớ hội thoại biết câu mới nối với lượt nào, giữ bộ lọc và kỳ của lượt đó. Không chắc thì hỏi lại bằng nút chọn lượt."],
   ["LVDA có ghi vào database của tôi không?", "Không. Chỉ nhận role chỉ đọc, dữ liệu chép vào kho riêng của LVDA."],
   ["Dùng trong Claude Code thế nào?", <>Thêm máy chủ MCP bằng một lệnh, rồi gọi <span className="font-mono text-ink-2">verify_sql</span>. Xem <Link to={L("tich-hop")} className="text-accent-2 hover:underline">Tích hợp</Link>.</>],
 ];

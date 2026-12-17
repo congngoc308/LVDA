@@ -35,7 +35,9 @@ export default function IntegrationsPage() {
           <Item icon={<Database size={19} />} title="MySQL" tag="nguồn">Kết nối bằng user chỉ có quyền SELECT và SHOW VIEW. Repo kèm sẵn một MySQL 8.4 mẫu.</Item>
           <Item icon={<Bot size={19} />} title="MCP" tag="agent">Server MCP có năm tool, chạy qua stdio hoặc HTTP, dùng được với Claude Code, Cursor và các client MCP khác.</Item>
           <Item icon={<Terminal size={19} />} title="CLI" tag="CI"><span className="font-mono text-ink-2">lvda verify</span> thoát với mã 1 khi SQL bị Đỏ hoặc bị chặn, nên bước CI đó thất bại.</Item>
-          <Item icon={<Cable size={19} />} title="LLM tương thích OpenAI" tag="chưa thử thật">Một client dùng chung cho OpenRouter, Ollama và vLLM. Chưa chạy với endpoint thật.</Item>
+          <Item icon={<Cable size={19} />} title="LLM qua một cổng" tag="đang dùng">Gemini, Groq, DeepSeek, Mistral, OpenRouter hoặc endpoint tương thích OpenAI. Model yếu chạy trước; lỗi hay hết hạn mức thì chuyển ngay model kế tiếp.</Item>
+          <Item icon={<Bot size={19} />} title="JEV (TypeSafe)" tag="quyết định">Một lần gọi mỗi lượt cho các câu hỏi đóng có xác suất: loại lượt, câu nối với lượt nào, dạng kết quả. Không có khóa thì dùng luật dự phòng.</Item>
+          <Item icon={<FileCode2 size={19} />} title="BGE-M3, bge-reranker" tag="trên máy">Embedding và rerank chạy bằng ONNX INT8 trên CPU, không gửi dữ liệu ra ngoài.</Item>
           <Item icon={<FileCode2 size={19} />} title="MetricFlow, YAML, CSV Olist" tag="nhập xuất">Nhập định nghĩa chỉ số từ MetricFlow, xuất ra YAML và nạp CSV Olist thật từ Kaggle.</Item>
         </div>
       </Section>
@@ -55,11 +57,10 @@ export default function IntegrationsPage() {
             <div><div className="mb-2 text-[14px] font-medium">Kiểm SQL trong CI</div>
               <Code>{`lvda verify --sql "SELECT COUNT(o.order_id) FROM mart.fct_orders o" --metric order_count
 # thoát với mã 1 khi Đỏ hoặc bị chặn`}</Code></div>
-            <div><div className="mb-2 text-[14px] font-medium">Dùng LLM thật thay model giả lập</div>
-              <Code>{`LVDA_LLM_PROVIDER=openai
-LVDA_LLM_BASE_URL=…
-LVDA_LLM_API_KEY=…
-LVDA_LLM_MODEL=…`}</Code></div>
+            <div><div className="mb-2 text-[14px] font-medium">Cắm khóa LLM</div>
+              <p className="mb-2 text-[14px] text-muted">Engineer dán khóa ở Chỉ số & cấu hình, mục Luật, mô hình & giới hạn. Khóa được mã hóa, chỉ hiện bốn ký tự cuối. Hoặc đặt biến môi trường:</p>
+              <Code>{`GEMINI_API_KEY=…        # hoặc GROQ_API_KEY, DEEPSEEK_API_KEY
+LVDA_JEV_API_KEY=…      # tùy chọn, bật JEV`}</Code></div>
           </div>
         </div>
       </Section>

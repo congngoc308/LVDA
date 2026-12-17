@@ -36,8 +36,8 @@ const ROLES: Item[] = [
   { to: "giai-phap#ai", title: "Đội xây agent AI", desc: "Gọi verify_sql qua MCP hoặc CLI" },
 ];
 export const RESOURCES: Item[] = [
-  { to: "cach-hoat-dong", title: "Cách hoạt động", desc: "Tám bước, 12 luật kiểm" },
-  { to: "tich-hop", title: "Tích hợp", desc: "MCP, CLI, LLM tương thích OpenAI" },
+  { to: "cach-hoat-dong", title: "Cách hoạt động", desc: "Mười bước, 19 luật kiểm" },
+  { to: "tich-hop", title: "Tích hợp", desc: "MCP, CLI, Gemini, Groq, DeepSeek, JEV" },
   { to: "bao-mat", title: "Bảo mật", desc: "Chỉ đọc, mã hóa, phân quyền, nhật ký" },
   { to: "bat-dau", title: "Bắt đầu", desc: "Chạy trên máy bằng Docker" },
 ];
@@ -212,7 +212,7 @@ function Footer() {
         <div>
           <div className="flex items-center gap-2.5"><LogoMark size={26} /><span className="text-[15px] font-bold">LVDA</span></div>
           <p className="mt-4 max-w-[300px] text-[14px] leading-[1.6] text-muted">Agent dữ liệu kiểm từng con số trước khi trả lời.</p>
-          <p className="mt-4 text-[13px] text-dim">MVP mã nguồn mở, dữ liệu tổng hợp, model giả lập</p>
+          <p className="mt-4 text-[13px] text-dim">MVP mã nguồn mở, chạy với LLM thật và JEV</p>
         </div>
         {col("Sản phẩm", PRODUCT)}
         {col("Tài nguyên", [...RESOURCES, PROJECT[0]])}

@@ -46,6 +46,19 @@ const LAMP: Record<string, { lit: number; tone: string }> = {
   blocked: { lit: 0, tone: "text-bad" }, held: { lit: 0, tone: "text-held" }, unchecked: { lit: -1, tone: "text-muted" },
 };
 
+const BARS_LIT: Record<string, string> = { green: "3", yellow: "2", red: "1", blocked: "1", held: "half", unchecked: "0" };
+/** Màu chữ theo phán quyết (dùng cho vạch tín hiệu và dòng lịch sử). */
+export const VERDICT_TONE: Record<string, string> = { green: "text-good", yellow: "text-warn", red: "text-bad", blocked: "text-bad", held: "text-held" };
+
+/** Vạch tín hiệu của phán quyết, màu theo chữ của phần tử cha. scan: đang chờ kết quả kiểm. */
+export function SignalBars({ verdict, scan = false, small = false, className }: { verdict?: string | null; scan?: boolean; small?: boolean; className?: string }) {
+  return (
+    <span className={cx("lv-bars", scan && "scan", small && "sm", className)} data-lit={scan ? undefined : BARS_LIT[verdict ?? "unchecked"] ?? "0"} aria-hidden>
+      <i /><i /><i />
+    </span>
+  );
+}
+
 /** Con dấu kiểm định: thành phần nhận diện của LVDA. Luôn có chữ, không chỉ màu (cỡ md: đèn ba nấc + chữ). */
 export function VerdictStamp({ verdict, held = false, size = "md" }: { verdict: Verdict | null; held?: boolean; size?: "sm" | "md" }) {
   if (!verdict) return null;
@@ -56,13 +69,9 @@ export function VerdictStamp({ verdict, held = false, size = "md" }: { verdict: 
     const lamp = LAMP[key] ?? LAMP.unchecked;
     return (
       <span title={meta.long} aria-label={`Đã kiểm: ${meta.label}`}
-        className="inline-flex h-[26px] shrink-0 items-center gap-2 whitespace-nowrap rounded-md border border-line-strong px-2.5 text-[12px]">
-        <span className="flex gap-[3px]" aria-hidden>
-          {[0, 1, 2].map((i) => (
-            <span key={i} className={cx("size-1.5 rounded-full", i === lamp.lit ? cx(lamp.tone, "bg-current shadow-[0_0_6px_currentColor]") : "bg-line-strong")} />
-          ))}
-        </span>
-        <span className={cx("font-semibold", lamp.tone)}>{meta.label}</span>
+        className={cx("inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-current/35 bg-current/10 pl-2.5 pr-3 text-[12px] font-semibold", lamp.tone)}>
+        <SignalBars verdict={key} />
+        {meta.label}
       </span>
     );
   }

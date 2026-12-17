@@ -284,7 +284,10 @@ class ModelGateway:
             for provider, model in chain:
                 key = self._pick_key(provider, model)
                 if key is None:
-                    errors.append(f"{provider}/{model}: chưa có khóa hoặc đang tạm bỏ qua")
+                    # nhà cung cấp chưa cắm khóa: bỏ qua im lặng, không liệt kê vào lỗi (log 17/12: câu báo lỗi kể Groq,
+                    # DeepSeek “chưa có khóa” làm người đọc tưởng lỗi ở đó); khóa có mà model đang nghỉ sau lỗi thì nói rõ
+                    if _keys(provider):
+                        errors.append(f"{provider}/{model}: đang tạm nghỉ sau lỗi trước")
                     continue
                 left = obs.remaining()
                 timeout = config.LLM_TIMEOUT_S if left is None else max(min(config.LLM_TIMEOUT_S, left), 5.0)
