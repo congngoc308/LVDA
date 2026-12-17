@@ -11,6 +11,7 @@ M9a ví dụ theo vector (chỉ câu Xanh đã duyệt + định nghĩa chỉ s�
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
 import sqlglot
@@ -84,6 +85,7 @@ def fuse(results: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
 RERANK_TOP = 6
 _rr_pool = None
 _rr_cache: dict[str, float] = {}
+_rr_stat: dict[str, Any] = {"ms": None, "fut": None}  # thời gian chấm trung bình trượt (ms) và lượt chấm nền đang chạy
 
 
 def _rerank(question: str, head: list[dict[str, Any]]) -> list[float] | None:
@@ -105,7 +107,10 @@ def _rerank(question: str, head: list[dict[str, Any]]) -> list[float] | None:
         rr = onnx_models.reranker()  # nạp lần đầu (6–11 s) cũng nằm trong luồng nền, không chặn câu hỏi
         if rr is None:
             return []
+        t0 = time.perf_counter()
         out = rr.score(question, bodies)
+        ms = (time.perf_counter() - t0) * 1000
+        _rr_stat["ms"] = ms if _rr_stat["ms"] is None else 0.7 * _rr_stat["ms"] + 0.3 * ms
         if len(_rr_cache) > 4096:
             _rr_cache.clear()
         _rr_cache.update(zip(keys, out, strict=True))
@@ -113,7 +118,15 @@ def _rerank(question: str, head: list[dict[str, Any]]) -> list[float] | None:
 
     if _rr_pool is None:
         _rr_pool = cf.ThreadPoolExecutor(1, thread_name_prefix="rerank")
+    budget_ms = config.RERANK_BUDGET_S * 1000
+    if _rr_stat["ms"] is not None and _rr_stat["ms"] > budget_ms:
+        # máy này chấm chậm hơn ngân sách (trace 17/12: cả ba lần đều chờ đủ 1,5 s rồi bỏ kết quả): không chờ nữa. Vẫn chấm ở
+        # nền khi luồng rảnh, để cache có điểm cho câu hỏi lặp lại và số đo thời gian được cập nhật (máy rảnh hơn thì bật lại)
+        if _rr_stat["fut"] is None or _rr_stat["fut"].done():
+            _rr_stat["fut"] = _rr_pool.submit(work)
+        return None
     fut = _rr_pool.submit(work)
+    _rr_stat["fut"] = fut
     try:
         return fut.result(timeout=config.RERANK_BUDGET_S) or None
     except cf.TimeoutError:
@@ -140,7 +153,11 @@ def expand_and_rerank(cands: dict[str, list[dict[str, Any]]], question: str, cat
                     tables[b] = {"table": b, "score": t["score"] * 0.25, "body": f"Bảng {b}", "via": "1-hop"}
     ranked = sorted(tables.values(), key=lambda x: -x["score"])[:15]
     reranked = False
-    scores = _rerank(question, ranked[:RERANK_TOP]) if len(ranked) > 3 else None
+    # rerank chỉ khi các bảng đầu sát điểm nhau (Day04: mỗi cơ chế phải có ích mới giữ). Trace 15/12: cross-encoder trên CPU
+    # tốn 2,3–3 s mỗi câu và một phần tư số lần chạm hạn rồi bị bỏ; bảng đầu đã vượt rõ thì thứ tự không đổi được bao nhiêu
+    gap = (ranked[0]["score"] - ranked[1]["score"]) / max(ranked[0]["score"], 1e-9) if len(ranked) > 1 else 1.0
+    close = gap < config.RERANK_MARGIN
+    scores = _rerank(question, ranked[:RERANK_TOP]) if len(ranked) > 3 and close else None
     if scores is not None:
         # cross-encoder ~568M tham số trên CPU: 8 cặp mất 7–13 s trên máy dev. Chỉ chấm vài bảng đầu (vùng quyết định bảng
         # nào vào schema), mô tả cắt ngắn; các bảng sau giữ điểm truy xuất
@@ -157,7 +174,7 @@ def expand_and_rerank(cands: dict[str, list[dict[str, Any]]], question: str, cat
     else:
         for t in ranked:
             t["final"] = round(t["score"] / max(ranked[0]["score"], 1e-9), 4) if ranked else 0
-    return {"tables": ranked, "reranked": reranked}
+    return {"tables": ranked, "reranked": reranked, "rerank_gap": round(gap, 3)}
 
 
 # ------------------------------------------------------------------ M6

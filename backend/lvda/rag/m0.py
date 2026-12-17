@@ -283,13 +283,13 @@ def _build(rule: str, m: re.Match, anchor: date) -> dict[str, Any] | None:
         if rule == "todate":
             grain = GRAIN[g[0]]
             s, _ = _period(grain, anchor, 0)
-            return _span(grain, s, anchor + timedelta(days=1), "todate") | {"todate": grain}
+            return _span(grain, s, anchor + timedelta(days=1), "todate") | {"todate": grain, "rel": {"kind": "todate", "grain": grain}}
         if rule == "rolling":
             n, grain = int(g[0]), GRAIN[g[1]]
             days = n if grain == "day" else n * 7 if grain == "week" else None
             e = anchor + timedelta(days=1)
             s = e - timedelta(days=days) if days else _add_months(e, -n)
-            return _span(grain, s, e, "rolling")
+            return _span(grain, s, e, "rolling") | {"rel": {"kind": "rolling", "n": n, "grain": grain}}
         if rule == "month_range":
             a, b = int(g[0]), int(g[1])
             y = int(g[2]) if g[2] else (anchor.year if b <= anchor.month else anchor.year - 1)
@@ -302,18 +302,19 @@ def _build(rule: str, m: re.Match, anchor: date) -> dict[str, Any] | None:
             return sp
         if rule == "offset2":
             grain = GRAIN[g[0]]
-            return _span(grain, *_period(grain, anchor, -2))
+            return _span(grain, *_period(grain, anchor, -2)) | _rel(grain, -2)
         if rule == "year_offset2":
-            return _span("year", *_period("year", anchor, -2))
+            return _span("year", *_period("year", anchor, -2)) | _rel("year", -2)
         if rule == "day_offset2":
-            return _span("day", *_period("day", anchor, -2))
+            return _span("day", *_period("day", anchor, -2)) | _rel("day", -2)
         if rule in ("offset0", "offset1"):
             grain = GRAIN[g[0]]
-            return _span(grain, *_period(grain, anchor, 0 if rule == "offset0" else -1))
+            off = 0 if rule == "offset0" else -1
+            return _span(grain, *_period(grain, anchor, off)) | _rel(grain, off)
         if rule == "today":
-            return _span("day", *_period("day", anchor, 0))
+            return _span("day", *_period("day", anchor, 0)) | _rel("day", 0)
         if rule == "yesterday":
-            return _span("day", *_period("day", anchor, -1))
+            return _span("day", *_period("day", anchor, -1)) | _rel("day", -1)
         if rule == "month_only":
             mo = int(g[0])
             if not 1 <= mo <= 12:
@@ -333,6 +334,41 @@ def _build(rule: str, m: re.Match, anchor: date) -> dict[str, Any] | None:
     except ValueError:
         return None
     return None
+
+
+def _rel(grain: str, offset: int) -> dict[str, Any]:
+    """Dấu kỳ tương đối (tính từ mốc “hôm nay”): bước sau tính lại được kỳ khi mốc đổi theo bảng nguồn."""
+    return {"rel": {"kind": "offset", "grain": grain, "offset": offset}}
+
+
+def reanchor(sp: dict[str, Any], anchor: date) -> dict[str, Any] | None:
+    """Tính lại kỳ tương đối theo mốc mới; kỳ không có dấu tương đối thì None."""
+    rel = sp.get("rel") or {}
+    k, g = rel.get("kind"), rel.get("grain")
+    if k == "offset" and g:
+        out = _span(g, *_period(g, anchor, int(rel.get("offset") or 0)))
+    elif k == "rolling" and g and rel.get("n"):
+        n = int(rel["n"])
+        e = anchor + timedelta(days=1)
+        days = n if g == "day" else n * 7 if g == "week" else None
+        out = _span(g, e - timedelta(days=days) if days else _add_months(e, -n * (3 if g == "quarter" else 12 if g == "year" else 1)),
+                    e, "rolling")
+    elif k == "todate" and g:
+        s, _ = _period(g, anchor, 0)
+        out = _span(g, s, anchor + timedelta(days=1), "todate") | {"todate": g}
+    elif k == "last_n" and g and rel.get("n"):
+        n = int(rel["n"])
+        start, _ = _period(g, anchor, -(n - 1))
+        _, end = _period(g, anchor, 0)
+        out = _span("range", start, end) | {"split": g}
+        out["label"] = sp.get("label") or out["label"]
+    elif k == "each_pair" and g:
+        out = _span(g, *_period(g, anchor, int(rel.get("offset") or 0)))
+        if sp.get("compare_kind"):
+            out["compare_kind"] = sp["compare_kind"]
+    else:
+        return None
+    return {**out, "rel": rel}
 
 
 def _shift(main: dict[str, Any], kind: str) -> dict[str, Any]:
@@ -422,8 +458,9 @@ def resolve_followup(st: dict[str, Any], memory: dict[str, Any] | None, standalo
     rel = cues.get(st["question_raw"], "relation")  # JEV đọc câu với lượt trước; không chắc thì dùng luật từ nối
     starts = rel in ("refine", "about_result", "correct") if rel else bool(FOLLOWUP_START.match(a))
     if not memory or not memory.get("metric_id") and not memory.get("question"):
-        if starts and not has_metric:
-            return {"mode": "none", "rewritten": st["question_norm"], "flags": ["followup_ambiguous"]}
+        # graph không nối lượt nào: bộ nhớ hội thoại (LLM/JEV) đã quyết đây là câu tự đủ nghĩa, hoặc đã viết lại câu đầy đủ ý
+        # (standalone). Không hỏi lại “chưa rõ nối tiếp câu nào”: trước đây luật chữ đầu câu (“còn bao nhiêu hàng tồn kho” ở
+        # câu đầu tiên) và JEV đọc câu đã viết lại kèm lượt trước (“… trong năm 2020” là hỏi tiếp) đều bật hỏi lại sai
         return {"mode": "none", "rewritten": st["question_norm"], "flags": []}
     # đổi chỉ số, giữ phần còn lại của lượt trước: “theo số đơn thì sao”, “vậy bang đó tỉ lệ hủy bao nhiêu”
     swap = has_metric and not st["time_ctx"].get("main") and len(a.split()) <= 9 and \

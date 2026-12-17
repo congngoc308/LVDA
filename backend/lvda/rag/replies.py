@@ -90,6 +90,12 @@ def explain_facts(database_id: int, prev: dict[str, Any]) -> dict[str, Any]:
     f: dict[str, Any] = {"question": prev.get("question"), "answer": ans.get("text"), "sql": prev.get("final_sql") or "",
                          **sql_facts(prev.get("final_sql") or ""), "assumptions": ans.get("assumptions") or [],
                          "verdict": prev.get("final_verdict")}
+    res = prev.get("result") or {}
+    if isinstance(res, dict) and res.get("rows"):
+        # bảng kết quả thật (tới 30 dòng): câu tóm tắt chỉ nêu cao nhất/thấp nhất, thiếu dòng này thì “2024 và 2025 có bằng
+        # nhau không” bị trả lời là không, trái với chính bảng đã trả
+        rows = res["rows"]
+        f["result"] = {"columns": res.get("columns"), "rows": rows[:30], "total_rows": len(rows)}
     if m:
         from lvda.rag.engineer import FORMAT_VI
 
@@ -110,6 +116,17 @@ def explain_facts(database_id: int, prev: dict[str, Any]) -> dict[str, Any]:
     fr = ans.get("freshness")
     if isinstance(fr, dict):
         f["freshness"] = fr.get("max") or fr.get("latest") or fr.get("label")
+    # bảng SQL đọc có dữ liệu tới ngày nào: kỳ của câu trước có thể kéo quá ngày đó (“đến trước 01/01/2027” khi đơn chỉ tới
+    # 26/09/2026)
+    from lvda.rag import retrieve
+
+    cat = catalog_for(database_id)
+    until = []
+    for t in f["tables"][:3]:
+        last = retrieve.latest(cat, t) if t in cat.columns else None
+        if last and (not tm.get("end") or last.isoformat() < tm["end"]):
+            until.append(f"Bảng {t.split('.', 1)[-1]} chỉ có dữ liệu tới {last.strftime('%d/%m/%Y')}.")
+    f["data_until"] = until
     src = [s if isinstance(s, str) else s.get("table") or s.get("name") for s in ans.get("sources") or []]
     f["lineage"] = [s for s in src if s and s not in f["tables"]][:6]
     return f
@@ -155,6 +172,7 @@ def _explain_template(kind: str, f: dict[str, Any]) -> str:
         lines.append(f"Câu trước tính cho {f['period']}.")
         if f.get("freshness"):
             lines.append(f"Dữ liệu mới nhất: {f['freshness']}.")
+        lines += f.get("data_until") or []
     elif kind == "sum":
         lines.append(_sum_note(f))
     elif kind == "unit":
@@ -256,7 +274,12 @@ def explain(database_id: int, text: str, prev: dict[str, Any]) -> tuple[dict[str
             else:
                 why = _explain_template("filter", f)
             return {**base, "text": f"Đây là {chosen}. {why}", "suggestions": [other[:1].upper() + other[1:]]}, use
-    kind = aspect(text)
+    from lvda.rag import cues
+
+    # khía cạnh (kỳ, nguồn, cách tính, đơn vị, bộ lọc): JEV đọc theo nghĩa; JEV không chắc thì so với câu mẫu như cũ.
+    # Có khía cạnh thì trả lời bằng khuôn dựng từ SQL, không gọi LLM
+    about = cues.get(text, "about")
+    kind = about if about and about != "other" else aspect(text)
     base = {"headline": None, "sql": f["sql"] or None, "based_on": prev.get("question"), "aspect": kind}
     if kind in ("how", "source", "period", "unit", "sum"):
         return {**base, "text": _explain_template(kind, f)}, {}
@@ -264,17 +287,19 @@ def explain(database_id: int, text: str, prev: dict[str, Any]) -> tuple[dict[str
     try:
         r = get_gateway().chat_json(
             "fast", "explain_answer",
-            "Trả lời câu hỏi của người dùng về câu trả lời trước, CHỈ dựa trên dữ kiện (SQL, định nghĩa, giả định). "
+            "Trả lời câu hỏi của người dùng về câu trả lời trước, CHỈ dựa trên dữ kiện (SQL, định nghĩa, giả định, bảng kết quả "
+            "result). Câu hỏi về giá trị của các dòng (hai năm có bằng nhau không, nhóm nào cao hơn) thì đọc đúng các dòng trong "
+            "result, không suy từ câu tóm tắt. "
             "Trả lời ngắn, tối đa 3 câu, tiếng Việt, đi thẳng vào có/không nếu câu hỏi là có/không. "
             "quotes: các đoạn trích NGUYÊN VĂN từ dữ kiện làm căn cứ (ví dụ một điều kiện WHERE hoặc một phép tính). "
             "Nếu dữ kiện không đủ để trả lời chắc chắn thì enough=false và nói rõ thiếu gì.\n"
             f"Dữ kiện: {wrap_data(facts)}\nCâu hỏi: {wrap_data(text)}", _Grounded, max_tokens=400)
     except GatewayUnavailable:
         return {**base, "text": _explain_template("filter", f)}, {}
-    dump = _squash(json.dumps(facts, ensure_ascii=False))
+    dump = _squash(json.dumps(facts, ensure_ascii=False, default=str))
     quotes = [q for q in r.data.quotes if q.strip()]
     bad_quote = [q for q in quotes if _squash(q) not in dump]
-    bad_num = _unsupported(r.data.answer, json.dumps(facts, ensure_ascii=False), text)
+    bad_num = _unsupported(r.data.answer, json.dumps(facts, ensure_ascii=False, default=str), text)
     use = _usage(r) | {"unsupported_numbers": bad_num, "bad_quotes": bad_quote}
     if bad_quote or bad_num or not r.data.answer.strip():
         # LLM trích sai hoặc đưa số không có trong dữ kiện: không dùng, trả dữ kiện gốc
@@ -283,6 +308,101 @@ def explain(database_id: int, text: str, prev: dict[str, Any]) -> tuple[dict[str
     if not r.data.enough:
         out += " " + _explain_template("filter", f)
     return {**base, "text": out, "quotes": quotes[:4]}, use
+
+
+# ================================================================== thắc mắc / nghi kết quả của một lượt có SQL tự viết
+def probes(database_id: int, sql: str, role: str = "viewer") -> list[dict[str, Any]]:
+    """Truy vấn kiểm trên chính các quy ước mà SQL tự đặt ra: mỗi cột kết quả dựng bằng CASE thì đếm phân bố của biểu thức
+    mà CASE dựa vào, trên bảng gốc. Ví dụ “giới tính = chữ số đầu của national_id chẵn/lẻ” → đếm giá trị của biểu thức đó,
+    thấy mọi dòng cùng một giá trị. Xét theo cấu trúc SQL; viewer không thấy giá trị suy từ cột cá nhân."""
+    import sqlglot
+    from sqlglot import exp
+
+    from lvda.catalog import catalog_for
+    from lvda.rag import execute
+
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot.errors.ParseError:
+        return []
+    cat = catalog_for(database_id)
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for sel in tree.find_all(exp.Select):
+        src = sel.args.get("from")
+        tbl = src.this if src else None
+        if not isinstance(tbl, exp.Table) or not tbl.db:
+            continue
+        full = f"{tbl.db}.{tbl.name}"
+        for e in sel.expressions:
+            case = (e.this if isinstance(e, exp.Alias) else e)
+            if not isinstance(case, exp.Case):
+                continue
+            for cond in case.args.get("ifs") or []:
+                c = cond.this
+                target = c.this if isinstance(c, (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)) else c
+                cols = list(target.find_all(exp.Column))
+                key = target.sql(dialect="postgres")
+                if not cols or key in seen:
+                    continue
+                seen.add(key)
+                pii = [f"{full}.{x.name}" for x in cols if f"{full}.{x.name}" in cat.pii]
+                q = (f"SELECT {key} AS gia_tri, COUNT(*) AS so_dong FROM {full} AS {tbl.alias_or_name} "
+                     "GROUP BY 1 ORDER BY 2 DESC LIMIT 10")
+                res, err = execute.run(q)
+                if err or not res:
+                    continue
+                total = sum(int(r[1]) for r in res["rows"])
+                if pii and role != "engineer":
+                    vals = f"{len(res['rows'])} giá trị khác nhau trên {total:,} dòng".replace(",", ".")
+                else:
+                    vals = "; ".join(f"{r[0]}: {int(r[1]):,} dòng".replace(",", ".") for r in res["rows"][:5])
+                out.append({"label": f"Kiểm {key} trên {tbl.name}", "sql": q, "distinct": len(res["rows"]), "total": total,
+                            "pii": pii, "fact": f"Biểu thức {key} trên bảng {tbl.name} ({total:,} dòng)".replace(",", ".")
+                                                + f" cho: {vals}" + (". Biểu thức này dựa trên cột dữ liệu cá nhân" if pii else "")})
+                if len(out) >= 3:
+                    return out
+    return out
+
+
+def challenge(database_id: int, text: str, prev: dict[str, Any], role: str = "viewer") -> tuple[dict[str, Any], Usage]:
+    """Người dùng thắc mắc hay nghi kết quả của một lượt (“tại sao không có nam”). Giải thích từ SQL, giả định, kết quả và
+    truy vấn kiểm trên dữ liệu thật; nói thẳng khi cách tính dựa trên quy ước không có căn cứ. Không chạy lại số liệu."""
+    from lvda.rag import execute
+
+    f = explain_facts(database_id, prev)
+    checks = probes(database_id, prev.get("final_sql") or "", role)
+    one = execute.single_valued(prev.get("result"), prev.get("final_sql") or "", {})
+    facts: dict[str, Any] = {k: f[k] for k in ("question", "answer", "sql", "assumptions", "where", "group_by", "period", "result")
+                             if f.get(k) not in (None, [], "")}
+    if checks:
+        facts["kết quả truy vấn kiểm"] = [c["fact"] for c in checks]
+    if one:
+        facts["cột chỉ có một giá trị"] = f"cột {one['column']} chỉ có giá trị {one['value']} ở mọi dòng của kết quả"
+    base = {"headline": None, "sql": f["sql"] or None, "based_on": prev.get("question"), "aspect": "challenge",
+            "evidence": [c["fact"] for c in checks] or None, "queries": [{"label": c["label"], "sql": c["sql"]} for c in checks] or None}
+    lines = [f"Câu trước tính như sau: {'; '.join(a.rstrip('.') for a in f['assumptions'][:3])}." if f["assumptions"] else
+             _explain_template("how", f)]
+    lines += [c["fact"] + "." for c in checks]
+    if one:
+        lines.append(f"Vì vậy cột {one['column']} chỉ có một giá trị ({one['value']}) ở mọi dòng.")
+    fallback = {**base, "text": " ".join(lines)}
+    try:
+        r = get_gateway().chat_json(
+            "fast", "challenge_answer",
+            "Người dùng thắc mắc hoặc nghi kết quả của câu trả lời trước. Giải thích ngắn (tối đa 3 câu, tiếng Việt) vì sao kết quả "
+            "ra như vậy, CHỈ dựa trên dữ kiện: SQL, giả định, kết quả, kết quả truy vấn kiểm. Nếu cách tính dựa trên một quy ước "
+            "tự đặt không có căn cứ trong dữ liệu (tự suy một thuộc tính từ cột khác, đoán ý nghĩa của mã) thì nói thẳng con số "
+            "không đáng tin và dữ liệu đang thiếu gì. quotes: đoạn trích NGUYÊN VĂN từ dữ kiện làm căn cứ.\n"
+            f"Dữ kiện: {wrap_data(facts)}\nCâu người dùng: {wrap_data(text)}", _Grounded, max_tokens=400)
+    except GatewayUnavailable:
+        return fallback, {}
+    dump = json.dumps(facts, ensure_ascii=False, default=str)
+    bad = _unsupported(r.data.answer, dump, text) + [q for q in r.data.quotes if q.strip() and _squash(q) not in _squash(dump)]
+    use = _usage(r) | {"unsupported": bad}
+    if bad or not r.data.answer.strip():
+        return fallback, use
+    return {**base, "text": r.data.answer.strip(), "quotes": [q for q in r.data.quotes if q.strip()][:4]}, use
 
 
 # ================================================================== why
@@ -509,9 +629,9 @@ def why(database_id: int, text: str, prev: dict[str, Any] | None) -> tuple[dict[
     mid = next((h["id"] for h in a["lexicon_hits"] if h["type"] == "metric" and h["id"] in metrics), None) or (prev or {}).get("metric_id")
     m = metrics.get(mid) if mid else None
     if not m:
-        return {"text": "Mình chỉ phân tích được khi câu hỏi gắn với một chỉ số chuẩn. Bạn hỏi lại kèm tên chỉ số, ví dụ “vì sao "
-                        "doanh thu tháng 5 giảm”.", "headline": None,
-                "suggestions": [f"{x['name_vi']} theo tháng" for x in list(metrics.values())[:3]]}, {}
+        # không có chỉ số chuẩn để tách nhỏ: graph đưa câu sang đường viết SQL (so kỳ, chia nhóm) thay vì từ chối. Trước đây
+        # câu “vì sao doanh thu tháng 5 giảm” trên kho chưa có chỉ số bị từ chối kèm gợi ý hỏi lại đúng câu đó
+        return {"no_metric": True}, {}
     period = a["time_ctx"].get("main") or ((prev or {}).get("interpretation") or {}).get("time")
     if not period or not period.get("start"):
         r = data_range(database_id)

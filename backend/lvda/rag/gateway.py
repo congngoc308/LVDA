@@ -9,17 +9,21 @@
   đặt lại hạn mức kế tiếp (nửa đêm giờ Thái Bình Dương với Gemini, nửa đêm UTC với nơi khác), lưu vào app.llm_model_state để
   khởi động lại hay lưu lại khóa không phải thử lại. Mỗi lời gọi dùng model ĐẦU TIÊN (yếu nhất) còn trong danh sách.
 - 503/quá tải, lỗi mạng: chuyển ngay sang model kế tiếp (model đó tạm nghỉ vài phút), không thử lại cùng model.
+- Timeout mỗi lần gọi LLM_TIMEOUT_S (rút theo ngân sách còn lại của lượt); chưa xong sau LLM_HEDGE_S thì gửi kép sang model kế
+  tiếp và lấy kết quả về trước. Mỗi lần gọi ghi một span vào trace của lượt (lvda.obs).
 - Structured output: JSON + kiểm bằng Pydantic, sai lược đồ thì gửi lại kèm lỗi (1 lần).
 """
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -114,7 +118,29 @@ def _chain(role: str) -> list[tuple[str, str]]:
 
 
 BUSY_SECONDS = 180  # 503: model đang quá tải, nghỉ ngắn rồi thử lại ở câu sau
-SLOW_SECONDS = 1800  # quá thời gian chờ: model chậm hẳn (hàng chục giây mỗi lần), nghỉ lâu hơn để câu sau không chờ lại
+SLOW_SECONDS = 300  # quá thời gian chờ (LLM_TIMEOUT_S): nghỉ vài phút để câu sau không chờ lại, không loại model nửa giờ
+
+
+class _ModelFailed(Exception):
+    """Một model không trả được JSON (429, 5xx, quá giờ, lỗi vĩnh viễn): chuyển sang model kế tiếp."""
+
+    def __init__(self, errors: list[str], retries: int):
+        super().__init__("; ".join(errors[-2:]))
+        self.errors, self.retries = errors, retries
+
+
+_pool: ThreadPoolExecutor | None = None
+_pool_lock = threading.Lock()
+
+
+def _call_pool() -> ThreadPoolExecutor:
+    """Luồng cho các lần gọi LLM (để gửi kép). Đủ rộng cho vài lượt hỏi cùng lúc, mỗi lượt tối đa hai lần gọi song song."""
+    global _pool
+    if _pool is None:
+        with _pool_lock:
+            if _pool is None:
+                _pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="llm")
+    return _pool
 STATE_DDL = """CREATE TABLE IF NOT EXISTS app.llm_model_state (
     key_hash text NOT NULL, provider text NOT NULL, model text NOT NULL, reason text, until timestamptz NOT NULL,
     PRIMARY KEY (key_hash, provider, model))"""
@@ -240,79 +266,140 @@ class ModelGateway:
 
     def chat_json(self, role: str, task: str, user: str, schema: type[BaseModel], *, system: str = SYSTEM,
                   max_tokens: int = 900, temperature: float = 0.0) -> GatewayResult:
-        """Gọi chuỗi nhà cung cấp của vai trò cho tới khi có JSON hợp lệ theo `schema`."""
+        """Gọi chuỗi nhà cung cấp của vai trò cho tới khi có JSON hợp lệ theo `schema`.
+
+        Thứ tự model giữ nguyên (yếu trước). Lần gọi chưa xong sau LLM_HEDGE_S giây thì gửi kép cùng yêu cầu sang model kế tiếp
+        còn dùng được, lấy kết quả về trước (Day12/13: router + fallback); lần gọi kia chạy nốt ở nền, kết quả bỏ qua.
+        Timeout mỗi lần gọi bị rút theo phần còn lại của ngân sách lượt (obs.remaining)."""
+        from concurrent.futures import FIRST_COMPLETED, wait
+
+        from lvda import obs
+
         errors: list[str] = []
         retries = 0
-        for provider, model in _chain(role):
-            key = self._pick_key(provider, model)
-            if key is None:
-                errors.append(f"{provider}/{model}: chưa có khóa hoặc đang tạm bỏ qua")
-                continue
-            schema_hint = json.dumps(schema.model_json_schema(), ensure_ascii=False)
-            messages = [{"role": "system", "content": f"{system}\nLược đồ JSON đầu ra: {schema_hint}"},
-                        {"role": "user", "content": user}]
-            payload = {"model": model, "temperature": temperature, "max_tokens": max_tokens,
-                       "response_format": {"type": "json_object"}, "messages": messages}
-            if provider == "gemini":
-                # Gemini 2.5 mặc định "suy nghĩ" trước khi trả lời (~10–15 s mỗi lần gọi): tắt với Flash, giảm tối thiểu với Pro
-                payload["reasoning_effort"] = "none" if "flash" in model else "low"
-            for _attempt in range(3):  # chỉ để sửa tham số (400) hay sửa JSON sai lược đồ; lỗi phía máy chủ thì sang model kế
-                t0 = time.perf_counter()
-                try:
-                    self.stats["calls"] += 1
-                    r = httpx.post(f"{PROVIDERS[provider]['url']}/chat/completions",
-                                   timeout=httpx.Timeout(config.LLM_TIMEOUT_S, connect=10),
-                                   headers={"Authorization": f"Bearer {key}"}, json=payload)
-                except httpx.HTTPError as e:
-                    # mạng lỗi, quá thời gian chờ: model đang chậm, sang model kế tiếp ngay
-                    errors.append(f"{provider}/{model}: {type(e).__name__}")
-                    self._block(provider, key, SLOW_SECONDS, model, "phản hồi quá chậm")
-                    retries += 1
-                    break
-                if r.status_code == 429:
-                    seconds, why = _quota_wait(r)
-                    errors.append(f"{provider}/{model}: 429")
-                    if seconds >= 3600:
-                        self._exclude_today(provider, key, model, why)  # hết hạn mức ngày: loại tới khi đặt lại
-                    else:
-                        self._block(provider, key, seconds, model, why)
-                    retries += 1
-                    break  # sang model kế tiếp (cùng khóa hoặc khóa khác) thay vì chờ
-                if r.status_code >= 500:
-                    # 503 quá tải: không thử lại cùng model (mỗi lần có thể chờ hàng chục giây), sang model kế tiếp ngay
-                    errors.append(f"{provider}/{model}: {r.status_code}")
-                    self._block(provider, key, BUSY_SECONDS, model, "đang quá tải")
-                    retries += 1
-                    break
-                if r.status_code == 400 and _adapt(payload, r.text):
-                    retries += 1
-                    continue  # model không nhận tham số (max_tokens, response_format, reasoning_effort): gửi lại bản đã sửa
-                if r.status_code >= 400:
-                    errors.append(f"{provider}/{model}: {r.status_code} {r.text[:160]}")
-                    if r.status_code in (400, 403, 404) and _model_unusable(r.text, r.status_code):
-                        # khóa không dùng được model này (không tồn tại, không có quyền, không hỗ trợ chat): bỏ qua 24 giờ
-                        self._exclude_today(provider, key, model, "không gọi được model này bằng khóa hiện tại")
-                    break  # lỗi vĩnh viễn: sang model kế tiếp
-                body = r.json()
-                raw = str(body["choices"][0]["message"]["content"] or "")
-                usage = body.get("usage") or {}
-                tin, tout = int(usage.get("prompt_tokens", len(user) // 4)), int(usage.get("completion_tokens", len(raw) // 4))
-                ms = round((time.perf_counter() - t0) * 1000)
-                try:
-                    data = schema.model_validate_json(_extract_json(raw))
-                except ValidationError as e:
-                    err = str(e).splitlines()[0][:200]
-                    errors.append(f"{provider}: sai lược đồ ({err})")
-                    messages += [{"role": "assistant", "content": raw},
-                                 {"role": "user", "content": f"JSON chưa đúng lược đồ: {err}. Trả lại đúng lược đồ."}]
-                    retries += 1
+        chain = iter(_chain(role))
+        running: dict[Any, tuple[str, str]] = {}
+
+        def start_next() -> bool:
+            for provider, model in chain:
+                key = self._pick_key(provider, model)
+                if key is None:
+                    errors.append(f"{provider}/{model}: chưa có khóa hoặc đang tạm bỏ qua")
                     continue
-                pin, pout = PROVIDERS[provider]["price"]
-                log.info(json.dumps({"gateway": task, "provider": provider, "model": model, "ms": ms, "tokens": tin + tout}))
-                return GatewayResult(data, raw, provider, model, tin, tout, round(tin / 1000 * pin + tout / 1000 * pout, 6),
-                                     ms, retries, errors)
+                left = obs.remaining()
+                timeout = config.LLM_TIMEOUT_S if left is None else max(min(config.LLM_TIMEOUT_S, left), 5.0)
+                fut = _call_pool().submit(contextvars.copy_context().run, self._try_model, provider, model, key, task, user,
+                                          schema, system, max_tokens, temperature, timeout)
+                running[fut] = (provider, model)
+                return True
+            return False
+
+        if not start_next():
+            self.stats["failures"] += 1
+            raise GatewayUnavailable("; ".join(errors[-4:]) or "Chưa cấu hình nhà cung cấp LLM nào")
+        hedged = False
+        while running:
+            may_hedge = not hedged and len(running) == 1 and config.LLM_HEDGE_S > 0
+            done, _ = wait(list(running), timeout=config.LLM_HEDGE_S if may_hedge else None, return_when=FIRST_COMPLETED)
+            if not done:
+                hedged = True
+                if start_next():
+                    log.info(json.dumps({"gateway": "hedge", "task": task, "after_s": config.LLM_HEDGE_S}))
+                continue
+            for f in done:
+                running.pop(f)
+                try:
+                    res: GatewayResult = f.result()
+                except _ModelFailed as e:
+                    errors.extend(e.errors)
+                    retries += e.retries
+                    continue
+                res.retries += retries
+                res.errors = errors + res.errors
+                return res
+            if not running:
+                start_next()  # model vừa hỏng và không còn lần gọi nào đang chạy: sang model kế tiếp
         self.stats["failures"] += 1
         raise GatewayUnavailable("; ".join(errors[-4:]) or "Chưa cấu hình nhà cung cấp LLM nào")
+
+    def _try_model(self, provider: str, model: str, key: str, task: str, user: str, schema: type[BaseModel], system: str,
+                   max_tokens: int, temperature: float, timeout: float) -> GatewayResult:
+        """Một model: gửi, sửa tham số (400) hay JSON sai lược đồ tối đa 3 lần. Lỗi phía máy chủ hay quá giờ thì _ModelFailed."""
+        from lvda import obs
+
+        errors: list[str] = []
+        retries = 0
+        t_start = time.perf_counter()
+        schema_hint = json.dumps(schema.model_json_schema(), ensure_ascii=False)
+        messages = [{"role": "system", "content": f"{system}\nLược đồ JSON đầu ra: {schema_hint}"},
+                    {"role": "user", "content": user}]
+        payload = {"model": model, "temperature": temperature, "max_tokens": max_tokens,
+                   "response_format": {"type": "json_object"}, "messages": messages}
+        if provider == "gemini":
+            # Gemini 2.5 mặc định "suy nghĩ" trước khi trả lời (~10–15 s mỗi lần gọi): tắt với Flash, giảm tối thiểu với Pro
+            payload["reasoning_effort"] = "none" if "flash" in model else "low"
+
+        def fail(reason: str) -> _ModelFailed:
+            obs.record(f"llm:{task}", "llm", (time.perf_counter() - t_start) * 1000, started=t_start, provider=provider,
+                       model=model, error=reason[:120])
+            return _ModelFailed(errors, retries + 1)
+
+        for _attempt in range(3):  # chỉ để sửa tham số (400) hay sửa JSON sai lược đồ; lỗi phía máy chủ thì sang model kế
+            t0 = time.perf_counter()
+            try:
+                self.stats["calls"] += 1
+                r = httpx.post(f"{PROVIDERS[provider]['url']}/chat/completions",
+                               timeout=httpx.Timeout(timeout, connect=min(10.0, timeout)),
+                               headers={"Authorization": f"Bearer {key}"}, json=payload)
+            except httpx.HTTPError as e:
+                # mạng lỗi, quá thời gian chờ: model đang chậm, sang model kế tiếp ngay. Nghỉ ngắn: timeout giờ thấp (12 s),
+                # một lần chậm không nên loại model tốt nhất của khóa trong nửa giờ
+                errors.append(f"{provider}/{model}: {type(e).__name__}")
+                self._block(provider, key, SLOW_SECONDS, model, "phản hồi quá chậm")
+                raise fail(type(e).__name__) from None
+            if r.status_code == 429:
+                seconds, why = _quota_wait(r)
+                errors.append(f"{provider}/{model}: 429")
+                if seconds >= 3600:
+                    self._exclude_today(provider, key, model, why)  # hết hạn mức ngày: loại tới khi đặt lại
+                else:
+                    self._block(provider, key, seconds, model, why)
+                raise fail("429")  # sang model kế tiếp (cùng khóa hoặc khóa khác) thay vì chờ
+            if r.status_code >= 500:
+                # 503 quá tải: không thử lại cùng model (mỗi lần có thể chờ hàng chục giây), sang model kế tiếp ngay
+                errors.append(f"{provider}/{model}: {r.status_code}")
+                self._block(provider, key, BUSY_SECONDS, model, "đang quá tải")
+                raise fail(str(r.status_code))
+            if r.status_code == 400 and _adapt(payload, r.text):
+                retries += 1
+                continue  # model không nhận tham số (max_tokens, response_format, reasoning_effort): gửi lại bản đã sửa
+            if r.status_code >= 400:
+                errors.append(f"{provider}/{model}: {r.status_code} {r.text[:160]}")
+                if r.status_code in (400, 403, 404) and _model_unusable(r.text, r.status_code):
+                    # khóa không dùng được model này (không tồn tại, không có quyền, không hỗ trợ chat): bỏ qua 24 giờ
+                    self._exclude_today(provider, key, model, "không gọi được model này bằng khóa hiện tại")
+                raise fail(str(r.status_code))  # lỗi vĩnh viễn: sang model kế tiếp
+            body = r.json()
+            raw = str(body["choices"][0]["message"]["content"] or "")
+            usage = body.get("usage") or {}
+            tin, tout = int(usage.get("prompt_tokens", len(user) // 4)), int(usage.get("completion_tokens", len(raw) // 4))
+            ms = round((time.perf_counter() - t0) * 1000)
+            try:
+                data = schema.model_validate_json(_extract_json(raw))
+            except ValidationError as e:
+                err = str(e).splitlines()[0][:200]
+                errors.append(f"{provider}: sai lược đồ ({err})")
+                messages += [{"role": "assistant", "content": raw},
+                             {"role": "user", "content": f"JSON chưa đúng lược đồ: {err}. Trả lại đúng lược đồ."}]
+                retries += 1
+                continue
+            pin, pout = PROVIDERS[provider]["price"]
+            log.info(json.dumps({"gateway": task, "provider": provider, "model": model, "ms": ms, "tokens": tin + tout}))
+            obs.record(f"llm:{task}", "llm", (time.perf_counter() - t_start) * 1000, started=t_start, provider=provider,
+                       model=model, tokens=tin + tout, retries=retries or None)
+            return GatewayResult(data, raw, provider, model, tin, tout, round(tin / 1000 * pin + tout / 1000 * pout, 6),
+                                 ms, retries, errors)
+        raise fail("sai lược đồ sau 3 lần")
 
 
 def _quota_wait(r: httpx.Response) -> tuple[float, str]:

@@ -382,11 +382,13 @@ def settled(text: str, prev: dict[str, Any] | None, database_id: int | None, loc
 
 
 def classify(text: str, prev: dict[str, Any] | None, database_id: int | None = None, *, loc: dict[str, Any] | None = None,
-             reading: dict[str, Any] | None = None) -> dict[str, Any]:
+             reading: dict[str, Any] | None = None, hint: dict[str, Any] | None = None) -> dict[str, Any]:
     """Quyết định loại lượt. Trả {label, p, adapter, stage, ms, ranked, tokens, cost_usd}.
 
     `reading` là phiếu hiểu đã gọi JEV (có trường label): đủ chắc thì dùng luôn; JEV đã được hỏi mà chưa chắc thì bậc sau
-    chỉ còn LLM, không hỏi JEV lần nữa."""
+    chỉ còn LLM, không hỏi JEV lần nữa.
+    `hint` là nhãn mà lần gọi LLM của bộ nhớ hội thoại đã trả cùng lúc với lượt đích ({label, p}): JEV chưa chắc thì dùng nhãn
+    đó thay cho một lần gọi LLM phân loại riêng (gộp lời gọi, log 15/12: bước này trung bình 13 s khi phải gọi LLM)."""
     t0 = time.perf_counter()
     loc = loc or local(text, has_prev(prev))
     if loc["label"]:
@@ -401,6 +403,9 @@ def classify(text: str, prev: dict[str, Any] | None, database_id: int | None = N
         if f["value"] != "explain":
             _remember(text, f["value"], "jev", f["p"])
         return {"label": f["value"], "p": f["p"], "adapter": "jev", "stage": "jev", "ranked": f["ranked"],
+                "local": {k: loc[k] for k in ("guess", "sim", "margin")}, "ms": round((time.perf_counter() - t0) * 1000)}
+    if hint and hint.get("label") in labels:
+        return {"label": hint["label"], "p": float(hint.get("p") or 0.8), "adapter": "memory-llm", "stage": "memory",
                 "local": {k: loc[k] for k in ("guess", "sim", "margin")}, "ms": round((time.perf_counter() - t0) * 1000)}
     ctx = None
     if prev:

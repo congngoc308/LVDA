@@ -104,6 +104,47 @@ def run_with_reference(sql: str, params: dict[str, Any], ref_sql: str | None):
 
 
 # ------------------------------------------------------------------ M13
+def single_valued(result: dict | None, sql: str, labels: dict[str, str]) -> dict[str, Any] | None:
+    """Cột chia nhóm (không phải số đo cuối, không phải cột số) có đúng một giá trị trên ≥ 2 dòng, mà SQL không tự lọc cột
+    đó bằng một giá trị (WHERE x = …): kết quả không chia được theo cột này."""
+    import sqlglot
+    from sqlglot import exp
+
+    rows, cols = (result or {}).get("rows") or [], (result or {}).get("columns") or []
+    if len(rows) < 2 or len(cols) < 2:
+        return None
+    fixed: set[str] = set()
+    try:
+        for w in sqlglot.parse_one(sql, read="postgres").find_all(exp.Where):
+            for eq in w.find_all(exp.EQ):
+                fixed |= {c.name.lower() for c in eq.find_all(exp.Column)}
+    except sqlglot.errors.ParseError:
+        pass
+    for i, c in enumerate(cols[:-1]):
+        vals = {r[i] for r in rows}
+        v = next(iter(vals))
+        if len(vals) == 1 and v is not None and not isinstance(v, (int, float)) and c.lower() not in fixed:
+            return {"column": c, "label": labels.get(c) or c, "value": v}
+    return None
+
+
+def same_result(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
+    """Hai bảng kết quả trùng cột và trùng từng giá trị (số so sau khi làm tròn, vì bản đã lưu là JSON)."""
+    if not a or not b or not a.get("rows") or list(a.get("columns") or []) != list(b.get("columns") or []):
+        return False
+    ra, rb = a["rows"], b.get("rows") or []
+    if len(ra) != len(rb):
+        return False
+
+    def norm(v: Any) -> Any:
+        try:
+            return round(float(v), 6) if not isinstance(v, (str, bool)) and v is not None else v
+        except (TypeError, ValueError):
+            return str(v)
+
+    return all([norm(x) for x in r1] == [norm(x) for x in r2] for r1, r2 in zip(ra, rb, strict=True))
+
+
 def answer_metric(metric: dict, slots: dict[str, Any], result: dict[str, Any], question: str) -> dict[str, Any]:
     interp = {"time": slots.get("time"), "dimension": slots.get("dimension"), "top": slots.get("top"),
               "dimension_label": None}
@@ -192,7 +233,11 @@ def answer_adhoc(result: dict[str, Any], question: str, stale: dict[str, str] | 
         return {"text": f"{measure[:1].upper() + measure[1:]}{' ' + period if period else ''}: {v}.", "headline": v,
                 "headline_note": measure}
     if isinstance(last, (int, float)) and len(cols) >= 2:
-        out = _grouped_text(rows, cols, labels, measure, truncated=bool(result.get("truncated")))
+        from lvda.rag import cues
+
+        # câu hỏi về quan hệ giữa hai số đo (JEV đọc): mới nói hệ số tương quan; không thì nói mức và xu hướng
+        out = _grouped_text(rows, cols, labels, measure, truncated=bool(result.get("truncated")),
+                            relation=cues.get(question, "ask") == "relation")
         named = _named_rows(rows, cols, question)
         if named and len(rows) > 1 and len(cols) == 2:
             # “miền bắc chiếm bao nhiêu phần”: câu hỏi nêu tên nhóm có trong kết quả → nói số của nhóm đó trước, rồi mới
@@ -448,8 +493,37 @@ def _pair_text(rows: list[list[Any]], cols: list[str], labels: dict[str, str], d
     return {"text": text + ".", "headline": None, "numbers": nums}
 
 
+def _series_text(rows: list[list[Any]], cols: list[str], labels: dict[str, str], d: int, meas: list[int]) -> dict[str, Any]:
+    """Nhiều số đo theo thời gian (“tình hình …”: số đơn và doanh thu theo tháng): kỳ gần nhất, thay đổi so với kỳ liền trước,
+    và tổng cả khoảng cho số đo cộng được. Không nói hệ số tương quan: câu hỏi không hỏi quan hệ giữa hai số đo."""
+    ok = sorted([r for r in rows if all(isinstance(r[j], (int, float)) for j in meas)], key=lambda r: str(r[d]))
+    if not ok:
+        return {"text": f"Có {len(rows)} kỳ, xem ở bảng.", "headline": None, "numbers": [str(len(rows))]}
+    last, prev = ok[-1], (ok[-2] if len(ok) > 1 else None)
+    nums = [str(len(ok)), *re.findall(r"\d+", _label(last[d])), *re.findall(r"\d+", _label(ok[0][d]))]
+    if prev is not None:
+        nums += re.findall(r"\d+", _label(prev[d]))
+    now, total = [], []
+    for j in meas:
+        vals = [r[j] for r in ok]
+        fv = (lambda f: (lambda v: format_value(v, f)))(_fmt_for(cols[j], vals))
+        lab = labels.get(cols[j]) or _col_words(cols[j])
+        lab = lab[:1].lower() + lab[1:]
+        pc = _pct(prev[j], last[j]) if prev is not None else None
+        now.append(f"{lab} {fv(last[j])}" + (f" ({pc} so với {_label(prev[d])})" if pc else ""))
+        nums += [*re.findall(r"\d[\d.,]*\d|\d", fv(last[j]))] + ([pc[1:-1]] if pc else [])
+        if not (RATE_COL.search(cols[j]) or AVG_COL.search(cols[j])):
+            t = sum(vals)
+            total.append(f"{lab} {fv(t)}")
+            nums += re.findall(r"\d[\d.,]*\d|\d", fv(t))
+    text = f"{_label(last[d])}: " + "; ".join(now) + "."
+    if total and len(ok) > 1:
+        text += f" Cả {len(ok)} kỳ từ {_label(ok[0][d])} đến {_label(last[d])}: " + "; ".join(total) + "."
+    return {"text": text[:1].upper() + text[1:], "headline": None, "numbers": nums}
+
+
 def _grouped_text(rows: list[list[Any]], cols: list[str], labels: dict[str, str], measure: str,
-                  truncated: bool = False) -> dict[str, Any]:
+                  truncated: bool = False, relation: bool = False) -> dict[str, Any]:
     """Kết quả chia nhóm: MỘT câu nói ý chính, không lặp lại cái bảng/biểu đồ đã cho thấy. Gồm số nhóm (và tổng nếu cộng được),
     nhóm cao nhất, và mức chênh giữa các nhóm (đều hay dồn vào vài nhóm). Mọi số là số trong kết quả hoặc tính thẳng từ đó
     (tổng, số nhóm, tỷ trọng), khai báo trong "numbers" cho Numeric Guard."""
@@ -466,6 +540,8 @@ def _grouped_text(rows: list[list[Any]], cols: list[str], labels: dict[str, str]
     stem = lambda c: re.sub(r"(19|20)\d\d|\d+|_?(prev|cur|curr|last|this|before|after|truoc|nay)_?", "", str(c).lower()).strip("_")  # noqa: E731
     if len(dims) == 1 and len(meas) == 2 and stem(cols[meas[0]]) == stem(cols[meas[1]]):
         return _pair_text(rows, cols, labels, dims[0], meas, fmt)
+    if len(dims) == 1 and len(meas) >= 2 and TIME_COL.search(str(cols[dims[0]])) and not relation:
+        return _series_text(rows, cols, labels, dims[0], meas)
     if len(dims) == 1 and len(meas) == 2 and len(rows) >= 8:
         return _corr_text(rows, cols, labels, dims[0], meas)
 

@@ -140,16 +140,26 @@ MAX_CONSTRAINTS = 6
 
 
 def get_state(cid: str | None) -> dict[str, Any]:
+    """{constraints, analysis}: ràng buộc áp cho các câu sau và phiếu phân tích đang mở (lvda.rag.memory.analysis_of)."""
     if not cid:
-        return {"constraints": []}
+        return {"constraints": [], "analysis": None}
     ensure_schema()
     r = db.fetch_one("SELECT state FROM app.conversations WHERE id = %s", (cid,))
     st = (r or {}).get("state") or {}
-    return {"constraints": [c for c in st.get("constraints") or [] if isinstance(c, dict) and c.get("text")]}
+    analysis = st.get("analysis")
+    return {"constraints": [c for c in st.get("constraints") or [] if isinstance(c, dict) and c.get("text")],
+            "analysis": analysis if isinstance(analysis, dict) else None}
 
 
 def set_state(cid: str, state: dict[str, Any]) -> None:
-    db.execute("UPDATE app.conversations SET state = %s WHERE id = %s RETURNING id", (db.jsonb(state), cid))
+    """Ghi đè từng khóa được truyền (constraints, analysis), giữ nguyên các khóa khác của trạng thái."""
+    db.execute("UPDATE app.conversations SET state = COALESCE(state, '{}'::jsonb) || %s WHERE id = %s RETURNING id",
+               (db.jsonb(state), cid))
+
+
+def set_analysis(cid: str, analysis: dict[str, Any]) -> None:
+    ensure_schema()
+    set_state(cid, {"analysis": analysis})
 
 
 def _same(a: str, b: str) -> bool:

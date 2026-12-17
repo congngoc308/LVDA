@@ -1,7 +1,7 @@
 import { History, Loader2, Search, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { api, ApiError } from "../api";
+import { api, ApiError, apiStream } from "../api";
 import { AnswerCard } from "../components/AnswerCard";
 import { HistoryItem } from "../components/HistoryItem";
 import { Composer, type ComposerHandle } from "../components/Composer";
@@ -31,14 +31,10 @@ const KIND_COLOR: Record<string, string> = {
 };
 interface Starters { questions: { q: string; kind: string }[]; sqls: { label: string; tag: string; title: string; sql: string }[] }
 const NEED_KEY = "need-llm-key";
-const STEPS = ["Hiểu câu hỏi", "Viết SQL", "Kiểm định lineage", "Chạy truy vấn"];
+// giai đoạn backend báo qua /ask/stream (lvda.obs.STAGES): bước đang sáng là bước đang chạy thật, không chạy theo đồng hồ
+const STEPS = ["Hiểu câu hỏi", "Viết SQL", "Kiểm định", "Chạy truy vấn"];
 
-function Pending({ text, initial }: { text: string; initial: string }) {
-  const [step, setStep] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => setStep((s) => Math.min(s + 1, STEPS.length - 1)), 260);
-    return () => clearInterval(t);
-  }, []);
+function Pending({ text, initial, step }: { text: string; initial: string; step: number }) {
   return (
     <div className="flex flex-col gap-4" aria-live="polite">
       <div className="flex items-start justify-end gap-3 pb-2 pt-4">
@@ -107,6 +103,7 @@ export default function Workbench() {
   // "Phiên mới": mở một cuộc hội thoại trống (không quay về trang đầu)
   const [fresh, setFresh] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
+  const [stage, setStage] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<ConversationLite[]>([]);
   // cuộc hội thoại đang mở: mọi câu gửi kèm id này để bộ nhớ hội thoại biết câu mới nói về lượt nào
@@ -194,13 +191,21 @@ export default function Workbench() {
     if (!db) return;
     setError(null);
     setPending(text.length > 140 ? text.slice(0, 140) + "…" : text);
+    setStage(0);
     try {
-      const run = await api<Run>(`/db/${db.id}/ask`, {
-        // cả cuộc hội thoại đi kèm: backend tự xác định câu này nói về lượt nào (bộ nhớ hội thoại). Nút “Hỏi tiếp” hay lượt
-        // người dùng chọn thì gửi thẳng lượt đó (target_run_id)
-        body: { question: text, conversation_id: conversationId, target_run_id: opts.targetRunId ?? context?.id ?? null,
-          metric_id: opts.metricId },
+      const got: { run: Run | null } = { run: null };
+      // cả cuộc hội thoại đi kèm: backend tự xác định câu này nói về lượt nào (bộ nhớ hội thoại). Nút “Hỏi tiếp” hay lượt
+      // người dùng chọn thì gửi thẳng lượt đó (target_run_id). Luồng NDJSON báo giai đoạn đang chạy rồi trả câu trả lời
+      await apiStream(`/db/${db.id}/ask/stream`, {
+        question: text, conversation_id: conversationId, target_run_id: opts.targetRunId ?? context?.id ?? null,
+        metric_id: opts.metricId,
+      }, (ev) => {
+        if (ev.type === "stage" && typeof ev.stage === "number") setStage(ev.stage);
+        else if (ev.type === "run") got.run = ev.run as Run;
+        else if (ev.type === "error") throw new ApiError(Number(ev.status) || 500, String(ev.message ?? "Có lỗi xảy ra. Thử lại sau."), null);
       });
+      const run = got.run;
+      if (!run) throw new ApiError(500, "Không nhận được câu trả lời.", null);
       setFeed((f) => [...f, run]);
       setContext(null);
       if (run.conversation_id) {
@@ -419,7 +424,7 @@ export default function Workbench() {
                     onFollowUp={(run) => { setContext(run); composer.current?.focus(); }} />
                 </div>
               ))}
-              {pending && <Pending text={pending} initial={(user?.name ?? "?").slice(0, 1)} />}
+              {pending && <Pending text={pending} step={stage} initial={(user?.name ?? "?").slice(0, 1)} />}
               <ErrorNote>{errorEl}</ErrorNote>
               <div ref={bottom} />
             </div>

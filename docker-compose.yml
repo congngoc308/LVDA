@@ -6,6 +6,7 @@ services:
     build: ./docker/db
     image: lvda-postgres:16-pgvector
     container_name: lvda-db
+    restart: unless-stopped
     # WAL mặc định giữ tới 1 GB; dữ liệu dev nhỏ nên giới hạn lại cho volume gọn
     command: ["postgres", "-c", "max_wal_size=64MB", "-c", "min_wal_size=32MB"]
     # /dev/shm mặc định 64 MB không đủ cho VACUUM FULL, dựng index song song
@@ -28,6 +29,7 @@ services:
   demo-pg:
     image: postgres:16-alpine
     container_name: lvda-demo-pg
+    restart: unless-stopped
     command: ["postgres", "-c", "max_wal_size=64MB", "-c", "min_wal_size=32MB"]
     environment:
       POSTGRES_DB: shop
@@ -47,6 +49,7 @@ services:
   demo-mysql:
     image: mysql:8.4
     container_name: lvda-demo-mysql
+    restart: unless-stopped
     profiles: ["mysql"]
     environment:
       MYSQL_DATABASE: shop
@@ -66,6 +69,7 @@ services:
   api:
     build: ./backend
     container_name: lvda-api
+    restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
@@ -90,6 +94,7 @@ services:
   web:
     build: ./frontend
     container_name: lvda-web
+    restart: unless-stopped
     depends_on: [api]
     ports:
       - "5179:80"

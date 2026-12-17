@@ -60,9 +60,15 @@ MODELS_DIR = Path(os.getenv("LVDA_MODELS_DIR", str(BASE_DIR / "models")))
 EMBED_ADAPTER = os.getenv("LVDA_EMBED_ADAPTER", "onnx")  # onnx | none (chỉ FTS + trigram + Aho-Corasick)
 ONNX_THREADS = int(os.getenv("LVDA_ONNX_THREADS", "4"))
 # rerank bảng (M5): quá ngân sách thì dùng điểm truy xuất, không để người dùng chờ cross-encoder trên CPU
-RERANK_BUDGET_S = float(os.getenv("LVDA_RERANK_BUDGET_S", "3"))
-# thời gian chờ tối đa một lần gọi LLM; quá thì sang model kế tiếp
-LLM_TIMEOUT_S = float(os.getenv("LVDA_LLM_TIMEOUT_S", "30"))
+RERANK_BUDGET_S = float(os.getenv("LVDA_RERANK_BUDGET_S", "1.5"))
+# rerank chỉ khi các bảng đầu sát điểm nhau: khoảng cách điểm truy xuất (tương đối) giữa bảng 1 và bảng 2 dưới ngưỡng này
+RERANK_MARGIN = float(os.getenv("LVDA_RERANK_MARGIN", "0.15"))
+# thời gian chờ tối đa một lần gọi LLM; quá thì sang model kế tiếp (log 15/12: trung vị 3–4 s, lần thành công chậm nhất 27 s)
+LLM_TIMEOUT_S = float(os.getenv("LVDA_LLM_TIMEOUT_S", "12"))
+# gửi kép: lần gọi chưa xong sau chừng này giây thì gửi cùng yêu cầu sang model kế tiếp, lấy kết quả về trước (≈ P90 của log)
+LLM_HEDGE_S = float(os.getenv("LVDA_LLM_HEDGE_S", "6"))
+# trần thời gian của cả một lượt hỏi (Day04: budget cap gồm max_wall_clock): hết thì không sửa SQL thêm, gateway rút timeout
+TURN_BUDGET_S = float(os.getenv("LVDA_TURN_BUDGET_S", "30"))
 # Chuỗi nhà cung cấp theo vai trò: "provider:model,provider:model" — thử lần lượt, hết hạn mức/lỗi thì sang cái sau
 LLM_FAST_CHAIN = os.getenv("LVDA_LLM_FAST", "groq:llama-3.3-70b-versatile,deepseek:deepseek-v4-flash")
 LLM_STRONG_CHAIN = os.getenv("LVDA_LLM_STRONG", "deepseek:deepseek-v4-pro,groq:llama-3.3-70b-versatile")

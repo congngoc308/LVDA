@@ -89,11 +89,11 @@ def auto_checks(t: dict) -> list[dict]:
                     "detail": f"kỳ vọng {e['expected_verdict']}, thực tế {t.get('verdict') or '-'}"})
     if t["turn"] > 1 and e.get("follow_up") is not None:
         # bộ nhớ hội thoại: câu nối tiếp phải được nối với một lượt trước (hoặc hỏi lại để chọn lượt), câu mới thì không nối
-        from lvda.rag.memory import self_contained
-
         linked = bool(t.get("memory")) or bool(t.get("choices"))
-        # câu tự đủ nghĩa (có chỉ số và kỳ) trả lời như câu mới là đúng, kể cả khi golden đánh dấu là câu trong chuỗi
-        ok = linked == bool(e["follow_up"]) or (not linked and self_contained(1, t["question"]))
+        # câu tự đủ nghĩa trả lời như câu mới là đúng, kể cả khi golden đánh dấu là câu trong chuỗi. Xét bằng chính lượt đã chạy
+        # (trả lời có số, có kỳ của riêng nó và có chỉ số hay SQL), không bằng luật bắt chữ trên câu hỏi
+        standalone_ok = t.get("status") == "answered" and bool(t.get("time_label")) and bool(t.get("metric") or t.get("sql"))
+        ok = linked == bool(e["follow_up"]) or (not linked and standalone_ok)
         out.append({"name": "Đúng nối ngữ cảnh", "ok": ok,
                     "detail": f"kỳ vọng {'nối với lượt trước' if e['follow_up'] else 'câu mới'}, thực tế "
                               f"{('nối lượt ' + str((t.get('memory') or {}).get('turn'))) if t.get('memory') else ('hỏi lại' if t.get('choices') else 'câu mới')}"})

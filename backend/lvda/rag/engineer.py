@@ -618,6 +618,27 @@ def _relations(cat, tables: list[str]) -> list[str]:
                                                      f"{r['unique_when']['value']})") for r in rels[:6]]
 
 
+def _domain_answer(database_id: int, key: str, reading: dict[str, Any] | None, desc: dict[str, dict[str, Any]]) -> Answer:
+    """Một mảng nghiệp vụ gồm những bảng chính nào; nếu khái niệm còn ứng với giá trị của một cột phân loại (kênh Website, Ứng
+    dụng, Sàn TMĐT trong bảng đơn chung) thì nói luôn cách lọc."""
+    from lvda.rag import concepts
+
+    d = concepts.domains(database_id).get(key) or {}
+    label = d.get("label", key)
+    tabs = concepts.main_tables(database_id, key, 10)
+    pts = [f"{t.split('.', 1)[-1]}: {_d(desc, t)}" if _d(desc, t) else t.split(".", 1)[-1] for t in tabs]
+    con = concepts.pick_values(reading)
+    sugg = [ASK_TEMPLATES["schema"].format(t.split(".", 1)[-1]) for t in tabs[:2]]
+    if con:
+        t, c = con["column"].rsplit(".", 1)
+        pts.append(f"Số liệu bán hàng của mảng này nằm trong bảng đơn chung, lọc theo cột {c} ({t.split('.', 1)[-1]}) = "
+                   + ", ".join(con["values"]))
+        sugg.insert(0, f"Doanh thu theo tháng của {', '.join(con['values'])}")
+    text = f"Mảng {label} có {len(d.get('tables') or [])} bảng. Các bảng chính:" if tabs else \
+        f"Mảng {label} chưa có bảng chính nào (chỉ có bảng trung gian hoặc tổng hợp)."
+    return {"text": text, "headline": None, "points": pts, "suggestions": sugg[:3]}
+
+
 def schema(database_id: int, text: str, perm: dict[str, Any] | None = None, reading: dict[str, Any] | None = None) -> Answer:
     from lvda.catalog import catalog_for
 
@@ -638,6 +659,13 @@ def schema(database_id: int, text: str, perm: dict[str, Any] | None = None, read
     e = entities(database_id, text, perm, reading)
     tables, cols = e["tables"], e["columns"]
     note = ""
+    from lvda.rag import concepts
+
+    dom = concepts.pick_domain(reading)
+    if dom and not join and (e.get("guessed") or not (tables or cols)):
+        # câu nói về một mảng nghiệp vụ (“thương mại điện tử gồm cái gì”), không nêu tên bảng hay cột: JEV chọn mảng trong danh
+        # sách khai báo của catalog → mô tả mảng đó, thay vì hỏi lại tên bảng
+        return _domain_answer(database_id, dom, reading, desc)
     if e.get("guessed"):
         return _ask_back(e, "join" if join else "schema")
     if e.get("jev") and tables and cols:

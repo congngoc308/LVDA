@@ -82,7 +82,7 @@ def main() -> None:
     items = [x for x in items if not only or x["id"] in only]
     results, per = [], {}
     for it in items:
-        turns = run_item(it, args.database)
+        turns = run_item(it, int(it.get("database") or args.database))  # hội thoại lấy từ warehouse khác ghi database riêng
         results.append({"id": it["id"], "note": it.get("note"), "turns": turns})
         for t in turns:
             for k, v in t["marks"].items():

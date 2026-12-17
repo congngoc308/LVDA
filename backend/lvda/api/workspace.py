@@ -52,6 +52,47 @@ def ask(db_id: int, body: AskBody, request: Request, m: Member = Depends(member)
     return get_run(db_id, run["id"], m.role)
 
 
+@router.post("/ask/stream")
+def ask_stream(db_id: int, body: AskBody, request: Request, m: Member = Depends(member)):
+    """Như /ask nhưng trả NDJSON: {"type": "stage", stage, label} mỗi khi sang giai đoạn mới (hiểu câu hỏi, viết SQL, kiểm định,
+    chạy truy vấn), rồi {"type": "run", run} hoặc {"type": "error", status, message}. Giao diện hiện đúng bước đang chạy thay
+    vì một thanh tiến trình chạy theo đồng hồ (Day08: trạng thái “đang làm”)."""
+    import contextvars
+    import json
+    import queue
+    from collections.abc import Iterator
+
+    from fastapi.responses import StreamingResponse
+
+    if not looks_like_sql(body.question) and not llm_keys.status(db_id)["ready"]:
+        raise HTTPException(409, "Chưa cắm API key LLM cho database này. Vào Chỉ số & cấu hình → Luật, mô hình & giới hạn để cắm khóa.")
+    if body.conversation_id and conversations.owner(db_id, body.conversation_id) not in (m.user.id, -1):
+        raise HTTPException(403, "Cuộc hội thoại này của người khác.")
+    events: queue.Queue[dict[str, object] | None] = queue.Queue()
+    rid = request_id(request)
+
+    def work() -> None:
+        try:
+            run = answer_question(db_id, m.user.id, body.question.strip(), context_run_id=body.context_run_id,
+                                  prev_run_id=body.prev_run_id, metric_id=body.metric_id, request_id=rid,
+                                  conversation_id=body.conversation_id, target_run_id=body.target_run_id, on_progress=events.put)
+            events.put({"type": "run", "run": get_run(db_id, run["id"], m.role)})
+        except HTTPException as e:
+            events.put({"type": "error", "status": e.status_code, "message": str(e.detail)})
+        except Exception as e:  # noqa: BLE001 - lỗi bất ngờ vẫn báo về giao diện thay vì cắt ngang luồng
+            events.put({"type": "error", "status": 500, "message": f"Có lỗi khi trả lời ({type(e).__name__})."})
+        finally:
+            events.put(None)
+
+    threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True).start()
+
+    def gen() -> Iterator[str]:
+        while (ev := events.get()) is not None:
+            yield json.dumps(ev, ensure_ascii=False, default=str) + "\n"
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 class ConversationPatch(BaseModel):
     title: str | None = Field(None, max_length=200)
     pinned: bool | None = None

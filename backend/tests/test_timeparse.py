@@ -156,3 +156,11 @@ def test_calendar_question_answered_from_calendar(monkeypatch):
     assert ans["text"].startswith("Tết Trung thu là ngày 15/8 âm lịch.")
     assert ans["suggestions"] == ["Doanh thu Tết Trung thu 2026", "Số đơn Tết Trung thu 2026"]
     assert replies.calendar_question(1, "trung thu có bao nhiêu đơn") is None  # câu số liệu: đi pipeline
+
+
+def test_absolute_year_learned_only_when_written():
+    """“trong năm” đọc thành năm 2026 (tính từ hôm nay) không được học thành năm cố định: sang kho dữ liệu 2018 vẫn ra 2026."""
+    assert not timeparse._year_in_phrase({"kind": "absolute", "year": 2026}, "trong nam")
+    assert timeparse._year_in_phrase({"kind": "absolute", "year": 2026}, "nam 2026")
+    assert timeparse._year_in_phrase({"kind": "relative", "grain": "year", "offset": -1}, "nam qua")
+    assert timeparse._year_in_phrase({"kind": "absolute", "month": 7}, "thang bay")

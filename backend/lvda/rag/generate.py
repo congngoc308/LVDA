@@ -51,6 +51,10 @@ C. Khi dữ liệu không có đúng thứ được hỏi
    giá trị thật liệt kê trong [ ] của <schema>, không tự suy từ cột thời gian bị trống. Ghi vào assumptions: dữ liệu không
    có trạng thái đúng nghĩa đó, đang dùng <giá trị thật> gần nhất. Không viết rằng dữ liệu không có cột trạng thái khi
    <schema> có.
+   Câu hỏi chia nhóm hay lọc theo một THUỘC TÍNH của đối tượng (giới tính, độ tuổi, trình độ của nhân viên…) mà bảng của
+   ĐÚNG đối tượng đó không có cột chứa thuộc tính: không tự suy thuộc tính từ cột khác (số giấy tờ, mã, tên, email, ngày
+   sinh…) và không lấy thuộc tính của một đối tượng khác (giới tính khách hàng không phải giới tính nhân viên). Đặt
+   answerable=false, sql="", missing_data = “<thuộc tính> của <đối tượng>”.
 
 D. Cách tính
 9. Câu hỏi có kỳ thời gian thì lọc khoảng [start, end) trên cột thời gian phù hợp.
@@ -73,6 +77,9 @@ E. Chia nhóm
     area/zone/region cho “miền”), không thay bằng cấp chi tiết hơn. Không có cột cho cấp đó thì ghi rõ vào assumptions đang
     chia theo cấp nào. Bảng danh mục chi tiết có khóa trỏ lên cấp trên (kênh chi tiết → kênh, sản phẩm → danh mục): câu hỏi
     gọi tên cấp trên thì nối lên bảng cấp trên và nhóm theo cột tên của nó, không nhóm theo tên chi tiết kiểu “Kênh 1..20”.
+    Câu hỏi giao dịch “đến từ đâu” (tỉnh, vùng của đơn hàng): dùng địa chỉ của KHÁCH HÀNG nếu <schema> có, nhất là khi đơn
+    thuộc kênh online (website, ứng dụng, sàn); chỉ dùng địa điểm cửa hàng khi câu hỏi nói về cửa hàng hoặc không có địa chỉ
+    khách. Ghi vào assumptions đang lấy địa điểm của khách hay của cửa hàng.
 14. Không nhóm theo hay trả cột định danh cá nhân (họ tên, email, số điện thoại, địa chỉ của NGƯỜI) trừ khi câu hỏi xin
     đích danh; dùng mã (id) thay thế. Đối tượng không phải người (cửa hàng, sản phẩm, kênh, nhà cung cấp) thì trả cột TÊN,
     kèm mã nếu tên có thể trùng. Có hai cột tên cùng nghĩa khác ngôn ngữ (category và category_pt) thì dùng cột không có
@@ -202,7 +209,10 @@ def _previous_turn(st: dict[str, Any]) -> str:
     if not b or (st.get("ctx") or {}).get("metric_id"):
         return ""
     sql = re.sub(r"[ \t]+", " ", b["sql"])[:1500]
-    return f"Câu trước: {b['question']}\nSQL câu trước:\n{sql}"
+    return (f"Câu trước: {b['question']}\nSQL câu trước:\n{sql}\n"
+            "Câu hỏi là câu hỏi tiếp của câu trước: GIỮ NGUYÊN cách tính số đo, các điều kiện lọc (trạng thái, loại…) và đường join "
+            "xác định nhóm của SQL câu trước (ví dụ miền lấy theo bảng nào: khách hay cửa hàng), chỉ đổi đúng phần câu hỏi đổi. "
+            "Nếu buộc phải đổi thì ghi lý do vào assumptions.")
 
 
 def _focus(st: dict[str, Any]) -> str:
@@ -211,7 +221,15 @@ def _focus(st: dict[str, Any]) -> str:
     parts = [focus_text(st.get("reading"))] if st.get("reading") else []
     if (st.get("time_ctx") or {}).get("main") and counts_people(st):
         parts.append(PEOPLE_HINT)
+    if (st.get("turn") or {}).get("label") == "why":
+        parts.append(WHY_HINT)  # T1 xếp câu là “vì sao” mà kho chưa có chỉ số chuẩn để tách nhỏ (graph.n_why → m0)
     return "; ".join(p for p in parts if p)
+
+
+WHY_HINT = ("Câu hỏi vì sao một con số tăng hay giảm: dữ liệu không ghi nguyên nhân, nên KHÔNG kết luận thiếu dữ liệu vì thế. Trả "
+            "số của kỳ được hỏi và kỳ liền trước (mỗi kỳ một cột), chia theo MỘT chiều có trong schema giải thích được nhiều nhất "
+            "(kênh, khu vực, danh mục, cửa hàng…), kèm cột chênh lệch, sắp theo chênh lệch; để người đọc thấy thay đổi tập trung "
+            "ở nhóm nào. Ghi vào assumptions là số liệu chỉ cho biết thay đổi nằm ở đâu, chưa phải nguyên nhân.")
 
 
 PEOPLE_HINT = ("Câu hỏi đếm khách trong một kỳ: đếm khách CÓ GIAO DỊCH trong kỳ, COUNT(DISTINCT mã khách) trên bảng giao dịch "
@@ -318,14 +336,24 @@ NAME_ASK = re.compile(r"\b(ten|ho ten|danh sach|email|so dien thoai|sdt|lien he|
 
 
 def _grouped(sql: str) -> list[str]:
-    """“bảng.cột” của các cột được nhóm (GROUP BY, không có thì cột không tổng hợp trong SELECT)."""
+    """“bảng.cột” của các cột được nhóm ở câu SELECT ngoài cùng (GROUP BY, không có thì cột không tổng hợp trong SELECT).
+    GROUP BY theo số thứ tự (“GROUP BY 1, 2, 3, b”) đổi về đúng biểu thức trong SELECT: trước đây các số bị bỏ qua, chỉ còn
+    “b”, nên phân bố lương theo vùng (cột 1 là area) bị báo nhóm lệch đối tượng rồi bị từ chối."""
     try:
         tree = sqlglot.parse_one(sql, read="postgres")
     except sqlglot.errors.ParseError:
         return []
     alias = {t.alias_or_name: t.name for t in tree.find_all(exp.Table)}
     group = tree.args.get("group")
-    exprs = group.expressions if group else [s for s in tree.selects if not s.find(exp.AggFunc)]
+    selects = list(tree.selects)
+    if group:
+        exprs = []
+        for g in group.expressions:
+            if isinstance(g, exp.Literal) and g.is_int and 1 <= int(g.this) <= len(selects):
+                g = selects[int(g.this) - 1]
+            exprs.append(g)
+    else:
+        exprs = [s for s in selects if not s.find(exp.AggFunc)]
     out = []
     for e in exprs:
         for c in e.find_all(exp.Column):
@@ -351,6 +379,23 @@ def time_filtered(sql: str, cat) -> bool | None:
             if (cat is not None and any(cat.is_time(f"{f}.{c.name}") for f in fulls)) or TIME_NAME.search(c.name):
                 return True
     return False
+
+
+def _period_in_sql(sql: str, tm: dict[str, Any]) -> bool:
+    """SQL có nhắc tới kỳ được hỏi không: ngày đầu, ngày cuối (cả dạng ngày cuối cùng của kỳ) hoặc năm của kỳ. Có tham số
+    (:p1) thì không xét được, coi như có."""
+    from datetime import date, timedelta
+
+    if re.search(r"(?<![:\w]):[a-z_]\w*", sql, re.I):
+        return True
+    try:
+        s, e = date.fromisoformat(str(tm["start"])[:10]), date.fromisoformat(str(tm["end"])[:10])
+    except (KeyError, ValueError):
+        return True
+    marks = {s.isoformat(), e.isoformat(), (e - timedelta(days=1)).isoformat()}
+    if any(m in sql for m in marks):
+        return True
+    return any(re.search(rf"\b{y}\b", sql) for y in range(s.year, (e - timedelta(days=1)).year + 1))
 
 
 def question_checks(question_ascii: str, sql: str, findings: list[dict[str, Any]],
@@ -381,7 +426,13 @@ def question_checks(question_ascii: str, sql: str, findings: list[dict[str, Any]
         # “số hàng đã bán” mà SQL đếm dòng (record_count, COUNT) hay cộng tiền: lệch số đo; vòng sửa nạp bảng có cột số lượng
         out.append(finding("Q02", "high", "Câu hỏi cần số lượng hàng nhưng SQL không cộng cột số lượng nào (quantity/qty). "
                                           "Cộng cột số lượng ở bảng dòng đơn hàng.", "", fix={"quantity": True}))
-    if time_main and time_filtered(sql, cat) is False:
+    tf = time_filtered(sql, cat) if time_main else None
+    if time_main and tf and time_main.get("start") and not _period_in_sql(sql, time_main):
+        # có lọc trên cột thời gian nhưng không phải kỳ được hỏi (“năm 2024” mà SQL lấy MAX(report_date)): con số là của kỳ khác
+        out.append(finding("Q03", "high", f"Câu hỏi hỏi {time_main['label']} nhưng điều kiện thời gian trong SQL không theo kỳ đó. "
+                                          f"Lọc khoảng [{time_main['start']}, {time_main['end']}) trên cột thời gian nghiệp vụ; "
+                                          "bảng ảnh chụp thì lấy lần chụp cuối trong kỳ.", "", fix={"time": True}))
+    if time_main and tf is False:
         # câu có kỳ ("tháng Tết", "tháng 7") mà SQL không lọc thời gian: con số là của toàn bộ dữ liệu, lệch câu hỏi
         out.append(finding("Q03", "high", f"Câu hỏi hỏi {time_main['label']} nhưng SQL không lọc theo cột thời gian nào. "
                                           f"Lọc khoảng [{time_main['start']}, {time_main['end']}) trên cột thời gian nghiệp vụ"
@@ -400,10 +451,145 @@ def question_checks(question_ascii: str, sql: str, findings: list[dict[str, Any]
             out.append(finding("Q04", "high", f"Câu hỏi đặt ngưỡng “{th.group(0).strip()}” nhưng SQL không so với {n}. Lọc (HAVING/WHERE) "
                                               "bằng đúng đại lượng trong câu với đúng ngưỡng đó, và trả đại lượng đó làm cột số đo.",
                                "", fix={"threshold": n}))
+    derived = pii_derived(sql, cat)
+    if derived:
+        # SQL tự chế một thuộc tính bằng cách biến đổi cột cá nhân (giới tính từ chữ số của số CCCD, tuổi từ mã…): con số dựa
+        # trên quy ước bịa, lại đụng dữ liệu cá nhân. Xét theo cấu trúc SQL, không theo chữ của câu hỏi
+        out.append(finding("Q05", "high", f"SQL suy ra một thuộc tính bằng cách biến đổi cột dữ liệu cá nhân {', '.join(derived)}, "
+                                          "không dùng cột thuộc tính có sẵn. Không suy thuộc tính từ cột cá nhân: bảng của đối tượng "
+                                          "không có cột chứa thuộc tính câu hỏi hỏi thì đặt answerable=false và ghi missing_data.",
+                           ", ".join(derived), fix={"pii_derived": derived}))
     names = understand.val(reading, "names")
     if not (names if names is not None else NAME_ASK.search(question_ascii)):
         out = [{**f, "severity": "high", "message_vi": f["message_vi"] + " Câu hỏi không xin đích danh: dùng mã thay cho cột này."}
-               if f["rule"] == "V10" and f["severity"] != "high" else f for f in out]
+               if f["rule"] == "V10" and f["severity"] != "high" and not derived else f for f in out]
+    return out
+
+
+def pii_derived(sql: str, cat) -> list[str]:
+    """Cột cá nhân bị biến đổi (CASE, cắt chuỗi, chia lấy dư…) thành một cột kết quả hay cột nhóm, ngoài hàm tổng hợp.
+    Cột cá nhân trả nguyên (V10) hay dùng trong điều kiện lọc không tính."""
+    if cat is None or not getattr(cat, "pii", None):
+        return []
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot.errors.ParseError:
+        return []
+    tables = {f"{t.db}.{t.name}" for t in tree.find_all(exp.Table) if t.db}
+    by_name: dict[str, str] = {}
+    for full in cat.pii:
+        t, _, c = full.rpartition(".")
+        if t in tables:
+            by_name[c.lower()] = full
+    found: set[str] = set()
+    for sel in tree.find_all(exp.Select):
+        group = sel.args.get("group")
+        for e in list(sel.expressions) + (list(group.expressions) if group else []):
+            node = e.this if isinstance(e, exp.Alias) else e
+            if isinstance(node, exp.Column) or node.find(exp.AggFunc):
+                continue
+            found |= {by_name[c.name.lower()] for c in node.find_all(exp.Column) if c.name.lower() in by_name}
+    return sorted(found)
+
+
+def _where_preds(sql: str, cat: Any = None) -> dict[str, str] | None:
+    """Điều kiện lọc không phải thời gian, theo tên cột → điều kiện đã bỏ tên bảng (“status → status NOT IN ('Hủy', …)”).
+    Chỉ lấy điều kiện một cột trong WHERE (mọi tầng). None khi không phân tích được."""
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot.errors.ParseError:
+        return None
+    alias = {t.alias_or_name: f"{t.db}.{t.name}" if t.db else t.name for t in tree.find_all(exp.Table)}
+    out: dict[str, str] = {}
+    for w in tree.find_all(exp.Where):
+        conj = list(w.this.flatten()) if isinstance(w.this, exp.And) else [w.this]  # type: ignore[no-untyped-call]
+        for p in conj:
+            cols = list(p.find_all(exp.Column))
+            if len({c.name for c in cols}) != 1 or p.find(exp.Select):
+                continue
+            c = cols[0]
+            full = alias.get(c.table)
+            if TIME_NAME.search(c.name) or (cat is not None and full and cat.is_time(f"{full}.{c.name}")):
+                continue  # kỳ do câu hỏi quyết, M0 kiểm riêng
+            q = p.copy()
+            for cc in q.find_all(exp.Column):
+                cc.set("table", None)
+            key, text = c.name.lower(), q.sql(dialect="postgres").lower()
+            out[key] = f"{out[key]} AND {text}" if key in out else text
+    return out
+
+
+def basis_checks(sql: str, basis_sql: str | None, linked: list[dict[str, Any]], cat: Any = None) -> list[dict[str, Any]]:
+    """Q06: câu hỏi tiếp mà SQL mới đổi điều kiện lọc của câu trước (cùng cột, khác điều kiện) trong khi người dùng không nêu
+    giá trị mới nào cho cột đó. Ví dụ câu trước lọc “status NOT IN ('Hủy','Trả hàng','Mới')”, câu tiếp “kỹ hơn miền Bắc” lại
+    lọc “status IN ('Hoàn tất', …)”: tổng các tỉnh không còn khớp số miền vừa trả. Xét theo cấu trúc SQL; giá trị người dùng
+    nêu lấy từ liên kết giá trị M8 (linked), không dò chữ trong câu. Bỏ hẳn một điều kiện thì chỉ cảnh báo (có thể người dùng
+    muốn bỏ)."""
+    from lvda.verifier.rules import finding
+
+    if not basis_sql:
+        return []
+    old, new = _where_preds(basis_sql, cat), _where_preds(sql, cat)
+    if not old or new is None:
+        return []
+    asked = {str(v.get("column", "")).rsplit(".", 1)[-1].lower() for v in linked or []}
+    out = []
+    for col, pred in old.items():
+        if col in asked:
+            continue
+        if col in new and new[col] != pred:
+            out.append(finding("Q06", "high", f"Câu hỏi tiếp câu trước nhưng SQL đổi điều kiện lọc trên {col}: câu trước “{pred}”, "
+                                              f"SQL này “{new[col]}”. Giữ đúng điều kiện của câu trước để số khớp với lượt trước.",
+                               new[col], fix={"keep": pred}))
+        elif col not in new:
+            out.append(finding("Q06", "medium", f"SQL bỏ điều kiện lọc “{pred}” của câu trước; số có thể không khớp lượt trước.",
+                               pred, fix={"keep": pred}))
+    return out
+
+
+SNAPSHOT_TABLE = re.compile(r"snapshot|(^|_)snap(_|$)|(^|_)balances?($|_)", re.I)  # tên bảng trong schema, không phải câu hỏi
+LEVEL_COL = re.compile(r"(^|_)(on_hand|balance|closing|stock_level|ton_kho|so_du)(_|$)", re.I)
+TECH_TIME = re.compile(r"^_|(^|_)(updated|loaded|ingested|synced|modified)(_at|_on)?$", re.I)
+
+
+def snapshot_checks(sql: str, cat: Any) -> list[dict[str, Any]]:
+    """Q07: cộng (SUM) một cột mức tồn (số tồn, số dư) của bảng ẢNH CHỤP mà không chốt thời điểm chụp: mỗi lần chụp là toàn
+    bộ tồn tại thời điểm đó, cộng qua mọi lần chụp là cộng trùng (trace 17/12: tổng 7.506.484 là cộng 3.000 lần chụp; chỉ lần
+    mới nhất là 977). Bảng ảnh chụp nhận theo tên bảng/cột trong schema. “Chốt” là có nhắc tới cột thời gian nghiệp vụ của
+    bảng đó ở bất kỳ đâu trong câu (lọc, nhóm, cửa sổ ROW_NUMBER theo thời điểm, truy vấn con MAX)."""
+    from lvda.verifier.rules import finding
+
+    if cat is None:
+        return []
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot.errors.ParseError:
+        return []
+    alias = {t.alias_or_name: f"{t.db}.{t.name}" if t.db else t.name for t in tree.find_all(exp.Table)}
+    used_time: set[tuple[str, str]] = set()
+    for c in tree.find_all(exp.Column):
+        full = alias.get(c.table) if c.table else (next(iter(alias.values())) if len(set(alias.values())) == 1 else None)
+        if full and cat.is_time(f"{full}.{c.name}") and not TECH_TIME.search(c.name):
+            used_time.add((full, c.name))
+    out = []
+    seen = set()
+    for agg in tree.find_all(exp.Sum):
+        for c in agg.find_all(exp.Column):
+            full = alias.get(c.table) if c.table else (next(iter(alias.values())) if len(set(alias.values())) == 1 else None)
+            if not full or full not in cat.columns or full in seen:
+                continue
+            name = full.rsplit(".", 1)[-1]
+            if not (SNAPSHOT_TABLE.search(name) or LEVEL_COL.search(c.name)):
+                continue
+            times = [k for k in cat.columns[full] if cat.is_time(f"{full}.{k}") and not TECH_TIME.search(k)]
+            if not times or any((full, k) in used_time for k in times):
+                continue
+            seen.add(full)
+            out.append(finding("Q07", "high", f"Bảng {name} là ảnh chụp theo thời điểm ({', '.join(times)}): cộng {c.name} qua mọi "
+                                              "lần chụp là cộng trùng. Lấy lần chụp mới nhất của từng đối tượng (ROW_NUMBER() OVER "
+                                              f"(PARTITION BY khóa ORDER BY {times[0]} DESC) = 1, hoặc lọc {times[0]} tại thời điểm "
+                                              "của kỳ hỏi) rồi mới cộng; hỏi theo thời gian thì nhóm theo thời điểm chụp.",
+                               f"SUM({c.name})", fix={"snapshot": full, "time": times[0]}))
     return out
 
 

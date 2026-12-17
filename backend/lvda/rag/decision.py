@@ -139,14 +139,23 @@ def _jev_call(key: str, text: str, labels: dict[str, str], context: str | None, 
 
 def _jev_post(key: str, state: str | dict, questions: dict[str, dict], timeout: float = 4.0) -> dict:
     """Một request, nhiều câu hỏi (choice | noul | score); JEV trả lời từng câu độc lập trên cùng `state`."""
+    import time
+
     import httpx
 
+    from lvda import obs
+
     body = {"model": config.JEV_MODEL, "state": state, "questions": questions}
+    names = ",".join(list(questions)[:8])
+    t0 = time.perf_counter()
     try:
         r = httpx.post(f"{config.JEV_BASE_URL}{JEV_PATH}", headers={"Authorization": f"Bearer {key}"}, json=body,
                        timeout=timeout, follow_redirects=False)
     except httpx.HTTPError as e:
+        obs.record("jev", "jev", (time.perf_counter() - t0) * 1000, started=t0, questions=names, error=type(e).__name__)
         raise JevError(f"không kết nối được JEV ({type(e).__name__})") from None
+    obs.record("jev", "jev", (time.perf_counter() - t0) * 1000, started=t0, questions=names, n=len(questions),
+               status=r.status_code if r.status_code >= 400 else None)
     if r.status_code == 401:
         raise JevError("JEV từ chối khóa này")
     if r.status_code in (429, 529):

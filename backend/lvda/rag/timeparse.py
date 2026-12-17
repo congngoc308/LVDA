@@ -131,16 +131,17 @@ def resolve(ir: TimeIR, anchor: date, database_id: int | None, data: dict[str, A
             return {"main": None}
         if k == "relative" and ir.grain:
             off = ir.offset if ir.offset is not None else -1
-            return {"main": _span(ir.grain, *_period(ir.grain, anchor, off))}
+            return {"main": _span(ir.grain, *_period(ir.grain, anchor, off)) | {"rel": {"kind": "offset", "grain": ir.grain, "offset": off}}}
         if k == "rolling" and ir.grain and ir.n:
             n = max(1, min(ir.n, 3650))
             e = anchor + timedelta(days=1)
             s = e - timedelta(days=n if ir.grain == "day" else n * 7) if ir.grain in ("day", "week") else _add_months(
                 e, -n * (3 if ir.grain == "quarter" else 12 if ir.grain == "year" else 1))
-            return {"main": _span(ir.grain, s, e, "rolling")}
+            return {"main": _span(ir.grain, s, e, "rolling") | {"rel": {"kind": "rolling", "grain": ir.grain, "n": n}}}
         if k == "to_date" and ir.grain:
             s, _ = _period(ir.grain, anchor, 0)
-            return {"main": _span(ir.grain, s, anchor + timedelta(days=1), "todate") | {"todate": ir.grain}}
+            return {"main": _span(ir.grain, s, anchor + timedelta(days=1), "todate") | {"todate": ir.grain,
+                                                                                       "rel": {"kind": "todate", "grain": ir.grain}}}
         if k == "range" and ir.start and ir.end:
             s, e = date.fromisoformat(ir.start), date.fromisoformat(ir.end) + timedelta(days=1)
             return {"main": _span("range", s, e)} if e > s else {"main": None, "why": "khoảng ngày ngược"}
@@ -297,9 +298,17 @@ def _phrases() -> list[dict[str, Any]]:
     return rows
 
 
+def _year_in_phrase(ir: dict[str, Any] | TimeIR, phrase: str) -> bool:
+    """Kỳ tuyệt đối chỉ được học khi năm của nó nằm ngay trong cụm chữ. “trong năm” mà mô hình đọc thành năm 2026 (tính từ
+    hôm nay) là kỳ suy ra từ mốc lúc đó: học lại thành “năm 2026” cố định thì sang kho khác (dữ liệu dừng 2018) vẫn ra 2026."""
+    d = ir.model_dump() if isinstance(ir, TimeIR) else ir
+    y = d.get("year")
+    return d.get("kind") != "absolute" or y is None or str(y) in phrase or f"{y % 100:02d}" in re.findall(r"\d+", phrase)
+
+
 def learned(ascii_: str, database_id: int | None) -> TimeIR | None:
     for r in _phrases():
-        if r["database_id"] not in (None, database_id):
+        if r["database_id"] not in (None, database_id) or not _year_in_phrase(r["ir"], r["phrase"]):
             continue
         if re.search(rf"(?<![\w]){re.escape(r['phrase'])}(?![\w])", ascii_):
             return TimeIR(**{**r["ir"], "confidence": 1.0})
@@ -313,7 +322,7 @@ def learn(ir: TimeIR, ascii_: str, database_id: int | None, request_id: str | No
     if ir.kind == "none" or ir.confidence < 0.8 or len(phrase) < 3 or not re.search(rf"(?<![\w]){re.escape(phrase)}(?![\w])",
                                                                                       cal.ascii_of(ascii_)):
         return
-    if phrase in {"nam", "thang", "quy", "tuan", "ngay"}:
+    if phrase in {"nam", "thang", "quy", "tuan", "ngay"} or not _year_in_phrase(ir, phrase):
         return
     custom = bool(ir.event and cal.events(database_id).get(ir.event, {}).get("custom"))
     try:

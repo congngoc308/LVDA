@@ -76,7 +76,7 @@ def reconcile(result: dict, reference: dict) -> dict:
 
 
 def _reference(database_id: int, cid: str | None, question: str, context_run_id: str | None,
-               target_run_id: str | None) -> dict:
+               target_run_id: str | None, cs: list[dict] | None = None) -> dict:
     """Câu mới nói về lượt nào: nút “Hỏi tiếp” hoặc lượt người dùng chọn (target_run_id) thì theo đúng lượt đó; “none” là câu
     mới; còn lại bộ nhớ hội thoại tự xác định (lvda.rag.memory)."""
     from lvda.rag import memory
@@ -89,7 +89,7 @@ def _reference(database_id: int, cid: str | None, question: str, context_run_id:
                     "question": row["question"]}
     if target_run_id == "none":
         return {"relation": "new", "run_id": None, "source": "user", "confidence": 1.0}
-    return memory.resolve(database_id, cid, question)
+    return memory.resolve(database_id, cid, question, cs)
 
 
 def _clarify_run(cid: str | None, question: str, ref: dict, request_id: str | None) -> dict:
@@ -118,10 +118,67 @@ def _text_run(cid: str | None, question: str, text: str, reference: dict | None,
 def answer_question(database_id: int, user_id: int | None, question: str, *, context_run_id: str | None = None,
                     prev_run_id: str | None = None, metric_id: str | None = None, persist: bool = True,
                     request_id: str | None = None, conversation_id: str | None = None,
-                    target_run_id: str | None = None) -> dict:
+                    target_run_id: str | None = None, on_progress=None) -> dict:
     """conversation_id: cuộc hội thoại của lượt này (không có thì mở cuộc mới). Câu mới nối với lượt nào do bộ nhớ hội thoại
-    quyết định; target_run_id (người dùng chọn lượt, “none” = câu mới) và context_run_id (nút “Hỏi tiếp”) ghi đè."""
-    from lvda import conversations, llm_keys
+    quyết định; target_run_id (người dùng chọn lượt, “none” = câu mới) và context_run_id (nút “Hỏi tiếp”) ghi đè.
+
+    Mỗi lượt mở một bản ghi quan sát (lvda.obs): trace từ đây tới lúc lưu, kể cả bộ nhớ hội thoại và từng lần gọi JEV/LLM, ghi
+    ra logs/trace.jsonl; cùng bản ghi giữ trần thời gian của lượt (config.TURN_BUDGET_S)."""
+    from lvda import obs
+
+    request_id = request_id or uuid.uuid4().hex[:12]
+    obs.begin(request_id, question, listener=on_progress)  # on_progress: giai đoạn đang chạy cho /ask/stream
+    run: dict | None = None
+    err = None
+    try:
+        run = _answer(database_id, user_id, question, context_run_id=context_run_id, prev_run_id=prev_run_id,
+                      metric_id=metric_id, persist=persist, request_id=request_id, conversation_id=conversation_id,
+                      target_run_id=target_run_id)
+        return run
+    except Exception as e:
+        err = type(e).__name__
+        raise
+    finally:
+        obs.finish(run, error=err)
+
+
+def _prefetch_reading(database_id: int, user_id: int | None, text: str, prev: dict | None) -> None:
+    """Bắn phiếu hiểu ở luồng nền cho câu graph sẽ chạy (câu gõ, hoặc câu bộ nhớ đã viết lại)."""
+    from lvda.rag import understand
+    from lvda.rag.graph import _role
+
+    try:
+        understand.prefetch(database_id, text, prev, {"hide_pii": _role(database_id, user_id) != "engineer"})
+    except Exception:  # noqa: BLE001 - đọc đoán trước chỉ để nhanh hơn: lỗi thì T1 tự đọc như cũ
+        log.warning("không bắn được phiếu hiểu đoán trước", exc_info=True)
+
+
+def _start_parallel(database_id: int, user_id: int | None, question: str, last: dict | None) -> None:
+    """Các việc không phụ thuộc bộ nhớ hội thoại, bắn ngay từ giây 0 để chạy song song với nó (Day13: bước dài không phụ thuộc
+    nhau thì song song): tín hiệu JEV, phiếu hiểu (tìm bảng/cột/giá trị ứng viên + JEV) và kiểm chỉ mục."""
+    import contextvars
+    import threading
+
+    from lvda.rag import cues
+    from lvda.rag.index import ensure_index
+
+    cues.begin(database_id, last, question)  # tín hiệu JEV đọc câu này với lượt gần nhất
+    cues.prefetch(question)
+    _prefetch_reading(database_id, user_id, question, last)
+
+    def warm() -> None:
+        try:
+            ensure_index(database_id)
+        except Exception:  # noqa: BLE001 - graph.ask gọi lại và báo lỗi đúng chỗ
+            log.warning("ensure_index nền lỗi", exc_info=True)
+
+    threading.Thread(target=contextvars.copy_context().run, args=(warm,), daemon=True).start()
+
+
+def _answer(database_id: int, user_id: int | None, question: str, *, context_run_id: str | None, prev_run_id: str | None,
+            metric_id: str | None, persist: bool, request_id: str, conversation_id: str | None,
+            target_run_id: str | None) -> dict:
+    from lvda import conversations, llm_keys, obs
 
     # khóa LLM của database phải cắm trước mọi lời gọi LLM của lượt này, kể cả bộ nhớ hội thoại (resolve, meta_answer) chạy
     # trước graph.ask; thiếu dòng này thì bộ nhớ luôn rơi vào nhánh chấm điểm không viết lại câu
@@ -135,12 +192,17 @@ def answer_question(database_id: int, user_id: int | None, question: str, *, con
         if m and looks_like_sql(m.group(0)):
             question = m.group(0).strip()
     if not looks_like_sql(question):
-        from lvda.rag import cues, memory, multi, resultops
+        from lvda.rag import memory, multi, resultops
         from lvda.rag.graph import ask
 
-        cues.begin(database_id, cues.last_turn(database_id, cid), question)  # bộ nhớ hội thoại đọc tín hiệu JEV với lượt gần nhất
-        cues.prefetch(question)  # gọi JEV ở luồng nền, song song với bộ nhớ hội thoại và phần chuẩn bị của graph
-        ref = _reference(database_id, cid, question, context_run_id, target_run_id)
+        with obs.span("memory.cards", "db"):
+            try:
+                cs: list[dict] | None = memory.cards(database_id, cid) if cid else []  # MỘT lần đọc các lượt cũ cho cả lượt hỏi
+            except Exception:  # noqa: BLE001 - không đọc được lịch sử: bộ nhớ tự đọc lại, câu vẫn được trả lời
+                log.warning("không đọc được các lượt cũ", exc_info=True)
+                cs = None
+        _start_parallel(database_id, user_id, question, memory.last_brief(cs or []))
+        ref = _reference(database_id, cid, question, context_run_id, target_run_id, cs)
         if ref.get("choices"):
             # không chắc câu này nói về lượt nào: hỏi lại bằng nút chọn lượt, không đoán
             run = _clarify_run(cid, question, ref, request_id)
@@ -155,12 +217,16 @@ def answer_question(database_id: int, user_id: int | None, question: str, *, con
         if ref.get("relation") == "meta" and cid:
             # chất vấn câu trả lời trước (“sao lúc trước bạn bảo không có dữ liệu”): đối chiếu các lượt, nói lượt nào sai,
             # rồi chạy lại câu hỏi của lượt sai cho đúng
-            m = memory.meta_answer(database_id, cid, question, ref)
+            m = memory.meta_answer(database_id, cid, question, ref, cs)
             if m and not m["rerun_question"]:
                 run = _text_run(cid, question, m["explanation"], note, request_id)
                 return _persist(database_id, user_id, run) if persist else run
             if m:
                 ask_q, shown, preface, ctx = m["rerun_question"], question, m["explanation"], None
+            standalone = None
+        elif ref.get("relation") in ("why", "challenge") and ctx:
+            # hỏi vì sao / nghi kết quả của một lượt (“tại sao không có nam”): giữ quan hệ với lượt đó để T1 đưa sang nhánh giải
+            # thích. Chạy câu đã viết lại như câu mới thì pipeline số liệu chạy lại đúng cách tính cũ, ra y hệt kết quả bị hỏi
             standalone = None
         elif ref.get("standalone") and (not ref.get("target_metric") or ref.get("relation") in ("new", "compare", "correct")) \
                 and not resultops.compares_rankings(question):
@@ -170,17 +236,28 @@ def answer_question(database_id: int, user_id: int | None, question: str, *, con
             # so sánh/sửa ý, hoặc câu mới hẳn đã viết ràng buộc đang áp vào: chạy câu đã viết lại như một câu tự đủ nghĩa
             ask_q, shown, ctx, basis = ref["standalone"], question, None, ref.get("run_id")
             standalone = None
-        parts = None if metric_id else multi.split(database_id, ask_q)
+        if ask_q != question:
+            # graph chạy câu bộ nhớ đã viết lại (không nối lượt nào): phiếu đoán trước theo câu gõ không dùng được, bắn lại theo
+            # câu sẽ chạy để nó chạy song song với tách câu và khởi động graph (trace 17/12: 9/15 lượt phải đọc lại trong T1)
+            _prefetch_reading(database_id, user_id, ask_q, None)
+        with obs.span("multi.split", "step"):
+            parts = None if metric_id else multi.split(database_id, ask_q)
         if parts:
             # “gmv và số đơn SP năm 2018”: mỗi chỉ số một câu, mỗi câu vẫn qua đường chỉ số chuẩn và bộ kiểm
             run = multi.answer(database_id, user_id, ask_q, parts, request_id=request_id, persist=persist,
                                context_run_id=ctx, conversation_id=cid, reference=note, shown=shown, preface=preface)
         else:
             # lịch sử giữ câu người dùng gõ (shown); câu đã chạy hiện thành “Hiểu là: …”
-            run = ask(database_id, user_id, ask_q, context_run_id=ctx, prev_run_id=prev, metric_id=metric_id,
-                      request_id=request_id, persist=persist, conversation_id=cid, reference=note, thread_id=cid,
-                      shown=shown, preface=preface, basis_run_id=basis, standalone=standalone if ctx else None)
+            with obs.span("graph", "step"):
+                run = ask(database_id, user_id, ask_q, context_run_id=ctx, prev_run_id=prev, metric_id=metric_id,
+                          request_id=request_id, persist=persist, conversation_id=cid, reference=note, thread_id=cid,
+                          shown=shown, preface=preface, basis_run_id=basis, standalone=standalone if ctx else None,
+                          relation=ref.get("relation") if ctx else None,
+                          # cùng lần gọi LLM chọn lượt: loại lượt (T1 khỏi gọi LLM phân loại) và kỳ giữ hay đổi (M0 khỏi đoán)
+                          turn_hint=ref.get("turn_label") if ref.get("relation") != "meta" else None,
+                          time_change=ref.get("time_change"), basis_relation=ref.get("relation"))
         if persist and cid:
+            memory.save_analysis(cid, run)  # phiếu phân tích đang mở: Write ra ngoài context cho lượt sau
             memory.maybe_compact(database_id, cid)
         return run
 

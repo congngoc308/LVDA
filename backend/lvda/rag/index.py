@@ -81,6 +81,10 @@ COMPARE_TERMS = {"cùng kỳ": "yoy", "so với cùng kỳ": "yoy", "năm ngoái
 AGG_TERMS = {"top": "top", "cao nhất": "top", "nhiều nhất": "top", "thấp nhất": "bottom", "ít nhất": "bottom",
              "tỉ trọng": "share", "tỷ trọng": "share", "trung bình": "avg", "tổng": "sum", "đếm": "count", "bao nhiêu": "count"}
 MAX_DISTINCT = 300
+# đổi cách dựng thẻ thì tăng số này: chỉ mục của mọi database được dựng lại ở câu hỏi kế tiếp
+CARDS_VERSION = 2
+# bảng không đáng lấy giá trị phân loại: trung gian, lịch sử, tổng hợp, nhật ký, bản sao
+NO_VALUE_TABLE = {"stg", "staging", "hist", "raw", "tmp", "bak", "backup", "snapshot", "log", "audit", "agg"}
 
 
 def ensure_schema() -> None:
@@ -94,7 +98,7 @@ def _sig(*parts: Any) -> str:
 
 
 def catalog_ver(cat: Catalog) -> str:
-    return _sig(sorted((t, sorted(c.items())) for t, c in cat.columns.items()), cat.relationships)[:16]
+    return _sig(CARDS_VERSION, sorted((t, sorted(c.items())) for t, c in cat.columns.items()), cat.relationships)[:16]
 
 
 def metric_ver(database_id: int) -> str:
@@ -190,8 +194,13 @@ def _value_cards(cat: Catalog) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for table, cols in cat.columns.items():
         schema, name = table.split(".", 1)
-        if (schema not in cat.allowed_schemas or name.startswith("stg_") or "geolocation" in name
-                or not (schema.endswith("mart") or name.startswith(("fct_", "dim_"))) or table in cat.deprecated):
+        # tên bảng có tiền tố miền (core_dim_channel, sales_fct_order): xét theo từng phần của tên, không chỉ đầu tên.
+        # Trước đây chỉ nhận dim_/fct_ ở đầu tên hay schema *mart, nên database đồng bộ không có thẻ giá trị nào
+        parts = set(name.lower().split("_"))
+        legacy = schema.endswith("mart") or name.startswith(("fct_", "dim_"))
+        layer_ok = legacy or bool(parts & {"fct", "dim", "ref"})
+        if (schema not in cat.allowed_schemas or name.startswith("stg_") or "geolocation" in name or parts & NO_VALUE_TABLE
+                or not layer_ok or table in cat.deprecated or name.rsplit("_", 1)[-1][:1] == "v" and name.rsplit("_", 1)[-1][1:].isdigit()):
             continue
         for col, typ in cols.items():
             full = f"{table}.{col}"
@@ -211,7 +220,10 @@ def _value_cards(cat: Catalog) -> list[dict[str, Any]]:
                 pretty = v.replace("_", " ")
                 out.append({"kind": "value", "key": f"{full}={v}", "domain": schema, "title": v,
                             "body": f"Giá trị '{v}' ({', '.join([pretty, *aliases])}) của cột {full}, {n} dòng",
-                            "trust": 0.0, "meta": {"column": full, "value": v, "count": n, "aliases": aliases, "pretty": pretty}})
+                            "trust": 0.0, "meta": {"column": full, "value": v, "count": n, "aliases": aliases, "pretty": pretty,
+                                                    # spot=False: chỉ cho JEV chọn khái niệm và tìm vector; không đưa vào bộ dò
+                                                    # chữ của M0 (giá trị tiếng Việt như “Mới”, “Cửa hàng” trùng chữ thường gặp)
+                                                    "spot": legacy}})
     return out
 
 
@@ -415,6 +427,8 @@ def _build_lexicon(database_id: int, ver: str) -> Lexicon:
         rows = []
     for r in rows:
         meta = r["meta"]
+        if meta.get("spot") is False:
+            continue
         hit = {"type": "value", "column": meta["column"], "value": meta["value"]}
         forms = {meta["pretty"], *meta.get("aliases", [])}
         if len(meta["value"]) == 2 and meta["value"].isupper():

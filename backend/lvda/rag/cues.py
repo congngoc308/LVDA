@@ -11,6 +11,7 @@ Trường:
   task      việc kỹ thuật (bảng, join, lineage, chất lượng, SQL, định nghĩa chỉ số)
   relative  câu dùng mốc thời gian tính từ hiện tại không
   parts     câu gồm nhiều câu hỏi số liệu riêng không
+  scope     câu đặt, đổi hay bỏ phạm vi cho các câu sau không (bộ nhớ hội thoại quyết có gọi LLM ghi ràng buộc)
 """
 
 from __future__ import annotations
@@ -32,8 +33,9 @@ RELATION = {
     "challenge": "đưa một con số khác để đối chiếu, hoặc nghi số của lượt trước sai",
     "correct": "sửa cách hiểu của lượt trước: ý tôi là…, không phải…, tôi hỏi … mà",
     "compare": "so kết quả lượt trước với một lượt khác",
-    "meta": "chất vấn chính các câu trả lời trước của trợ lý (sao lúc trước bảo không có dữ liệu)",
-    "chat": "trò chuyện, cảm ơn, hỏi về trợ lý",
+    "meta": "chất vấn hay không hiểu chính câu trả lời trước của trợ lý (sao lúc trước bảo không có dữ liệu, bạn đang nói gì "
+            "vậy, ý bạn là sao)",
+    "chat": "trò chuyện, cảm ơn, hỏi trợ lý làm được gì, không nhắc tới câu trả lời nào trước đó",
 }
 ASK = {
     "value": "hỏi một con số hay bảng số thông thường (tổng, theo nhóm, theo thời gian, diễn biến)",
@@ -61,6 +63,14 @@ KIND = {
     "about_answer": "hỏi về chính câu trả lời vừa có, không xin số mới: số đó tính trong khoảng thời gian nào, lấy từ đâu, tính "
                     "thế nào, đơn vị gì, vì sao các số cộng lại không ra tổng hay không ra 100%",
     "time_meaning": "hỏi một mốc thời gian (tháng trước, năm nay) được hiểu là kỳ nào",
+}
+ABOUT = {
+    "period": "hỏi số liệu vừa trả tính trong khoảng thời gian nào, tới ngày nào",
+    "source": "hỏi số liệu lấy từ bảng, nguồn nào",
+    "how": "hỏi số liệu được tính thế nào, công thức gì",
+    "unit": "hỏi đơn vị của số liệu",
+    "filter": "hỏi có tính, có lọc, có loại trừ gì không",
+    "other": "không hỏi về câu trả lời vừa có, hoặc hỏi điều khác",
 }
 TASK = {
     "none": "không phải câu hỏi kỹ thuật về bảng, cột, SQL hay định nghĩa chỉ số",
@@ -94,6 +104,10 @@ FLAGS = {
     "parts": ("Câu có gồm từ hai câu hỏi số liệu riêng, mỗi câu một chỉ số, cần trả lời riêng không? So sánh hai thứ trong một "
               "câu, hay một chỉ số chia theo nhóm, không tính.",
               {"true": "có nhiều câu hỏi riêng", "false": "chỉ một câu hỏi"}),
+    # bộ nhớ hội thoại: câu đặt hay bỏ phạm vi cho các câu SAU thì phải qua LLM để ghi ràng buộc (thay luật bắt “từ giờ”, “bỏ lọc”)
+    "scope": ("Câu có đặt, đổi hay bỏ một phạm vi áp cho các câu hỏi SAU không (từ giờ chỉ xét…, các câu sau tính…, mặc định…, bỏ "
+              "lọc…, xét tất cả…)? Bộ lọc chỉ cho riêng câu này thì không tính.",
+              {"true": "có đặt, đổi hay bỏ phạm vi cho các câu sau", "false": "không, hoặc chỉ lọc cho riêng câu này"}),
 }
 
 _ctx: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("lvda_cues", default=None)
@@ -109,8 +123,11 @@ def begin(database_id: int | None, prev: dict[str, Any] | None, question: str, k
         texts |= c.get("texts", set())  # graph chạy câu đã viết lại: câu người dùng gõ vẫn đọc được
         futures = c.get("futures") or {}
     brief = _brief(prev)
-    if keep and c and brief == c.get("prev"):
-        brief = c.get("prev")  # cùng lượt trước: giữ đúng đối tượng để lần gọi đã chạy nền vẫn dùng được
+    if keep and c and (brief == c.get("prev") or brief is None):
+        # cùng lượt trước: giữ đúng đối tượng để lần gọi đã chạy nền vẫn dùng được. Graph chạy câu mới (không nối lượt nào)
+        # cũng giữ lượt trước của pipeline: các trường đọc câu (ask, kind, task…) không đổi theo việc có kèm lượt trước, gọi
+        # JEV lại chỉ để bỏ ngữ cảnh là mất thêm ~0,6 s mỗi câu (trace 17/12)
+        brief = c.get("prev")
     _ctx.set({"db": database_id, "prev": brief, "texts": texts, "futures": futures})
 
 
@@ -144,6 +161,8 @@ def _questions(has_prev: bool) -> dict[str, dict[str, Any]]:
     qs: dict[str, dict[str, Any]] = {}
     if has_prev:
         qs["relation"] = {"type": "choice", "instructions": "Câu mới nói gì với lượt trước trong hội thoại?", "criteria": RELATION}
+        qs["about"] = {"type": "choice", "instructions": "Nếu câu hỏi về chính câu trả lời vừa có thì hỏi khía cạnh nào?",
+                       "criteria": ABOUT}
     qs["ask"] = {"type": "choice", "instructions": "Câu hỏi muốn biết điều gì?", "criteria": ASK}
     qs["kind"] = {"type": "choice", "instructions": "Câu này thuộc loại nào?", "criteria": KIND}
     qs["task"] = {"type": "choice", "instructions": "Nếu là câu hỏi kỹ thuật về dữ liệu thì là việc gì?", "criteria": TASK}
@@ -195,7 +214,14 @@ def _read_now(text: str) -> dict[str, dict[str, Any]] | None:
     except Exception:  # noqa: BLE001 - tín hiệu chỉ là phần thêm: lỗi thì các bước dùng luật dự phòng
         log.exception("cues.read")
         return None
+    if r is not None:
+        c.setdefault("ms", {})[_k(text)] = r.get("ms")  # thời gian thật của lần gọi JEV, cho trace
     return (r or {}).get("answers") or None
+
+
+def jev_ms(text: str) -> float | None:
+    """Thời gian lần gọi JEV đọc tín hiệu của câu này (ms); None khi chưa gọi hay lấy từ bộ nhớ đệm."""
+    return ((_ctx.get() or {}).get("ms") or {}).get(_k(text))
 
 
 def get(text: str, name: str, min_p: float | None = None) -> str | None:

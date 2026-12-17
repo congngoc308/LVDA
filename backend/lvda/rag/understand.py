@@ -20,7 +20,9 @@ toàn bộ hệ thống chạy như cũ.
 
 from __future__ import annotations
 
+import contextvars
 import json
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date
 from typing import Any
 
@@ -189,6 +191,26 @@ def plan_questions(database_id: int, text: str, *, need_label: bool, kind: str |
                                     "giao dịch chính mà các số đo cốt lõi của hoạt động đó được tính từ. Chỉ chọn không có khi "
                                     "không bảng nào liên quan.",
                           tables | {NONE: "không xác định được bảng"})
+    from lvda.rag import concepts
+
+    if kind == "data" or kind in ENGINEER or need_label:
+        doms = concepts.domain_options(database_id)
+        if len(doms) > 1:
+            # mảng nghiệp vụ khai báo trong catalog: câu cấu trúc “thương mại điện tử gồm những gì” trả lời theo mảng
+            qs["domain"] = _q("choice", "Câu hỏi nói về mảng nghiệp vụ nào của doanh nghiệp? Không gắn với mảng nào thì chọn "
+                                        "không có.", doms | {NONE: "không gắn với mảng nghiệp vụ nào"})
+    if (kind == "data" or need_label) and tables:
+        from lvda.rag import m0, onnx_models
+
+        norm, a = m0.normalize(text)
+        vals = concepts.value_options(database_id, list(tables)[:10], onnx_models.embed_one(norm), a, perm)
+        if vals:
+            # khái niệm nghiệp vụ ứng với giá trị của một cột phân loại (“thương mại điện tử” → kênh Website, Ứng dụng, Sàn
+            # TMĐT): câu số liệu lọc theo các giá trị đó
+            qs["concept"] = _q("choice", "Câu hỏi có giới hạn vào một nhóm cụ thể trong danh sách không (một kênh bán, một trạng "
+                                         "thái, một loại…)? Khái niệm gồm nhiều mục trong danh sách thì chọn mục gần nghĩa nhất. "
+                                         "Câu hỏi không giới hạn nhóm nào thì chọn không có.",
+                               vals | {NONE: "không giới hạn vào nhóm nào"})
     if kind in ENGINEER or (need_label and kind is None):
         # chưa biết loại câu (T1 không đoán được) thì hỏi luôn các trường engineer; T1 đoán là câu số liệu thì bỏ (danh sách
         # bảng/cột lặp lại làm phiếu dài gấp đôi) — nếu JEV lại xếp vào engineer thì T1 đọc thêm một lần
@@ -222,6 +244,43 @@ def read(database_id: int, text: str, prev: dict[str, Any] | None, *, need_label
     if r is None:
         return None
     return {"fields": r["answers"], "ms": r["ms"], "tokens": r["tokens"], "cost_usd": r["cost_usd"], "asked": sorted(qs)}
+
+
+# ------------------------------------------------------------------ đọc đoán trước (song song với bộ nhớ hội thoại)
+_spec: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("lvda_understand_spec", default=None)
+_spec_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="read-spec")
+
+
+def _spec_key(text: str) -> str:
+    return " ".join((text or "").split()).lower()
+
+
+def prefetch(database_id: int, text: str, prev: dict[str, Any] | None, perm: dict[str, Any]) -> None:
+    """Bắn phiếu hiểu ngay đầu lượt, ở luồng nền, chạy song song với bộ nhớ hội thoại (Day13: bước dài không phụ thuộc nhau thì
+    chạy song song). Hỏi đủ mọi trường (need_label, chưa biết loại) để T1 dùng lại được cho bất kỳ loại câu nào; phần chuẩn
+    bị tốn nhất (tìm bảng, cột, giá trị ứng viên) vì vậy không còn nằm trên đường găng."""
+    if not decision.jev_available():
+        return
+    from lvda.rag.turn import labels_for
+
+    fut = _spec_pool.submit(contextvars.copy_context().run, read, database_id, text, prev, need_label=True, kind=None,
+                            labels=labels_for(prev), perm=perm)
+    _spec.set({"key": _spec_key(text), "prev": (prev or {}).get("question"), "perm": dict(perm), "fut": fut})
+
+
+def take(text: str, prev: dict[str, Any] | None, perm: dict[str, Any]) -> Future[dict[str, Any] | None] | None:
+    """Lần đọc đoán trước dùng được cho câu này: cùng câu, cùng quyền xem, và phiếu có kèm lượt trước khi graph có lượt trước
+    (graph không nối lượt nào thì phiếu đọc kèm lượt gần nhất vẫn dùng được: nhãn cần lượt trước bị T1 lọc theo bộ nhãn)."""
+    s = _spec.get()
+    if not s or s["key"] != _spec_key(text) or s["perm"] != dict(perm):
+        return None
+    if prev and not s["prev"]:
+        # phiếu đọc không kèm lượt trước thì thiếu các nhãn hỏi về lượt trước. Kèm một lượt trước KHÁC lượt graph nối (bộ nhớ
+        # chọn lượt 3, phiếu đọc kèm lượt 4) vẫn dùng: cùng bộ nhãn, các trường số liệu đọc từ chính câu hỏi, và loại lượt đã
+        # có gợi ý của bộ nhớ hội thoại (turn_hint). Trước đây trường hợp này đọc lại, mất thêm 1,2–2 s (trace 17/12)
+        return None
+    fut: Future[dict[str, Any] | None] = s["fut"]
+    return fut
 
 
 def val(reading: dict[str, Any] | None, name: str, min_p: float | None = None) -> Any:
@@ -300,12 +359,12 @@ def reshape_time(tctx: dict[str, Any], reading: dict[str, Any] | None, anchor: d
     g = main["grain"]
     n = max(1, round((e - s).days / (7 if g == "week" else 30.4)))
     if n == 2 or shape == "compare" and n >= 2:
-        cur = _span(g, *_period(g, anchor, 0))
-        prv = _span(g, *_period(g, anchor, -1)) | {"compare_kind": "pop"}
+        cur = _span(g, *_period(g, anchor, 0)) | {"rel": {"kind": "each_pair", "grain": g, "offset": 0}}
+        prv = _span(g, *_period(g, anchor, -1)) | {"compare_kind": "pop", "rel": {"kind": "each_pair", "grain": g, "offset": -1}}
         return {**tctx, "main": cur, "compare": prv, "reshaped": "each_of_last_n"}
     start, _ = _period(g, anchor, -(n - 1))
     _, end = _period(g, anchor, 0)
-    sp = _span("range", start, end) | {"split": g}
+    sp = _span("range", start, end) | {"split": g, "rel": {"kind": "last_n", "grain": g, "n": n}}
     sp["label"] = f"{n} {'tháng' if g == 'month' else 'tuần'} gần nhất, từng {'tháng' if g == 'month' else 'tuần'}"
     return {**tctx, "main": sp, "reshaped": "trend"}
 

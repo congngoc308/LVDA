@@ -299,3 +299,52 @@ def test_starters_come_from_this_warehouse(custom_id):
     for x in s["sqls"]:  # mỗi câu SQL gợi ý đúng là bị bộ kiểm bắt, đúng luật ghi trên nhãn
         v = verify(x["sql"], cat)
         assert x["tag"] in {f["rule"] for f in v["findings"]} and v["verdict"] in ("red", "yellow")
+
+
+def test_q01_reads_group_by_ordinals():
+    """GROUP BY 1, 2, b: cột 1 (area) phải được tính là cột nhóm, không chỉ còn b."""
+    sql = ("WITH x AS (SELECT r.area, 1 AS b FROM src_42.hr_dim_employee e JOIN src_42.core_dim_region r ON e.id = r.id) "
+           "SELECT area, ROUND(b::numeric, 2) AS f, COUNT(*) AS n FROM x GROUP BY 1, 2, b")
+    assert any(g.endswith(".area") for g in generate._grouped(sql))
+
+
+def test_q06_follow_up_keeps_previous_filters():
+    prev = ("SELECT r.area, SUM(o.order_total) FROM s.sales_fct_order o JOIN s.core_dim_region r ON o.region_id = r.id "
+            "WHERE o.status NOT IN ('Hủy', 'Trả hàng') GROUP BY r.area")
+    changed = ("SELECT r.province_name, SUM(o.order_total) FROM s.sales_fct_order o JOIN s.core_dim_region r ON o.region_id = r.id "
+               "WHERE o.status IN ('Hoàn tất') AND r.area = 'Miền Bắc' AND o.created_at >= '2026-01-01' GROUP BY 1")
+    f = generate.basis_checks(changed, prev, [{"column": "s.core_dim_region.area", "value": "Miền Bắc"}])
+    assert [(x["rule"], x["severity"]) for x in f] == [("Q06", "high")]
+    kept = changed.replace("o.status IN ('Hoàn tất')", "o.status NOT IN ('Hủy', 'Trả hàng')")
+    assert generate.basis_checks(kept, prev, []) == []
+    # người dùng nêu giá trị mới cho cột đó (liên kết giá trị M8): được đổi
+    assert generate.basis_checks(changed, prev, [{"column": "s.sales_fct_order.status", "value": "Hoàn tất"}]) == []
+
+
+def _snap_cat():
+    return SimpleNamespace(
+        columns={"s.inv_stock_snapshot": {"product_id": "integer", "snapshot_at": "timestamp", "on_hand_qty": "integer",
+                                          "updated_at": "timestamp"}},
+        is_time=lambda c: c.rsplit(".", 1)[-1] in ("snapshot_at", "updated_at"))
+
+
+def test_q07_snapshot_summed_over_all_snapshots():
+    cat = _snap_cat()
+    bad = "SELECT SUM(s.on_hand_qty) FROM s.inv_stock_snapshot AS s"
+    assert [f["rule"] for f in generate.snapshot_checks(bad, cat)] == ["Q07"]
+    good = ("WITH l AS (SELECT s.product_id, s.on_hand_qty, ROW_NUMBER() OVER (PARTITION BY s.product_id ORDER BY s.snapshot_at DESC) rn "
+            "FROM s.inv_stock_snapshot AS s) SELECT SUM(l.on_hand_qty) FROM l WHERE rn = 1")
+    assert generate.snapshot_checks(good, cat) == []
+    # chỉ nhắc cột kỹ thuật (updated_at) thì chưa chốt thời điểm chụp
+    tech = "SELECT SUM(s.on_hand_qty) FROM s.inv_stock_snapshot AS s WHERE s.updated_at IS NOT NULL"
+    assert generate.snapshot_checks(tech, cat)
+
+
+def test_q03_time_filter_must_match_period():
+    tm = {"label": "năm 2024", "start": "2024-01-01", "end": "2025-01-01"}
+    other = "SELECT SUM(x) FROM s.t WHERE report_date = (SELECT MAX(report_date) FROM s.t)"
+    assert any(f["rule"] == "Q03" for f in question_checks("ton kho nam 2024", other, [], None, time_main=tm))
+    ok = "SELECT SUM(x) FROM s.t WHERE report_date >= '2024-01-01' AND report_date < '2025-01-01'"
+    assert not any(f["rule"] == "Q03" for f in question_checks("ton kho nam 2024", ok, [], None, time_main=tm))
+    by_year = "SELECT SUM(x) FROM s.t WHERE EXTRACT(YEAR FROM report_date) = 2024"
+    assert not any(f["rule"] == "Q03" for f in question_checks("ton kho nam 2024", by_year, [], None, time_main=tm))

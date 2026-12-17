@@ -22,26 +22,55 @@ CARDS = [
 ]
 
 
+def _boom(*a, **kw):
+    raise GatewayUnavailable("test")
+
+
 @pytest.fixture
-def no_llm(monkeypatch):
-    def boom(*a, **kw):
-        raise GatewayUnavailable("test")
-    monkeypatch.setattr(memory, "_ask_llm", boom)
+def offline(monkeypatch):
+    """Không DB, không JEV: trạng thái hội thoại rỗng, JEV không chắc phạm vi (False), embedding tắt."""
     monkeypatch.setattr(memory, "_vec", lambda key, text: None)
     monkeypatch.setattr(memory.conversations, "get_summary", lambda cid: None)
+    monkeypatch.setattr(memory.conversations, "get_state", lambda cid: {"constraints": [], "analysis": None})
+    monkeypatch.setattr(memory, "_jev_scope", lambda q: False)
 
 
-def test_explicit_turn_reference():
-    assert memory.explicit_turn("quay lai cau dau, theo so don thi sao", 5) == 1
-    assert memory.explicit_turn("o luot 3 thi sao", 5) == 3
-    assert memory.explicit_turn("cau truoc sai roi", 5) == 5
-    assert memory.explicit_turn("doanh thu nam 2018", 5) is None
+@pytest.fixture
+def no_llm(monkeypatch, offline):
+    monkeypatch.setattr(memory, "_ask_llm", _boom)
 
 
-def test_self_contained_question_is_new_without_llm():
-    assert memory.self_contained(1, "doanh thu gộp năm 2017 là bao nhiêu")
-    assert not memory.self_contained(1, "bang đó thì sao")
-    assert not memory.self_contained(1, "theo số đơn thì sao")
+def _jev(monkeypatch, table):
+    """JEV giả: quan hệ đọc được cho từng câu (câu không có trong bảng: JEV chưa chắc)."""
+    monkeypatch.setattr(memory, "_jev_relation", lambda q: table.get(q))
+
+
+def test_jev_sure_new_question_skips_llm(no_llm, monkeypatch):
+    """JEV chắc là câu mới, không ràng buộc nào đang áp, câu không đặt phạm vi: câu mới, không gọi LLM (không bắt chữ)."""
+    monkeypatch.setattr(memory, "cards", lambda db, cid: CARDS)
+    _jev(monkeypatch, {"doanh thu gộp năm 2017 là bao nhiêu": "new"})
+    r = memory.resolve(1, "c_x", "doanh thu gộp năm 2017 là bao nhiêu")
+    assert r["relation"] == "new" and r["source"] == "jev"
+
+
+def test_jev_unsure_asks_llm_and_llm_may_pick_any_existing_turn(offline, monkeypatch):
+    """JEV chưa chắc thì hỏi LLM; LLM chọn được cả lượt ngoài danh sách ứng viên (“quay lại câu đầu”) miễn lượt đó có thật."""
+    cs = [_card(i, f"câu {i}", metric_id="gmv") for i in range(1, 8)]
+    monkeypatch.setattr(memory, "cards", lambda db, cid: cs)
+    _jev(monkeypatch, {})
+    monkeypatch.setattr(memory, "_ask_llm", lambda *a: SimpleNamespace(data=memory._Ref(
+        target=1, relation="refine", confidence=0.9, turn_label="data", time="keep")))
+    r = memory.resolve(1, "c_x", "quay lai cau dau, theo so don thi sao")
+    assert r["turn"] == 1 and r["confidence"] == 0.9 and r["time_change"] == "keep"
+    assert r["turn_label"] == {"label": "data", "p": 0.9}
+
+
+def test_llm_turn_label_outside_label_set_is_dropped(offline, monkeypatch):
+    monkeypatch.setattr(memory, "cards", lambda db, cid: CARDS)
+    _jev(monkeypatch, {})
+    monkeypatch.setattr(memory, "_ask_llm", lambda *a: SimpleNamespace(data=memory._Ref(
+        target=2, relation="refine", confidence=0.9, turn_label="bịa")))
+    assert "turn_label" not in memory.resolve(1, "c_x", "theo số đơn thì sao")
 
 
 def test_entity_in_older_turn_beats_recency(no_llm):
@@ -50,25 +79,25 @@ def test_entity_in_older_turn_beats_recency(no_llm):
 
 
 def test_resolve_without_llm_links_follow_up_to_best_candidate(no_llm, monkeypatch):
+    """Mất LLM: JEV chắc là câu nối tiếp thì nối với ứng viên điểm cao nhất (SP có trong kết quả lượt 2); không thì câu mới."""
     monkeypatch.setattr(memory, "cards", lambda db, cid: CARDS)
+    _jev(monkeypatch, {"vậy SP thì sao": "refine"})
     r = memory.resolve(1, "c_x", "vậy SP thì sao")
     assert r["relation"] == "refine" and r["turn"] == 2 and r["source"] == "score"
     assert memory.resolve(1, "c_x", "doanh thu gộp năm 2017 là bao nhiêu")["relation"] == "new"
 
 
-def test_llm_target_outside_candidates_is_not_trusted(monkeypatch):
+def test_llm_target_that_does_not_exist_is_not_trusted(offline, monkeypatch):
     monkeypatch.setattr(memory, "cards", lambda db, cid: CARDS)
-    monkeypatch.setattr(memory, "_vec", lambda key, text: None)
-    monkeypatch.setattr(memory.conversations, "get_summary", lambda cid: None)
+    _jev(monkeypatch, {})
     monkeypatch.setattr(memory, "_ask_llm", lambda *a: SimpleNamespace(data=memory._Ref(target=9, relation="refine", confidence=0.9)))
     r = memory.resolve(1, "c_x", "bang nào trên 10%")
     assert r["turn"] in (1, 2) and r["confidence"] <= 0.5
 
 
-def test_low_confidence_with_close_candidates_asks_back(monkeypatch):
+def test_low_confidence_with_close_candidates_asks_back(offline, monkeypatch):
     monkeypatch.setattr(memory, "cards", lambda db, cid: CARDS)
-    monkeypatch.setattr(memory, "_vec", lambda key, text: None)
-    monkeypatch.setattr(memory.conversations, "get_summary", lambda cid: None)
+    _jev(monkeypatch, {})
     monkeypatch.setattr(memory, "_ask_llm", lambda *a: SimpleNamespace(data=memory._Ref(target=2, relation="about_result", confidence=0.3)))
     r = memory.resolve(1, "c_x", "cái đó cao nhất là bao nhiêu")
     assert r.get("choices") and {c["turn"] for c in r["choices"]} == {1, 2}
@@ -106,7 +135,7 @@ def test_follow_up_on_adhoc_turn_runs_the_rewritten_question(monkeypatch):
     monkeypatch.setattr(graph, "ask", _fake_ask(calls))
     from lvda import conversations
     monkeypatch.setattr(conversations, "exists", lambda db, cid: True)
-    monkeypatch.setattr(memory, "resolve", lambda db, cid, q: {
+    monkeypatch.setattr(memory, "resolve", lambda db, cid, q, cs=None: {
         "relation": "refine", "run_id": "qa_1", "turn": 1, "confidence": 0.9, "source": "llm", "question": "tỷ lệ X tháng 1/2026",
         "target_metric": None, "standalone": "tỷ lệ X theo từng tháng"})
     monkeypatch.setattr(memory, "maybe_compact", lambda db, cid: None)
@@ -124,10 +153,10 @@ def test_challenge_explains_then_reruns_the_wrong_turn(monkeypatch):
     monkeypatch.setattr(graph, "ask", _fake_ask(calls))
     monkeypatch.setattr(conversations, "exists", lambda db, cid: True)
     monkeypatch.setattr(memory, "maybe_compact", lambda db, cid: None)
-    monkeypatch.setattr(memory, "resolve", lambda db, cid, q: {
+    monkeypatch.setattr(memory, "resolve", lambda db, cid, q, cs=None: {
         "relation": "meta", "run_id": "qa_2", "turn": 2, "confidence": 0.9, "source": "llm", "question": "doanh thu 2 tháng mới nhất",
         "others": [{"turn": 3, "run_id": "qa_3", "question": "doanh thu năm 2025"}]})
-    monkeypatch.setattr(memory, "meta_answer", lambda db, cid, q, ref: {
+    monkeypatch.setattr(memory, "meta_answer", lambda db, cid, q, ref, all_cards=None: {
         "explanation": "Lượt 2 trả lời sai: đã kết luận thiếu dữ liệu trong khi lượt 3 tìm thấy bảng có doanh thu.",
         "rerun_question": "doanh thu 2 tháng mới nhất có dữ liệu", "wrong_turn": 2, "wrong_run_id": "qa_2"})
     pipeline.answer_question(1, None, "sao lúc trước bạn bảo không có dữ liệu doanh thu?", conversation_id="c_x", persist=False)
@@ -154,7 +183,7 @@ def test_pipeline_binds_llm_key_before_memory(monkeypatch):
 
     seen = {}
 
-    def fake_resolve(database_id, cid, question):
+    def fake_resolve(database_id, cid, question, cs=None):
         seen["db"] = llm_keys.current_db.get()
         return {"relation": "new", "run_id": None, "choices": [{"turn": 1, "run_id": "qa_x", "question": "q"}]}
 
@@ -165,9 +194,13 @@ def test_pipeline_binds_llm_key_before_memory(monkeypatch):
     assert seen["db"] == 42
 
 
-def test_question_with_measure_and_split_is_new_and_chi_phi_is_not_a_cue():
-    """“chi phí của từng miền chia theo loại chi phí”: đủ nghĩa, không kế thừa kỳ của lượt trước. Trước đây “chi” (chỉ) ở đầu
-    câu khớp nhầm “chi phí” nên mọi câu bắt đầu bằng “chi phí” bị coi là câu nối tiếp."""
-    assert not memory.FOLLOW.search(memory._ascii("chi phí của từng miền chia theo loại chi phí"))
-    assert memory.FOLLOW.search(memory._ascii("chỉ sp thôi"))
-    assert memory.SPLIT_WORDS.search("chi phi cua tung mien") and memory.MEASURE_WORDS.search("chi phi cua tung mien")
+def test_analysis_sheet_keeps_structured_state_of_an_answered_turn():
+    """Phiếu phân tích (Write ngoài context): số đo, bảng nguồn, kỳ và gốc của kỳ, giả định; lượt không có số thì không mở phiếu."""
+    run = {"id": "qa_1", "status": "answered", "question": "số đơn theo tỉnh", "final_sql":
+           "SELECT c.province, count(*) FROM src_42.sales_fct_order o JOIN src_42.crm_dim_customer c ON c.id = o.customer_id GROUP BY 1",
+           "interpretation": {"time": {"label": "năm 2026", "start": "2026-01-01", "end": "2027-01-01"}, "flags": ["time_from_basis"]},
+           "answer": {"assumptions": ["Tỉnh lấy theo địa chỉ khách hàng"]}, "result": {"columns": ["province", "count"], "rows": [["HN", 3]]}}
+    a = memory.analysis_of(run, 3)
+    assert a["turn"] == 3 and a["tables"] == ["src_42.sales_fct_order", "src_42.crm_dim_customer"]
+    assert a["time"]["origin"] == "kế thừa lượt trước" and a["assumptions"] == ["Tỉnh lấy theo địa chỉ khách hàng"]
+    assert memory.analysis_of({**run, "status": "replied"}, 4) is None

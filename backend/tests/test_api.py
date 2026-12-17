@@ -83,9 +83,9 @@ def test_pii_masked_for_viewer(eng, viewer):
     sql = "SELECT o.customer_unique_id, o.customer_state FROM mart.fct_orders o LIMIT 3"
     r = client.post("/api/db/1/ask", headers=viewer, json={"question": sql}).json()
     assert r["masked_columns"] == ["customer_unique_id"]
-    assert all(row[0] == "•••" for row in r["result"]["rows"])
+    assert all(row[0].startswith("Khách hàng ") for row in r["result"]["rows"])  # bí danh thay giá trị thật
     r2 = client.get(f"/api/db/1/runs/{r['id']}", headers=eng).json()
-    assert r2["result"]["rows"][0][0] != "•••"
+    assert not r2["result"]["rows"][0][0].startswith("Khách hàng ")
 
 
 def test_ambiguous_question_lists_alternatives(viewer):
@@ -99,7 +99,8 @@ def test_ambiguous_question_lists_alternatives(viewer):
 def test_trace_has_request_id(viewer):
     r = client.post("/api/db/1/ask", headers=viewer, json={"question": "Tỉ lệ hủy năm 2018"}).json()
     assert r["request_id"] and r["usage"]["steps"]
-    assert {s["step"] for s in r["usage"]["steps"]} >= {"interpret", "generate_sql", "verify", "execute"}
+    steps = " | ".join(s["step"] for s in r["usage"]["steps"])
+    assert "M0 " in steps and "M14 " in steps  # câu trúng cache thì bỏ qua M10–M12
 
 
 def test_register_creates_account_without_access():

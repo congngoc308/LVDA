@@ -71,9 +71,9 @@ def answer(database_id: int, user_id: int | None, question: str, parts: list[str
     import contextvars
     from concurrent.futures import ThreadPoolExecutor
 
-    # các phần độc lập nhau: chạy song song (mỗi luồng chép context để giữ khóa LLM của database)
-    # nối ngữ cảnh thì các phần dùng chung một thread của checkpointer: chạy lần lượt để không ghi đè nhau
-    with ThreadPoolExecutor(max_workers=1 if ctx else len(parts)) as ex:
+    # các phần độc lập nhau: chạy song song (mỗi luồng chép context để giữ khóa LLM của database và trace của lượt). Graph
+    # không còn checkpointer nên các phần nối cùng một lượt trước không ghi đè trạng thái của nhau
+    with ThreadPoolExecutor(max_workers=len(parts)) as ex:
         futs = [ex.submit(contextvars.copy_context().run, graph.ask, database_id, user_id, p, persist=False,
                           request_id=request_id, context_run_id=ctx) for p in parts]
         runs = [f.result() for f in futs]

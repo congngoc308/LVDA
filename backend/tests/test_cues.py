@@ -19,18 +19,19 @@ def test_only_registered_question_is_read(monkeypatch):
     assert len(calls) == 1
 
 
-def test_no_jev_falls_back_to_rules(monkeypatch):
+def test_no_jev_gives_no_relation(monkeypatch):
+    """Không JEV: không có quan hệ đọc sẵn; bộ nhớ hội thoại hỏi LLM thay vì dùng luật từ nối."""
     monkeypatch.setattr(cues, "read", lambda text: None)
     assert cues.get("bang đó thì sao", "relation") is None
-    assert memory.cued("bang đó thì sao")  # luật từ nối vẫn chạy
+    assert memory._jev_relation("bang đó thì sao") is None
 
 
 def test_jev_relation_decides_followup(monkeypatch):
-    # câu không dấu, không có từ nối quen thuộc, nhưng JEV đọc là hỏi tiếp
+    # câu không dấu, không có từ nối quen thuộc, nhưng JEV đọc là hỏi tiếp; câu có “thế” mà JEV chắc là câu mới
     _fake(monkeypatch, {"relation": "refine"})
-    assert memory.cued("xet rieng mien bac")
+    assert memory._jev_relation("xet rieng mien bac") == "refine"
     _fake(monkeypatch, {"relation": "new"})
-    assert not memory.cued("thế doanh thu năm 2018")  # có “thế” nhưng JEV chắc là câu mới
+    assert memory._jev_relation("thế doanh thu năm 2018") == "new"
 
 
 def test_jev_ask_drives_result_ops(monkeypatch):

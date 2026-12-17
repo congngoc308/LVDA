@@ -109,6 +109,7 @@ def run_item(item: dict, database_id: int) -> list[dict]:
                 "expected": {k: t.get(k) for k in ("expected_type", "metric", "expected_verdict", "expected_behavior")},
                 "status": run.get("status"), "intent": run.get("intent"), "metric": interp.get("metric_id"),
                 "turn_label": (interp.get("turn") or {}).get("label"), "route": interp.get("route"),
+                "time_label": (interp.get("time") or {}).get("label") if isinstance(interp.get("time"), dict) else None,
                 "verdict": VERDICT.get(run.get("final_verdict") or "", run.get("final_verdict")),
                 "answer": answer_text(run), "sql": run.get("final_sql"),
                 "rows": len(((run.get("result") or {}).get("rows")) or []),
