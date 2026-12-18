@@ -364,16 +364,15 @@ function Together() {
   );
 }
 
-// Mốc (giây) trong /landing/demo.mp4, đo theo lúc phụ đề đổi; quay lại video thì đo lại
+// Mốc (giây) trong /landing/demo.mp4, đo bằng khung hình; quay lại video thì đo lại
 const SCENES = [
-  { k: "KB-1", start: 12, title: "Câu trả lời Xanh", desc: "Hỏi chỉ số đã chứng nhận." },
-  { k: "KB-2", start: 26, title: "Tự sửa cột đo sai", desc: "Đỏ thành Xanh sau một vòng sửa." },
-  { k: "KB-3", start: 58, title: "Bắt join nhân dòng", desc: "Số bị cộng nhiều lần, báo Đỏ." },
-  { k: "KB-4", start: 85, title: "Câu hỏi chưa có chỉ số", desc: "Mức Vàng, chờ duyệt." },
-  { k: "KB-5", start: 104.5, title: "Kiểm SQL qua MCP", desc: "Gọi verify_sql từ client khác." },
-  { k: "EVAL", start: 121, title: "Kết quả đánh giá", desc: "142/142 bắt được, 0/60 báo nhầm." },
+  { k: "KB-1", start: 8, title: "Câu trả lời Xanh", desc: "Hỏi một chỉ số đã chứng nhận, không gọi LLM." },
+  { k: "KB-2", start: 18, title: "Hỏi tiếp", desc: "Câu sau nối với lượt trước: cùng chỉ số, tháng 4." },
+  { k: "KB-3", start: 27, title: "Nguồn của một chỉ số", desc: "Doanh thu gộp đọc những bảng nào, phép tính gì." },
+  { k: "KB-4", start: 40, title: "Kiểm SQL dán vào", desc: "Join nhân dòng bị bắt, báo Đỏ, bảng chỉ để tham khảo." },
+  { k: "KB-5", start: 59, title: "Trang dữ liệu", desc: "Catalog: bảng, cột và miền nghiệp vụ." },
 ];
-const SCENES_END = 147; // sau đó là thẻ kết
+const SCENES_END = 65; // sau đó là thẻ kết
 
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
@@ -419,7 +418,7 @@ function Demo() {
   return (
     <Band id="demo">
       <Container>
-        <div className="mb-10"><Head eyebrow="Demo" title="Video demo: 5 kịch bản, 2 phút 30 giây" /></div>
+        <div className="mb-10"><Head eyebrow="Demo" title="Video demo: 5 kịch bản, 1 phút 05 giây" /></div>
         <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,4fr)_minmax(0,7fr)]">
           <div className="order-2 flex flex-col gap-3 lg:order-1">
             <ol className="flex flex-col gap-1" aria-label="Các kịch bản trong video">
@@ -454,7 +453,7 @@ function Demo() {
             <div className="relative overflow-hidden rounded-[15px] bg-sunk">
               <video ref={video} className="block aspect-[16/10] w-full" controls preload="metadata" poster="/landing/demo-poster.webp" src="/landing/demo.mp4"
                 onTimeUpdate={onTime} onSeeked={onSeeked} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
-                aria-label="Video demo LVDA, năm kịch bản KB-1 đến KB-5 và kết quả đánh giá" />
+                aria-label="Video demo LVDA, năm kịch bản KB-1 đến KB-5" />
               {!playing && (
                 <div className="pointer-events-none absolute top-4 left-4 flex items-center gap-2.5 rounded-[10px] bg-[rgb(12_13_21/0.82)] px-3.5 py-2.5 text-[#ecedf5] backdrop-blur-sm">
                   <span className="rounded-md bg-[#5b9bff] px-1.5 py-0.5 font-mono text-[12px] font-medium text-[#06142e]">{cur.k}</span>
