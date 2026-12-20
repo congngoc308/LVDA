@@ -3,7 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from lvda import db
+from lvda import db, llm_keys
 from lvda.main import app
 
 client = TestClient(app)
@@ -96,7 +96,9 @@ def test_ambiguous_question_lists_alternatives(viewer):
     assert r2["metric_id"] == "product_revenue"
 
 
-def test_trace_has_request_id(viewer):
+def test_trace_has_request_id(viewer, monkeypatch):
+    # CI không cắm khóa LLM: giả là đã có khóa để endpoint không trả 409 (không có khóa thật nên không gọi mạng)
+    monkeypatch.setattr(llm_keys, "status", lambda db_id: {"ready": True})
     r = client.post("/api/db/1/ask", headers=viewer, json={"question": "Tỉ lệ hủy năm 2018"}).json()
     assert r["request_id"] and r["usage"]["steps"]
     steps = " | ".join(s["step"] for s in r["usage"]["steps"])
