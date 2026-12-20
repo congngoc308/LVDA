@@ -5,7 +5,7 @@ Agent hỏi đáp trên data warehouse bằng tiếng Việt. Agent viết SQL, 
 
 ![Demo LVDA](docs/media/demo.gif)
 
-Video đầy đủ 1 phút 05 giây: [docs/media/demo.mp4](docs/media/demo.mp4). Quay bằng Playwright trên database Olist, có hỏi tiếp và phiếu kiểm.
+Video đầy đủ 1 phút 12 giây: [docs/media/demo.mp4](docs/media/demo.mp4). Quay bằng Playwright trên database Olist, có hỏi tiếp và phiếu kiểm.
 
 **Mục lục**
 1. [Bài toán](#1-bài-toán)
