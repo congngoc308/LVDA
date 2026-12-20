@@ -113,4 +113,6 @@ def test_graph_followup_slot_delta(graph_ask):
 
 def test_graph_refuses_out_of_scope(graph_ask):
     r = graph_ask(1, 1, "dự báo doanh thu năm 2019", persist=False, no_cache=True)
-    assert r["status"] == "refused" and r["final_sql"] is None
+    # khi lệch, in luôn nhãn lượt, các bước và câu trả lời để biết nhánh nào đã đáp (CI không có ảnh chụp trace)
+    assert r["status"] == "refused" and r["final_sql"] is None, (
+        r["status"], r["interpretation"].get("turn"), [s["step"] for s in r["usage"]["steps"]], (r.get("answer") or {}).get("text"))
