@@ -41,6 +41,7 @@ jobs:
       - run: ruff check .
       - run: mypy lvda/verifier lvda/sqlscope.py lvda/catalog.py lvda/db.py
       - run: python -m lvda.seed.bootstrap
+      - run: python -m lvda.rag.index 1 --full
       # NFR-04: verifier coverage must stay at or above 80%
       - run: python -m pytest -q --cov=lvda/verifier --cov-report=term --cov-fail-under=80
       # EVAL-08: evaluation runs on every PR (mock LLM, so deterministic and free)
