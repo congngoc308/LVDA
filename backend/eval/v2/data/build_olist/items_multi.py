@@ -50,7 +50,7 @@ conv("hoi_tiep", "medium", [],
                    f"       COUNT(DISTINCT o.order_id) FILTER (WHERE {per('2018-05-01', '2018-06-01')}) AS may\n"
                    f"FROM mart.fct_orders AS o\nWHERE {VALID}"],
        metric="order_count", tol=0, depends_on=0, carry=carry(("metric", "order_count"), ("period", "2018-06")),
-       notes="'tháng trước đó' is relative to the June 2018 of turn 0, not to the anchor: June vs May 2018."))
+       notes="'tháng trước đó' is relative to the June 2018 of turn 0, not to today: June vs May 2018."))
 
 TOP_CAT_2018 = (f"WITH top AS (\n  SELECT i.category\n  " + ITEMS_JOIN.replace("\n", "\n  ")
                 + f"\n  WHERE {DELIV}\n    AND {Y2018}\n  GROUP BY i.category\n  ORDER BY {GMV} DESC\n  LIMIT 1\n)\n")
