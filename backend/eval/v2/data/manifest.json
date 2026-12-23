@@ -46,7 +46,15 @@
         "turns": 124
       }
     },
-    "owner_decisions": "BRIEF.md decisions 1-10 (23/12/2026) applied"
+    "owner_decisions": "BRIEF.md decisions 1-10 (23/12/2026) applied",
+    "crosscheck": {
+      "dev_second_author": "crosscheck/olist_dev_b.jsonl",
+      "expect_kappa": 0.965,
+      "dev_conversations_b_disagrees_after_decisions": [
+        "olist-0255",
+        "olist-0272"
+      ]
+    }
   },
   "memory": {
     "author": "agent:eval-memory",

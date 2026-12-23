@@ -345,7 +345,11 @@ def main() -> None:
     manifest = json.loads(mpath.read_text(encoding="utf-8")) if mpath.exists() else {}
     manifest["olist"] = {"author": "agent:eval-olist", "db_id": 1, "version": VERSION, "created_at": CREATED,
                          "relative_time_reference": common.TODAY.isoformat(), "data_last_day": common.ANCHOR.isoformat(),
-                         "split_seed": chosen_seed, "files": files}
+                         "split_seed": chosen_seed, "files": files,
+                         "owner_decisions": "BRIEF.md decisions 1-10 (23/12/2026) applied",
+                         "crosscheck": {"dev_second_author": "crosscheck/olist_dev_b.jsonl", "expect_kappa": 0.965,
+                                        "dev_conversations_b_disagrees_after_decisions":
+                                            sorted(k for k, v in b_agree.items() if not v)}}
     mpath.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     print(f"split seed {chosen_seed} ({'frozen' if SPLIT_FROZEN.exists() else 'searched'})")
