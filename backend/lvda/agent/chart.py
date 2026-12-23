@@ -497,7 +497,9 @@ def choose(question: str, p: Profile, use_llm: bool = True) -> tuple[str, Enc, s
                         key=lambda n: TEMPLATES[n].rank)
     # mẫu không có cách gán tự động vẫn đưa LLM chọn (miền chồng, cột chồng 100%…), miễn dữ liệu có đủ loại cột nó cần
     offer = [n for n in TEMPLATES if n in valid_auto or _could(n, p)]
-    if use_llm and len(offer) > 1:
+    from lvda import ablate
+
+    if use_llm and len(offer) > 1 and not ablate.on("chart_llm"):
         try:
             pick = _pick_llm(question, p, offer)
         except Exception:  # noqa: BLE001 - không có LLM / LLM trả sai lược đồ: dùng mẫu mặc định
@@ -652,6 +654,10 @@ def _inputs(run: dict[str, Any], hint: dict[str, Any] | None) -> tuple[dict[str,
 
 def can_refine(run: dict[str, Any], hint: dict[str, Any] | None) -> bool:
     """Có từ hai mẫu hợp lệ trở lên để LLM chọn: câu trả lời trả ngay với mẫu mặc định, giao diện gọi refine sau."""
+    from lvda import ablate
+
+    if ablate.on("chart_llm"):
+        return False
     inp = _inputs(run, hint)
     if not inp or len(inp[0].get("rows") or []) < 2:
         return False

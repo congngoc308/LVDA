@@ -240,8 +240,10 @@ def _answer(database_id: int, user_id: int | None, question: str, *, context_run
             # graph chạy câu bộ nhớ đã viết lại (không nối lượt nào): phiếu đoán trước theo câu gõ không dùng được, bắn lại theo
             # câu sẽ chạy để nó chạy song song với tách câu và khởi động graph (trace 17/12: 9/15 lượt phải đọc lại trong T1)
             _prefetch_reading(database_id, user_id, ask_q, None)
+        from lvda import ablate
+
         with obs.span("multi.split", "step"):
-            parts = None if metric_id else multi.split(database_id, ask_q)
+            parts = None if metric_id or ablate.on("multi_split") else multi.split(database_id, ask_q)
         if parts:
             # “gmv và số đơn SP năm 2018”: mỗi chỉ số một câu, mỗi câu vẫn qua đường chỉ số chuẩn và bộ kiểm
             run = multi.answer(database_id, user_id, ask_q, parts, request_id=request_id, persist=persist,
@@ -301,6 +303,10 @@ def _answer(database_id: int, user_id: int | None, question: str, *, context_run
 
 
 def _persist(database_id: int, user_id: int | None, run: dict) -> dict:
+    from lvda import ablate
+
+    if ablate.label() and isinstance(run.get("usage"), dict):
+        run["usage"].setdefault("ablate", ablate.label())  # cấu hình ablation của lượt này (bộ đánh giá đọc lại)
     metric = run.get("metric")
     review = "none"  # không còn hàng đợi duyệt: độ tin cậy thể hiện bằng cờ Xanh/Vàng/Đỏ trên câu trả lời
     from lvda.hints import shape_of

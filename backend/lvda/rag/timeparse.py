@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from lvda import ablate
 from lvda.rag import calendar_vn as cal
 
 log = logging.getLogger("lvda.rag.timeparse")
@@ -286,6 +287,8 @@ _learned: dict[str, Any] = {"at": 0.0, "rows": []}
 
 
 def _phrases() -> list[dict[str, Any]]:
+    if ablate.on("learning"):
+        return []
     if time.monotonic() - _learned["at"] < 30:
         return _learned["rows"]
     try:
@@ -318,6 +321,8 @@ def learned(ascii_: str, database_id: int | None) -> TimeIR | None:
 def learn(ir: TimeIR, ascii_: str, database_id: int | None, request_id: str | None, source: str) -> None:
     """Lưu cụm chữ → TimeIR khi mô hình chắc và cụm có thật trong câu. Cụm nói về dịp riêng của database thì chỉ dùng cho
     database đó; còn lại dùng chung (cách nói thời gian không phụ thuộc dữ liệu)."""
+    if ablate.on("learning"):
+        return
     phrase = cal.ascii_of(ir.phrase)
     if ir.kind == "none" or ir.confidence < 0.8 or len(phrase) < 3 or not re.search(rf"(?<![\w]){re.escape(phrase)}(?![\w])",
                                                                                       cal.ascii_of(ascii_)):
@@ -378,7 +383,7 @@ def llm_parse(question: str, anchor: date, database_id: int | None) -> tuple[Tim
     from lvda.rag.gateway import GatewayUnavailable, get_gateway, wrap_data
 
     gw = get_gateway()
-    if not gw.available("fast"):
+    if not gw.available("fast") or ablate.on("time_llm"):
         return None, {}
     evs = "\n".join(f"{k}: {v['name']}" for k, v in cal.events(database_id).items())
     try:

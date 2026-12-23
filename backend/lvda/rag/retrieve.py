@@ -17,7 +17,7 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
-from lvda import config, db
+from lvda import ablate, config, db
 from lvda.agent.nlu import strip_accents
 from lvda.rag import decision, onnx_models
 from lvda.rag.m0 import STOPWORDS
@@ -54,6 +54,35 @@ def search_index(database_id: int, kind: str, mode: str, question_ascii: str, qv
                f"AND (tsv @@ to_tsquery('simple', %(q)s) OR word_similarity(%(raw)s, ascii) > 0.3) ORDER BY score DESC LIMIT %(k)s")
     rows = db.fetch_all(sql, params)
     return [{**r, "score": float(r["score"]), "rank": i + 1, "mode": mode} for i, r in enumerate(rows)]
+
+
+def search_all(database_id: int, question_ascii: str, qvec: list[float] | None, perm: dict[str, Any],
+               domains: list[str] | None, k: int = 12) -> list[dict[str, Any]]:
+    """Ablation `m5_parallel`: MỘT truy vấn lai (từ khóa + vector) trên mọi chỉ mục thay cho 10 nhánh song song. Cùng điều
+    kiện cắt quyền và lọc miền như search_index; hạng tính riêng trong từng loại thẻ (như mỗi nhánh tự xếp hạng) để RRF
+    giữ cùng thang điểm."""
+    where = ["database_id = %(db)s", "kind = ANY(%(kinds)s)", "trust > -0.5"]
+    params: dict[str, Any] = {"db": database_id, "kinds": list(KINDS), "k": k, "q": _tsquery(question_ascii), "raw": question_ascii}
+    if perm.get("hide_pii"):
+        where.append("NOT coalesce((meta->>'pii')::boolean, false)")
+    if domains:
+        where.append("(kind NOT IN ('table', 'column') OR domain = ANY(%(domains)s))")
+        params["domains"] = domains
+    w = " AND ".join(where)
+    parts = [f"""SELECT kind, key, title, body, meta, trust, score, 'keyword' AS mode,
+                        row_number() OVER (PARTITION BY kind ORDER BY score DESC) AS rank
+                 FROM (SELECT kind, key, title, body, meta, trust, ts_rank_cd(tsv, to_tsquery('simple', %(q)s))
+                              + 0.5 * word_similarity(%(raw)s, ascii) AS score FROM app.rag_cards
+                       WHERE {w} AND (tsv @@ to_tsquery('simple', %(q)s) OR word_similarity(%(raw)s, ascii) > 0.3)) kw"""]
+    if qvec is not None:
+        params["v"] = onnx_models.vec_literal(qvec)
+        parts.append(f"""SELECT kind, key, title, body, meta, trust, score, 'vector' AS mode,
+                                row_number() OVER (PARTITION BY kind ORDER BY score DESC) AS rank
+                         FROM (SELECT kind, key, title, body, meta, trust, 1 - (embedding <=> %(v)s::vector) AS score
+                               FROM app.rag_cards WHERE {w} AND embedding IS NOT NULL) vec""")
+    sql = "SELECT * FROM (" + " UNION ALL ".join(f"({p})" for p in parts) + ") x WHERE rank <= %(k)s ORDER BY mode, kind, rank"
+    rows = db.fetch_all(sql, params)
+    return [{**r, "score": float(r["score"]), "rank": int(r["rank"])} for r in rows]
 
 
 def choose_domains(database_id: int, question: str) -> tuple[list[str] | None, dict[str, Any]]:
@@ -145,7 +174,7 @@ def expand_and_rerank(cands: dict[str, list[dict[str, Any]]], question: str, cat
         for t in (c["meta"]["child"], c["meta"]["parent"]):
             tables.setdefault(t, {"table": t, "score": 0.0, "body": f"Bảng {t}", "via": "join"})["score"] += c["fused"] * 0.3
     # mở rộng 1 bước đồ thị từ 3 bảng đầu
-    top = sorted(tables.values(), key=lambda x: -x["score"])[:3]
+    top = sorted(tables.values(), key=lambda x: -x["score"])[:3] if not ablate.on("expand_1hop") else []
     for t in top:
         for r in cat.relationships:
             for a, b in ((r["child"], r["parent"]), (r["parent"], r["child"])):
@@ -157,7 +186,7 @@ def expand_and_rerank(cands: dict[str, list[dict[str, Any]]], question: str, cat
     # tốn 2,3–3 s mỗi câu và một phần tư số lần chạm hạn rồi bị bỏ; bảng đầu đã vượt rõ thì thứ tự không đổi được bao nhiêu
     gap = (ranked[0]["score"] - ranked[1]["score"]) / max(ranked[0]["score"], 1e-9) if len(ranked) > 1 else 1.0
     close = gap < config.RERANK_MARGIN
-    scores = _rerank(question, ranked[:RERANK_TOP]) if len(ranked) > 3 and close else None
+    scores = _rerank(question, ranked[:RERANK_TOP]) if len(ranked) > 3 and close and not ablate.on("rerank") else None
     if scores is not None:
         # cross-encoder ~568M tham số trên CPU: 8 cặp mất 7–13 s trên máy dev. Chỉ chấm vài bảng đầu (vùng quyết định bảng
         # nào vào schema), mô tả cắt ngắn; các bảng sau giữ điểm truy xuất

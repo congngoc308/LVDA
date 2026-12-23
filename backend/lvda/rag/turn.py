@@ -30,7 +30,7 @@ import threading
 import time
 from typing import Any
 
-from lvda import config, db
+from lvda import ablate, config, db
 from lvda.agent.nlu import strip_accents
 from lvda.rag import decision, onnx_models
 
@@ -191,6 +191,8 @@ def _ascii(s: str) -> str:
 
 
 def _learned() -> dict[str, list[str]]:
+    if ablate.on("learning"):
+        return {}
     try:
         rows = db.fetch_all("SELECT text, label FROM app.turn_examples WHERE labels_ver = %s ORDER BY created_at DESC LIMIT 2000",
                             (LABELS_VER,))
@@ -314,13 +316,17 @@ def _softmax(scores: list[tuple[str, float]], temp: float = 0.03) -> list[tuple[
 def local(text: str, has_prev: bool) -> dict[str, Any]:
     """Tầng 1–2: luật + câu mẫu. Trả {label|None, p, sim, margin, adapter, ranked}."""
     a = _ascii(text)
-    if len(a.split()) <= 4 and (THANKS.match(a) or GREET.match(a)):
+    rules = not ablate.on("t1_rules")
+    if rules and len(a.split()) <= 4 and (THANKS.match(a) or GREET.match(a)):
         return {"label": "chat", "p": 1.0, "sim": 1.0, "margin": 1.0, "adapter": "rules", "ranked": [("chat", 1.0)]}
-    if SQL_WORD.search(a):
+    if rules and SQL_WORD.search(a):
         # nhắc thẳng tới SQL: nhánh sql tự chia tiếp (nhờ viết → pipeline số liệu, hỏi SQL vừa chạy → đọc lại)
         return {"label": "sql", "p": 1.0, "sim": 1.0, "margin": 1.0, "adapter": "rules", "ranked": [("sql", 1.0)]}
+    if ablate.on("t1_exemplars"):
+        # không có tầng câu mẫu: để JEV/LLM quyết (classify), đường lui cuối cùng là "data"
+        return {"label": None, "guess": None, "p": 0.0, "sim": 0.0, "margin": 0.0, "adapter": "ablated", "ranked": []}
     allowed = set(EXAMPLES) - (set() if has_prev else NEEDS_PREV)
-    bank = _bank("turn", EXAMPLES, learned=True)
+    bank = _bank("turn_base", EXAMPLES, learned=False) if ablate.on("learning") else _bank("turn", EXAMPLES, learned=True)
     if bank is not None:
         sc, adapter = _scores(text, bank, allowed | ({"other"} if "other" in bank[0] else set())), "exemplar-bge-m3"
         min_sim, min_margin = config.TURN_MIN_SIM, config.TURN_MIN_MARGIN
@@ -342,6 +348,8 @@ def local(text: str, has_prev: bool) -> dict[str, Any]:
 
 
 def _remember(text: str, label: str, source: str, p: float) -> None:
+    if ablate.on("learning"):
+        return
     try:
         db.execute("""INSERT INTO app.turn_examples (text, label, source, p, labels_ver) VALUES (%s,%s,%s,%s,%s)
                       ON CONFLICT (text) DO UPDATE SET label = EXCLUDED.label, source = EXCLUDED.source, p = EXCLUDED.p,

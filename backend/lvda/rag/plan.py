@@ -106,6 +106,19 @@ def plan_joins(slice_: dict[str, Any], cat, trust: dict[str, float], measure_hin
     return out
 
 
+def direct_joins(slice_: dict[str, Any], cat) -> dict[str, Any]:
+    """Ablation `steiner`: chỉ liệt kê các khóa nối khai báo giữa hai bảng cùng nằm trong slice. Không cây Steiner (không
+    thêm bảng trung gian), không chọn khóa theo câu hỏi, không gợi ý bẫy fan-out/chasm (bộ kiểm V05 vẫn bắt sau)."""
+    tables = [t["table"] for t in slice_["tables"]]
+    in_slice = set(tables)
+    edges = [{"child": r["child"], "parent": r["parent"], "on": f"{r['keys'][0]} = {r['keys'][1]}", "w": 1.0,
+              "unique_when": r.get("unique_when")}
+             for r in cat.relationships if r["child"] in in_slice and r["parent"] in in_slice]
+    linked = {e["child"] for e in edges} | {e["parent"] for e in edges}
+    return {"tables": tables, "edges": edges, "fanout": [], "chasm": [], "hints": [], "cte": None,
+            "isolated": [t for t in tables if t not in linked and len(tables) > 1], "picks": [], "ablated": True}
+
+
 def link_values(st: dict[str, Any], slice_: dict[str, Any], cat, perm: dict[str, Any], question: str) -> dict[str, Any]:
     slice_tables = {t["table"] for t in slice_.get("tables", [])}
     links: list[dict[str, Any]] = []
