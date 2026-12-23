@@ -4,6 +4,7 @@ models/quota, minimum detectable difference; comparison against a baseline run; 
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from typing import Any
@@ -102,7 +103,26 @@ def aggregate(scores: list[dict], run: dict, judge: dict | None = None) -> dict[
                         "estimated from run-to-run disagreement (floor 0.05)"}
     if judge:
         m["judge"] = judge
+    m["warnings"] = warnings(run, scores)
     return m
+
+
+def warnings(run: dict, scores: list[dict]) -> list[str]:
+    """Conditions that make the run not comparable with an eval-hygiene baseline."""
+    cfg = (run.get("manifest") or {}).get("config") or {}
+    out = []
+    abl = str((cfg.get("env") or {}).get("LVDA_ABLATE") or "")
+    if not cfg.get("freeze_learning", True) or not re.search(r"eval_hygiene|\blearning\b", abl):
+        out.append(f"learning from traffic was not fully off in this run (freeze_learning={cfg.get('freeze_learning')}, "
+                   f"LVDA_ABLATE={abl or 'unset'}): runs are not independent and it is not comparable with an eval-hygiene run")
+    writes = sum(len(t.get("learning_writes") or []) for r in run["records"] for t in r["turns"])
+    if writes and cfg.get("freeze_learning", True):
+        out.append(f"the pipeline attempted {writes} learning writes (blocked by the harness freeze); with "
+                   "LVDA_ABLATE=@eval_hygiene implemented there should be none")
+    if (run.get("manifest") or {}).get("system_state_start", {}).get("dataset_questions_in_turn_examples"):
+        n = run["manifest"]["system_state_start"]["dataset_questions_in_turn_examples"]
+        out.append(f"{n} dataset questions already exist verbatim in app.turn_examples (learned earlier): contamination risk")
+    return out
 
 
 def strata(scores: list[dict], dim: str) -> list[dict[str, Any]]:
@@ -285,6 +305,8 @@ def render(m: dict, run: dict, failures: list[dict], clusters: list[dict], cmp_:
                                   for d in man.get("data") or []) + ".")
     L.append(f"{m['n_items']} conversations, {m['n_turns']} turns, {m['n_turn_runs']} turn runs. 95% CIs: nested bootstrap "
              "(conversations, then runs), 2000 resamples.")
+    for w in m.get("warnings") or []:
+        L.append(f"\n**Warning:** {w}")
     L.append("")
     L.append("## North star")
     ns = m["north_star"]

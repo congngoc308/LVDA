@@ -24,7 +24,7 @@ another key before it moves on.
 | Step | Command |
 |---|---|
 | Validate a dataset (never edits it) | `$PY -m eval.v2.run --validate --data eval/v2/data/olist_dev.jsonl --catalog-db 1` |
-| Run a configuration | `$PY -m eval.v2.run --data eval/v2/data/olist_dev.jsonl --data eval/v2/data/memory_dev.jsonl --run-id base-1223 --runs 3 --parallel 3` |
+| Run a configuration | `$PY -m eval.v2.run --data eval/v2/data/olist_dev.jsonl --data eval/v2/data/memory_dev.jsonl --run-id base-1223 --runs 3 --parallel 2 --env LVDA_ABLATE=@eval_hygiene` |
 | Resume after an interruption | the same command with the same `--run-id` |
 | Ablation / variant | add `--env LVDA_ABLATE=m2 --env ...` and/or `--backend D:/CODE/LVDA-wt/ablate/backend`, new `--run-id` |
 | Pin the generator model | `--pin gemini:gemini-3.1-flash-lite` (no fallback to a stronger model; failures are errors) |
@@ -35,6 +35,12 @@ another key before it moves on.
 | Calibrate the judge | `$PY -m eval.v2.calibrate planted base-1223`; `... export base-1223 --n 50`; owner labels; `... import base-1223 labelling_sheet.csv` |
 | Unit tests | `$PY -m pytest -q tests/test_eval_v2_*.py` |
 | Smoke run | `$PY -m eval.v2.run --data eval/v2/data/fixtures_smoke.jsonl --run-id smoke --runs 3` |
+
+Use `--env LVDA_ABLATE=@eval_hygiene` on every run, the baseline included (switch of the `ablation-switches` branch:
+`learning,memo`, the system stops learning from its own traffic and memoising decisions in-process). The harness
+already freezes the learning stores and clears per-question caches between run phases; the switch also covers
+memoisation inside a run, and a baseline measured without it is not comparable with variants measured with it.
+Keep `--parallel` at 2–3: each worker loads the ONNX models once and memory on this machine is tight.
 
 Sealed files (`*_test*`) are refused unless `--allow-sealed` is given, which only the final, owner-approved run does.
 Databases 42 and 43 are refused by the validator and the worker.

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -13,6 +14,7 @@ from pathlib import Path
 from . import schema
 from .util import BACKEND_DIR, V2_DIR, is_sealed, mask_env, run_dir, write_json
 
+EVAL_HYGIENE = "@eval_hygiene"
 BOOT = "import sys; sys.path.insert(1, {v2!r}); from harness.worker import main; main(sys.argv[1:])"
 DEFAULT_MODELS_DIR = "D:/CODE/LVDA/backend/models"
 
@@ -64,7 +66,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--only", default="", help="comma-separated conversation ids")
     ap.add_argument("--limit", type=int, default=None, help="first N conversations only")
     ap.add_argument("--label", default=None, help="free-text label stored in the manifest")
-    ap.add_argument("--allow-learning", action="store_true", help="let runs write turn_examples/time_phrases (default: frozen)")
+    ap.add_argument("--allow-learning", action="store_true",
+                    help="let the system learn from the eval traffic (default off: LVDA_ABLATE=@eval_hygiene and frozen stores)")
     ap.add_argument("--allow-sealed", action="store_true", help="open *_test* files (final owner-approved run only)")
     ap.add_argument("--force", action="store_true", help="resume a run id whose configuration hash differs")
     ap.add_argument("--validate", action="store_true", help="only validate the data files and exit")
@@ -80,6 +83,13 @@ def main(argv: list[str] | None = None) -> None:
     if errors:
         print(f"{errors} validation errors: the affected items are still run, but check them")
     env = parse_env(a.env)
+    if not a.allow_learning:
+        # owner decision (BRIEF): learning from traffic is off in every evaluation run. LVDA_ABLATE=@eval_hygiene
+        # (learning,memo) is the pipeline's own switch; the worker also freezes the learning stores itself
+        env.setdefault("LVDA_ABLATE", EVAL_HYGIENE)
+        if not re.search(r"eval_hygiene|\blearning\b", env["LVDA_ABLATE"]):
+            print(f"warning: LVDA_ABLATE={env['LVDA_ABLATE']!r} does not switch learning off; adding {EVAL_HYGIENE}")
+            env["LVDA_ABLATE"] = f"{env['LVDA_ABLATE']},{EVAL_HYGIENE}" if env["LVDA_ABLATE"] else EVAL_HYGIENE
     if a.pin:
         env["LVDA_LLM_PIN"] = a.pin
     rid = a.run_id or datetime.now().strftime("%Y%m%d-%H%M%S")

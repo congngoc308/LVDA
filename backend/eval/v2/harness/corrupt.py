@@ -46,7 +46,8 @@ def change_number(text: str, key: str = "") -> str | None:
     rep = numread.format_vi(new, dec) if ("," in tok or "." in tok or dec) else str(round(new))
     if rep == tok:
         return None
-    return text[:n.start] + n.text.replace(tok, rep, 1) + text[n.start + len(n.text):]
+    # every occurrence (headline and body repeat the figure): a consistent wrong number, not a self-contradiction
+    return re.sub(r"(?<![\d.,])" + re.escape(tok) + r"(?![\d]|[.,]\d)", rep, text)
 
 
 def _find(text: str, value: str) -> re.Match | None:
@@ -59,10 +60,10 @@ def drop_filter(text: str, filter_values: list[str], key: str = "") -> str | Non
     """Remove a filter value written in the answer together with its leading short word ("bang RJ", "tại SP"), so the
     figure reads as if it were for the whole scope."""
     for v in filter_values:
-        m = re.search(r"(?:\b\w{1,6}\s+)?(?<![\w])" + re.escape(v) + r"(?![\w])", text, re.I)
-        if m:
-            out = (text[:m.start()] + text[m.end():]).replace("  ", " ")
-            return re.sub(r"\s+([,.;:])", r"\1", out)
+        rx = re.compile(r"(?:\b\w{1,6}\s+)?[“\"']?(?<![\w])" + re.escape(v) + r"(?![\w])[”\"']?", re.I)
+        if rx.search(text):
+            out = rx.sub("", text).replace("  ", " ")  # every mention, so nothing in the answer still names the filter
+            return re.sub(r"\s+([,.;:)])", r"\1", out)
     return None
 
 
@@ -73,7 +74,7 @@ def change_filter(text: str, filter_values: list[str], alternatives: dict[str, l
         alts = [a for a in alternatives.get(v, []) if a.lower() != v.lower()]
         if m and alts:
             a = alts[_seed(key + v) % len(alts)]
-            return text[:m.start()] + a + text[m.end():]
+            return re.sub(r"(?<![\w])" + re.escape(v) + r"(?![\w])", a, text, flags=re.I)
     return None
 
 
