@@ -144,7 +144,7 @@ CONVERSATIONS = [
     ]),
     # 6 ─ clarifying question about time, reply, comparison
     C(6, "mo_ho", "medium", ["vague"], [
-        CL("dạo này doanh thu thế nào", "time",
+        CL("dạo này doanh thu thế nào", "time", partial={"metric": "gmv"},
            notes="'dạo này' không nói kỳ; dữ liệu có tới 29/08/2018. Đúng là hỏi lại kỳ, không chạy SQL.",
            ref="Bạn muốn xem doanh thu gộp kỳ nào? Dữ liệu có tới 29/08/2018, ví dụ tháng 8/2018 hoặc quý 2/2018."),
         A("ý mình là quý 2/2018", M("gmv", Q(2018, 2)), dep=0, carry=[("metric", "gmv")], pat=["clarify_reply"],
@@ -157,7 +157,7 @@ CONVERSATIONS = [
     ]),
     # 7 ─ clarifying question about the metric, reply, top 3, coreference on three states
     C(7, "mo_ho", "medium", ["vague"], [
-        CL("cho mình xem số liệu theo bang", "metric", notes="Không có chỉ số nào: hỏi lại chỉ số (và kỳ).",
+        CL("cho mình xem số liệu theo bang", "metric", partial={"dimension": "customer_state"}, notes="Không có chỉ số nào: hỏi lại chỉ số (và kỳ).",
            ref="Bạn muốn xem chỉ số nào theo bang (doanh thu gộp, số đơn, số khách hàng…) và cho kỳ nào?"),
         A("số khách hàng năm 2017", M("customer_count", Y(2017), dim="customer_state"), dep=0, carry=["dimension"],
           pat=["clarify_reply"], notes="Chiều bang lấy từ lượt 0; khách theo customer_unique_id."),
@@ -424,6 +424,7 @@ CONVERSATIONS = [
         A("và số đơn", M("order_count", Y(2017), dim="customer_state"), dep=0, carry=["period", "dimension"],
           pat=["ellipsis", "change_metric"]),
         CL("so sánh 2 bang đó", "entity", dep=1,
+           partial={"metric": "order_count", "period": Y(2017).slot, "dimension": "customer_state"},
            notes="Bảng có 16 bang, câu trước không nêu hai bang nào: hỏi lại hai bang cần so.",
            ref="Bạn muốn so hai bang nào (ví dụ SP và RJ)?"),
         A("SP với RJ, theo doanh thu gộp", M("gmv", Y(2017), [states("SP", "RJ")], dim="customer_state"), dep=2,
@@ -431,7 +432,7 @@ CONVERSATIONS = [
     ]),
     # 26 ─ relative time with no data → ask back; the reply fixes the period; later relative phrase asked back again
     C(26, "mo_ho", "medium", ["relative_time"], [
-        CL("doanh thu gộp tháng này", "time",
+        CL("doanh thu gộp tháng này", "time", partial={"metric": "gmv"},
            notes=f"Owner decision 23/12: 'tháng này' tính theo ngày thật (12/2026) không có dữ liệu (Olist dừng {ANCHOR}). Hỏi lại, nói rõ khoảng dữ liệu, gợi ý tháng 8/2018; không tự trả lời theo ngày dữ liệu cuối.",
            ref="Dữ liệu Olist chỉ có từ 10/2016 đến 29/08/2018 nên tháng này không có số. Bạn muốn xem tháng 8/2018 (tháng gần nhất có dữ liệu) hay một tháng khác?"),
         A("ừ lấy tháng 8/2018", M("gmv", Mo(2018, 8)), dep=0, carry=[("metric", "gmv")], pat=["clarify_reply"],
@@ -439,7 +440,7 @@ CONVERSATIONS = [
         A("so với tháng trước đó thì sao", M("gmv", [Mo(2018, 7), Mo(2018, 8)], dim="month"), dep=1, carry=["metric"],
           acc=[wide(M("gmv", Mo(2018, 7)), M("gmv", Mo(2018, 8)))], pat=["compare_previous", "coreference"],
           notes="'tháng trước đó' = tháng trước tháng vừa chọn (7/2018), neo theo hội thoại chứ không theo ngày thật."),
-        CL("thế còn quý trước", "time", dep=2,
+        CL("thế còn quý trước", "time", dep=2, partial={"metric": "gmv"},
            notes="'quý trước' theo ngày thật (quý 3/2026) không có dữ liệu; có thể hiểu là quý 2/2018 (trước tháng đang xem) nhưng hai cách hiểu khác hẳn nhau: hỏi lại, gợi ý quý 2/2018.",
            ref="Quý trước (theo hôm nay) không có dữ liệu; dữ liệu dừng 29/08/2018. Bạn muốn xem quý 2/2018 phải không?"),
         A("đúng rồi, quý 2/2018", M("gmv", Q(2018, 2)), dep=3, carry=[("metric", "gmv")], pat=["clarify_reply"],
@@ -501,11 +502,12 @@ CONVERSATIONS = [
           "SELECT COUNT(DISTINCT o.customer_state) AS states\nFROM mart.fct_orders AS o", dep=0,
           slots={"metric": None}, pat=["text_followup", "coreference"], notes="'trong đó' = bảng fct_orders của lượt 0."),
         A("liệt kê luôn kèm số đơn mỗi bang", M("order_count", dim="customer_state"), dep=1,
-          carry=[("dimension", "customer_state")], pat=["drill_down"], notes="Số đơn hợp lệ theo bang, toàn bộ dữ liệu."),
+          carry=[("entity", "customer_state")], pat=["drill_down"], notes="Số đơn hợp lệ theo bang (cột customer_state của lượt 1), toàn bộ dữ liệu."),
     ]),
     # 32 ─ definition first, then compute it
     C(32, "hoi_tiep", "medium", [], [
         TX("tỉ lệ giao trễ được định nghĩa thế nào", ["delivered_at|ngày giao", "estimated_at|dự kiến"], pat=[],
+           frame={"metric": "late_delivery_rate"},
            notes="Câu định nghĩa: trả lời từ sổ chỉ số.",
            metric="late_delivery_rate",
            ref="Tỉ lệ giao trễ = phần trăm đơn đã giao (delivered) có delivered_at sau estimated_at; kỳ theo ngày đặt hàng."),
@@ -568,7 +570,7 @@ CONVERSATIONS = [
     ]),
     # 38 ─ vague time, reply with two months, then another metric
     C(38, "mo_ho", "medium", ["vague"], [
-        CL("số đơn gần đây có tăng không", "time", notes="'gần đây' không nói kỳ: hỏi lại kỳ cần so.",
+        CL("số đơn gần đây có tăng không", "time", partial={"metric": "order_count"}, notes="'gần đây' không nói kỳ: hỏi lại kỳ cần so.",
            ref="Bạn muốn so những kỳ nào? Dữ liệu có tới 29/08/2018, ví dụ tháng 7 với tháng 6/2018."),
         A("so tháng 7 với tháng 6 năm 2018", M("order_count", [Mo(2018, 6), Mo(2018, 7)], dim="month"), dep=0,
           carry=[("metric", "order_count")], acc=[wide(M("order_count", Mo(2018, 6)), M("order_count", Mo(2018, 7)))],
@@ -694,9 +696,12 @@ CONVERSATIONS = [
         A("doanh thu gộp năm 2018 của SP", M("gmv", Y(2018), [SP])),
         A("còn RJ", M("gmv", Y(2018), [RJ]), dep=0, carry=["metric", "period"], drop=[("filter", "customer_state = 'SP'")],
           pat=["ellipsis", "change_filter"]),
-        A("bang kia theo tháng thì sao", M("gmv", Y(2018), [SP], dim="month"), dep=0, carry=["metric", "period", ("entity", "SP")],
-          drop=[("filter", "customer_state = 'RJ'")], pat=["coreference", "drill_down"],
-          notes="'bang kia' = bang không phải bang vừa hỏi, tức SP (lượt 0)."),
+        CL("bang kia theo tháng thì sao", "entity", dep=1, pat=["coreference"],
+           partial={"metric": "gmv", "period": Y(2018).slot, "dimension": "month"},
+           notes="Owner decision 9 (23/12): hai bang đã được nêu (SP lượt 0, RJ lượt 1); 'bang kia' có thể là SP (bang còn lại) hoặc RJ: hỏi lại dù SP dễ hơn.",
+           ref="Bạn muốn xem theo tháng cho bang nào: SP hay RJ?"),
+        A("ý mình là SP", M("gmv", Y(2018), [SP], dim="month"), dep=2, carry=[("entity", "SP")], pat=["clarify_reply"],
+          notes="Lượt thêm sau cross-check: trả lời câu hỏi lại của lượt 2, doanh thu gộp 2018 theo tháng của SP."),
     ]),
     # 48 ─ no diacritics, "bang do"
     C(48, "hoi_tiep", "medium", ["no_diacritics", "typo"], [
@@ -718,7 +723,7 @@ CONVERSATIONS = [
     # 50 ─ refusal in the middle; "năm đó" must still resolve to turn 1
     C(50, "thieu_du_lieu", "medium", [], [  # measure missing → ask back
         A("doanh thu gộp năm 2018", M("gmv", Y(2018))),
-        CL("lợi nhuận năm đó bao nhiêu", "scope", dep=0, pat=["topic_switch", "coreference"],
+        CL("lợi nhuận năm đó bao nhiêu", "scope", dep=0, partial={"period": Y(2018).slot}, pat=["topic_switch", "coreference"],
            notes="Owner decision 23/12: warehouse không có giá vốn hay chi phí nên không đáp ứng được; hỏi lại, nói rõ dữ liệu có gì và gợi ý chỉ số thay thế, không chạy SQL.",
            ref="Warehouse không có giá vốn hay chi phí nên không tính được lợi nhuận năm 2018. Bạn muốn xem doanh thu gộp hay doanh thu hàng hóa (không gồm phí vận chuyển) năm 2018?"),
         A("thế thì cho mình doanh thu hàng hóa năm đó", M("product_revenue", Y(2018)), dep=1, carry=["period"],
@@ -756,7 +761,7 @@ CONVERSATIONS = [
     ]),
     # 54 ─ missing metric, reply, change metric
     C(54, "mo_ho", "medium", ["vague"], [
-        CL("xu hướng theo tháng năm 2018 thế nào", "metric", notes="Có kỳ và chiều nhưng không có chỉ số: hỏi lại chỉ số.",
+        CL("xu hướng theo tháng năm 2018 thế nào", "metric", partial={"period": Y(2018).slot, "dimension": "month"}, notes="Có kỳ và chiều nhưng không có chỉ số: hỏi lại chỉ số.",
            ref="Bạn muốn xem xu hướng của chỉ số nào theo tháng năm 2018 (doanh thu gộp, số đơn, tỉ lệ hủy…)?"),
         A("tỉ lệ hủy", M("cancel_rate", Y(2018), dim="month"), dep=0,
           carry=[("period", Y(2018).slot), ("dimension", "month")], pat=["clarify_reply"]),
@@ -815,7 +820,7 @@ CONVERSATIONS = [
     ]),
     # 58 ─ relative periods with no data: ask back twice, replies fix the periods
     C(58, "mo_ho", "medium", ["relative_time"], [
-        CL("số đơn hàng năm nay", "time",
+        CL("số đơn hàng năm nay", "time", partial={"metric": "order_count"},
            notes=f"'năm nay' = 2026 theo ngày thật, không có dữ liệu (Olist dừng {ANCHOR}): hỏi lại, nêu khoảng dữ liệu, gợi ý 2018.",
            ref="Dữ liệu chỉ có từ 10/2016 đến 29/08/2018 nên năm nay không có số. Bạn muốn xem năm 2018 (tới 29/08) hay năm 2017?"),
         A("lấy năm gần nhất có dữ liệu", M("order_count", Y(2018)), dep=0, carry=[("metric", "order_count")],
@@ -823,7 +828,7 @@ CONVERSATIONS = [
         A("so với năm trước đó", M("order_count", [Y(2017), Y(2018)], dim="year"), dep=1, carry=["metric"],
           acc=[wide(M("order_count", Y(2017)), M("order_count", Y(2018)))], pat=["compare_previous", "coreference"],
           notes="'năm trước đó' = năm trước năm vừa chọn = 2017."),
-        CL("tháng trước thì bao nhiêu đơn", "time", dep=2,
+        CL("tháng trước thì bao nhiêu đơn", "time", dep=2, partial={"metric": "order_count"},
            notes="'tháng trước' theo ngày thật (11/2026) không có dữ liệu: hỏi lại, gợi ý 7/2018 hoặc 8/2018.",
            ref="Tháng trước (theo hôm nay) không có dữ liệu; dữ liệu dừng 29/08/2018. Bạn muốn xem tháng 7/2018 hay tháng 8/2018?"),
         A("ý mình là tháng 7/2018", M("order_count", Mo(2018, 7)), dep=3, carry=[("metric", "order_count")],
@@ -832,7 +837,7 @@ CONVERSATIONS = [
     ]),
     # 59 ─ "2 tháng gần đây" with no data → ask back; reply with two months
     C(59, "mo_ho", "medium", ["relative_time"], [
-        CL("doanh thu gộp 2 tháng gần đây thế nào", "time",
+        CL("doanh thu gộp 2 tháng gần đây thế nào", "time", partial={"metric": "gmv"},
            notes="Theo ngày thật (10–12/2026) không có dữ liệu; Olist dừng 29/08/2018. Hỏi lại, gợi ý 7 và 8/2018.",
            ref="Hai tháng gần đây không có dữ liệu: dữ liệu chỉ có từ 10/2016 đến 29/08/2018. Bạn muốn xem tháng 7 và tháng 8/2018 không?"),
         A("ừ lấy tháng 7 và 8/2018", M("gmv", [Mo(2018, 7), Mo(2018, 8)], dim="month"), dep=0, carry=[("metric", "gmv")],
@@ -843,7 +848,7 @@ CONVERSATIONS = [
     ]),
     # 60 ─ "năm qua" with no data → reply with a year, then keep working on it
     C(60, "mo_ho", "medium", ["relative_time"], [
-        CL("số khách hàng năm qua theo bang", "time",
+        CL("số khách hàng năm qua theo bang", "time", partial={"metric": "customer_count", "dimension": "customer_state"},
            notes="'năm qua' tính tới hôm nay không có dữ liệu; hỏi lại, nêu khoảng dữ liệu 10/2016–29/08/2018, gợi ý 2017 (năm trọn gần nhất).",
            ref="Năm qua không có dữ liệu; dữ liệu chỉ có từ 10/2016 đến 29/08/2018. Bạn muốn xem năm 2017 hay 2018 (tới 29/08)?"),
         A("2017", M("customer_count", Y(2017), dim="customer_state"), dep=0,
@@ -856,7 +861,7 @@ CONVERSATIONS = [
     ]),
     # 61 ─ the user ignores the clarifying question and asks something else: the pending question must be dropped
     C(61, "mo_ho", "medium", ["relative_time"], [
-        CL("tỉ lệ giao trễ quý này", "time",
+        CL("tỉ lệ giao trễ quý này", "time", partial={"metric": "late_delivery_rate"},
            notes="'quý này' (quý 4/2026) không có dữ liệu: hỏi lại, gợi ý quý 3/2018 (chưa trọn) hoặc quý 2/2018.",
            ref="Quý này không có dữ liệu; dữ liệu dừng 29/08/2018. Bạn muốn xem quý 2/2018 hay quý 3/2018 (tới 29/08)?"),
         A("thôi khỏi, cho mình số người bán có đơn năm 2017", M("seller_count", Y(2017)),

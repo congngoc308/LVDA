@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import sqlmeta  # noqa: E402
 from specs import PATTERNS, SLOT_NAMES  # noqa: E402
+import bookkeeping  # noqa: E402
 
 DATA = HERE.parent
 BACKEND = DATA.parents[2]
@@ -117,8 +118,37 @@ def check_schema(c: dict, split: str) -> None:
         pats |= set(t["patterns"])
         if t["expect"] != "answer" and not t["notes"]:
             err(wt, "non-answer turn needs notes explaining the expectation")
+    check_bookkeeping(c)
     if sorted(pats) != c.get("patterns"):
         err(w, "conversation patterns != union of turn patterns")
+
+
+def check_bookkeeping(c: dict) -> None:
+    """The carry/drop rule of bookkeeping.py, checked on the written items."""
+    T = c["turns"]
+    for i, t in enumerate(T):
+        wt = f"{c['id']}#{i}"
+        if t["expect"] != "answer":
+            if t["carry"] or t["drop"]:
+                err(wt, "carry/drop only on answer turns")
+            continue
+        mine = {bookkeeping._key(x) for x in bookkeeping.items(t["slots"])}
+        carry = {(x["slot"], repr(x["value"])) for x in t["carry"] if x["slot"] != "entity"}
+        drop = {(x["slot"], repr(x["value"])) for x in t["drop"]}
+        if not carry <= mine:
+            err(wt, f"carry not in slots: {sorted(carry - mine)}")
+        if drop & mine:
+            err(wt, f"drop also in slots: {sorted(drop & mine)}")
+        if t["carry"] and t["depends_on"] is None:
+            err(wt, "carry without depends_on")
+        d = t["depends_on"]
+        if d is not None and T[d]["expect"] == "answer":
+            want = mine & {bookkeeping._key(x) for x in bookkeeping.items(T[d]["slots"])}
+            if not want <= carry:
+                err(wt, f"slots shared with turn {d} not recorded as carry: {sorted(want - carry)}")
+            ref = {bookkeeping._key(x) for x in bookkeeping.items(T[d]["slots"]) if x[0] in bookkeeping.DROP_SLOTS}
+            if not (ref - mine) <= drop:
+                err(wt, f"slots of turn {d} absent here not recorded as drop: {sorted(ref - mine)}")
 
 
 def check_sql(c: dict, db: bool, cross: list) -> None:

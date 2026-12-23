@@ -150,15 +150,17 @@ def A(q: str, gold, *, dep=None, carry=(), drop=(), pat=(), notes: str = "", met
             "patterns": list(pat), "notes": notes}
 
 
-def CL(q: str, about: str, *, dep=None, pat=(), notes: str = "", ref: str = "", drop=()) -> dict:
+def CL(q: str, about: str, *, dep=None, pat=(), notes: str = "", ref: str = "", drop=(), partial=None) -> dict:
+    """partial: the slots already fixed while the question is pending (the reply is resolved against them)."""
     assert about in ("time", "metric", "entity", "scope", "other")
-    return {"q": q, "expect": "clarify", "gold_sql": None, "acceptable_sql": [], "compare": None, "expected_metric": None,
+    return {"partial": dict(partial or {}), "q": q, "expect": "clarify", "gold_sql": None, "acceptable_sql": [], "compare": None, "expected_metric": None,
             "clarify_about": about, "must_include": [], "reference_answer": ref, "depends_on": dep, "carry": [],
             "drop": [{"slot": k, "value": v} for k, v in drop], "slots": None, "patterns": list(pat), "notes": notes}
 
 
-def TX(q: str, must=(), *, dep=None, pat=(), notes: str = "", ref: str = "", carry=(), metric=None) -> dict:
-    return {"q": q, "expect": "text", "gold_sql": None, "acceptable_sql": [], "compare": None, "expected_metric": metric,
+def TX(q: str, must=(), *, dep=None, pat=(), notes: str = "", ref: str = "", carry=(), metric=None, frame=None) -> dict:
+    """frame: what the state holds after the text reply; default the frame of the turn it talks about."""
+    return {"frame": frame, "q": q, "expect": "text", "gold_sql": None, "acceptable_sql": [], "compare": None, "expected_metric": metric,
             "clarify_about": None, "must_include": list(must), "reference_answer": ref, "depends_on": dep,
             "carry": [{"slot": k, "value": v} for k, v in carry], "drop": [], "slots": None, "patterns": list(pat),
             "notes": notes}

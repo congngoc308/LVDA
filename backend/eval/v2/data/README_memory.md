@@ -23,10 +23,36 @@ Items follow `backend/eval/v2/SCHEMA.md`, one conversation per line. Extensions 
 | `patterns` | conversation | union of the turn patterns, for stratification |
 | `patterns` | turn | memory behaviours the turn exercises (list below) |
 | `slots` | turn (answer) | the full structured interpretation a correct system holds for the turn: `metric` (catalog id or `null` for ad-hoc), `period` (`"start..end"`, ISO, end exclusive; a list for comparisons), `filters` (`"col op value"`, short column names), `dimension`, `sort`, `limit`, and `offset` / `threshold` when used |
-| `carry` | turn | slots that must be **inherited** from earlier turns (SCHEMA.md); `entity` holds the referent a coreference resolves to ("bang đó" → `SP`) |
-| `drop` | turn | slots of earlier turns that must **not** be present on this turn (topic switch, reset, removed filter, corrected value) |
+| `carry` | turn (answer) | slots that must be **inherited** (SCHEMA.md), derived by the rule below; `entity` holds the referent a coreference resolves to ("bang đó" → `SP`) |
+| `drop` | turn (answer) | slots of earlier turns that must **not** be present on this turn, derived by the rule below |
 | `must_include` | turn (text) | facts that must appear; `a|b|c` means any one of the alternatives; match case- and diacritics-insensitively |
-| `provenance.seed` | conversation | seed of the dev/test split |
+| `provenance.seed` | conversation | seed of the original dev/test split (now frozen in `build_memory/split.json`) |
+| `provenance.owner_decisions`, `provenance.note` | conversation | owner decisions (BRIEF.md, 23/12) the expectations follow; changes made after the cross-check |
+
+### Carry and drop (one rule, `build_memory/bookkeeping.py`)
+
+Both lists are **derived**, never hand-written, so they are complete and consistent across splits. The *frame* of a turn
+is what the conversation state should hold after it: an answer turn's `slots`; a clarify turn's partial frame (the slots
+already fixed while the question is pending, e.g. the metric of "doanh thu gộp tháng này"); a text turn's frame, by
+default the frame of the turn it talks about. For an answer turn with reference R = frame of `depends_on` and previous
+P = the nearest earlier non-empty frame:
+
+- **carry** = every slot value of the turn's `slots` that is also in R (metric, period, dimension, filter, sort, limit;
+  periods and filters item by item), **whether or not the user repeated it**; plus every active scope constraint
+  ("từ giờ chỉ xét SP") the turn holds; plus the referents (`entity`) named by coreference. An inherited period is
+  therefore always a carry.
+- **drop** = every metric, period, dimension and filter value of R or P that is absent from the turn's `slots` (a
+  replaced metric, a changed period, a removed or corrected filter, the previous topic after a switch); plus every scope
+  constraint removed earlier (by a `remove_filter` or `reset` turn) that is still absent. Sort and limit are not dropped
+  (they belong to one operation).
+- A scope constraint starts on a `persist_constraint` turn that introduces a filter and ends on a `remove_filter` /
+  `reset` turn whose slots no longer hold it. A turn that carries only a scope constraint depends on the turn that set it,
+  so `depends_on: null` always means a fresh question (what the harness's false-carry check assumes).
+- Non-answer turns have empty `carry` and `drop`; the reply to a clarification carries from the clarify turn's partial
+  frame.
+
+`validate.py` checks the rule on the written items: carry ⊆ slots, drop ∩ slots = ∅, carry ⇒ `depends_on`, and every
+slot shared with an answer-turn reference is a carry, every reference slot gone is a drop.
 
 Value conventions: dimensions `customer_state` (customer's state, the default meaning of "bang"/"tỉnh"),
 `seller_state`, `customer_city`, `category`, `payment_type`, `month`, `quarter`, `year`, `day`; time keys in gold results
@@ -52,6 +78,11 @@ gold in long format (one row per period), with the wide format (one row, one col
   the conversation ("tháng trước đó" after the user picked 8/2018, "năm trước đó") resolve against the conversation.
   One conversation (mem-0061) has the user ignore the clarifying question and ask something new: the pending question
   must be dropped, not merged.
+- Owner decisions 4–9 (BRIEF.md): data the warehouse lacks is asked back (`clarify`, `scope`; `refuse` only out of
+  domain; none of this set's questions is out of domain); an ambiguous reference ("bang kia" after SP and RJ) is asked back
+  (`clarify`, `entity`, mem-0047) even when one reading is more likely; payment totals with or without the order-status
+  filter are both accepted (`acceptable_sql`, mem-0015, mem-0020). PII, falsification and injected-instruction cases
+  (decisions 5–7) do not occur in this set (they are in the Olist single-turn set).
 - A self-contained new question (own metric and own period) does not inherit one-off filters of the previous topic; a
   scope set with "từ giờ…/các câu sau…/from now on…" persists until removed or reset (both written into `drop`/`carry`).
 - A user's explicit override of a definition ("từ giờ chỉ tính đơn đã giao" for order counts) wins over the definition
@@ -88,10 +119,11 @@ Categories used: `hoi_tiep` (follow-ups), `sua_y` (corrections), `doi_chu_de` (t
 
 | Split | Conversations | Turns | answer | clarify | text |
 |---|---|---|---|---|---|
-| dev | 40 | 172 | 158 | 9 | 5 |
+| dev | 40 | 173 | 158 | 10 | 5 |
 | test (sealed) | 21 | 90 | 83 | 4 | 3 |
 
-3–12 turns per conversation (5 long ones of 8–12 turns). Split: seeded (`SEED = 20261223`) search over 20,000 random splits with 35 % of conversations in test, keeping the split whose per-pattern and per-expect shares are closest to 35 % while every pattern has at least one test and one dev conversation (two in dev when it has four or more).
+3–12 turns per conversation (5 long ones of 8–12 turns). The split is frozen in `build_memory/split.json` since the dev
+cross-check (version v2.1). It came from a seeded (`SEED = 20261223`) search over 20,000 random splits with 35 % of conversations in test, keeping the split whose per-pattern and per-expect shares are closest to 35 % while every pattern has at least one test and one dev conversation (two in dev when it has four or more).
 
 Patterns × counts (a turn counts once for every pattern it lists):
 
@@ -104,7 +136,7 @@ Patterns × counts (a turn counts once for every pattern it lists):
 | `change_metric` | 17 | 23 | 8 | 13 |
 | `add_filter` | 5 | 5 | 2 | 2 |
 | `remove_filter` | 2 | 2 | 2 | 2 |
-| `drill_down` | 20 | 22 | 8 | 11 |
+| `drill_down` | 19 | 21 | 8 | 11 |
 | `roll_up` | 4 | 4 | 2 | 3 |
 | `result_op` | 20 | 22 | 9 | 10 |
 | `compare_previous` | 11 | 12 | 6 | 6 |
@@ -116,7 +148,7 @@ Patterns × counts (a turn counts once for every pattern it lists):
 | `drop_after_switch` | 3 | 3 | 2 | 2 |
 | `reset` | 3 | 6 | 1 | 2 |
 | `long_range` | 3 | 6 | 2 | 5 |
-| `clarify_reply` | 7 | 9 | 3 | 3 |
+| `clarify_reply` | 8 | 10 | 3 | 3 |
 | `text_followup` | 3 | 7 | 3 | 5 |
 | `noisy` | 6 | 17 | 3 | 7 |
 
@@ -153,7 +185,11 @@ Report each with the 95 % CI over 3 runs per configuration; compare versions wit
 
 ## Limits and open points
 
-- One author: `gold_sql_b_agrees` and `reviewed_by` are `null`. The validator cross-checks gold against LVDA's
+- Dev was cross-checked by an independent second author (`crosscheck/memory_dev_agreement.md`): expect κ 0.963, 157/157
+  shared answer results agree; the one expect disagreement (mem-0047 turn 2) was settled by owner decision 9. Dev
+  conversations carry `gold_sql_b_agrees: true`; test was not cross-checked (`null`). `reviewed_by:
+  "owner-policy-2026-12-23"` marks the 11 conversations whose expectations follow an owner decision (1: mem-0006, 0026,
+  0038, 0058–0061; 4: mem-0050; 8: mem-0015, 0020; 9: mem-0047). The validator also cross-checks gold against LVDA's
   deterministic metric compiler on the plain canonical turns (count printed by `validate.py`); a second independent
   author is still needed per the brief.
 - Every evaluation run on this set must have learning from traffic off (`LVDA_ABLATE=@eval_hygiene`, branch
