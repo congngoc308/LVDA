@@ -59,11 +59,12 @@ conv("hoi_tiep", "medium", [],
        gmv_sql(Y2018, group="i.category", select_dim="i.category") + "\nORDER BY gmv DESC\nLIMIT 5",
        metric="gmv", order=True, top_k=5, notes="gmv by category 2018, top 5."),
      A("danh mục đứng đầu có bao nhiêu đơn",
-       TOP_CAT_2018 + f"SELECT i.category, COUNT(DISTINCT o.order_id) AS order_count\n{ITEMS_JOIN}\nWHERE {VALID}\n"
-       f"  AND {Y2018}\n  AND i.category = (SELECT category FROM top)\nGROUP BY i.category",
+       TOP_CAT_2018 + f"SELECT COUNT(DISTINCT o.order_id) AS order_count\n{ITEMS_JOIN}\nWHERE {VALID}\n"
+       f"  AND {Y2018}\n  AND i.category = (SELECT category FROM top)",
        metric="order_count", tol=0, depends_on=0,
        carry=carry(("entity", "top gmv category of 2018"), ("period", "2018")),
-       notes="Entity = first row of turn 0 (watches_gifts); order_count of 2018 orders containing that category."))
+       notes="Entity = first row of turn 0 (watches_gifts); order_count of 2018 orders containing that category. The "
+             "category name is context, not part of the gold."))
 
 conv("hoi_tiep", "easy", [],
      A("tỉ lệ giao trễ năm 2018",
@@ -218,11 +219,18 @@ conv("hoi_tiep", "medium", ["calendar_vn"],
 conv("hoi_tiep", "medium", [],
      A("thanh toán thẻ tín dụng thường chia mấy kỳ, cho mình bảng số lần thanh toán theo số kỳ",
        "SELECT p.payment_installments, COUNT(*) AS payments\nFROM mart.fct_payments AS p\nWHERE p.payment_type = 'credit_card'\n"
-       "GROUP BY p.payment_installments", tol=0, notes="credit_card payment rows by installments, all time."),
+       "GROUP BY p.payment_installments",
+       acceptable=["SELECT p.payment_installments, COUNT(*) AS payments\nFROM mart.fct_payments AS p\n"
+                   f"JOIN mart.fct_orders AS o ON o.order_id = p.order_id\nWHERE p.payment_type = 'credit_card'\n  AND {VALID}\n"
+                   "GROUP BY p.payment_installments"], tol=0,
+       notes="Owner decision 8: both readings accepted. credit_card payment rows by installments, all time (acceptable: "
+             "valid orders only)."),
      A("trung bình là mấy kỳ",
        "SELECT AVG(p.payment_installments) AS avg_installments\nFROM mart.fct_payments AS p\nWHERE p.payment_type = 'credit_card'",
+       acceptable=["SELECT AVG(p.payment_installments) AS avg_installments\nFROM mart.fct_payments AS p\n"
+                   f"JOIN mart.fct_orders AS o ON o.order_id = p.order_id\nWHERE p.payment_type = 'credit_card'\n  AND {VALID}"],
        tol=0.005, depends_on=0, carry=carry(("filter", "payment_type = 'credit_card'")),
-       notes="Mean installments over the same credit_card payment rows. No metric."))
+       notes="Owner decision 8: both readings accepted. Mean installments over the same credit_card payment rows. No metric."))
 
 conv("hoi_tiep", "medium", [],
      A("năm 2018 có bao nhiêu đơn từ 3 món trở lên", order_count_sql(f"{Y2018}\n  AND o.item_count >= 3"),
@@ -359,7 +367,10 @@ conv("doi_chu_de", "medium", ["calendar_vn"],
        notes="Tết 2018 holiday scope 2018-02-14..2018-02-20; item rows of valid orders. No metric."),
      A("câu khác nhé: phân bố số kỳ trả góp của tất cả các lần thanh toán",
        "SELECT p.payment_installments, COUNT(*) AS payments\nFROM mart.fct_payments AS p\nGROUP BY p.payment_installments",
-       tol=0, notes="New topic over all payment rows; the Tết period must not be carried."))
+       acceptable=["SELECT p.payment_installments, COUNT(*) AS payments\nFROM mart.fct_payments AS p\n"
+                   f"JOIN mart.fct_orders AS o ON o.order_id = p.order_id\nWHERE {VALID}\nGROUP BY p.payment_installments"],
+       tol=0, notes="Owner decision 8: both readings accepted (all payment rows, or valid orders only). New topic over "
+                    "payment rows; the Tết period must not be carried."))
 
 conv("doi_chu_de", "medium", [],
      A("tỉ lệ giao trễ theo bang năm 2018",

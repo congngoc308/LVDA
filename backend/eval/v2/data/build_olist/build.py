@@ -40,6 +40,9 @@ SEED = 20261223
 DEV_SHARE = 0.6
 MAX_ROWS = 200
 VERSION = "v2.0"
+SPLIT_FROZEN = HERE / "split_frozen.json"   # dev/test membership frozen after the blind cross-check of dev (B)
+AGREEMENT = DATA / "crosscheck" / "olist_dev_agreement.json"
+OWNER_REVIEW = "owner-policy-2026-12-23"
 CREATED = "2026-12-23"
 
 
@@ -215,6 +218,54 @@ def best_split(items: list[dict]) -> int:
     return best[1]
 
 
+def owner_decided(it: dict) -> bool:
+    """Expectation fixed by an owner decision (BRIEF.md, 23/12/2026): marked in the turn notes."""
+    return any("Owner rule 23/12/2026" in t["notes"] or "Owner decision" in t["notes"] for t in it["turns"])
+
+
+def b_agreement(items: list[dict], schema_conn=None) -> dict[str, bool]:
+    """Second author's agreement per dev conversation after the owner decisions: every turn that disagreed in the
+    cross-check is re-checked (same expectation; for answers B's SQL result matched by the harness comparator against
+    the current gold or any acceptable reading). Turns that agreed before still agree (their gold is unchanged or only
+    gained acceptable readings)."""
+    if not AGREEMENT.exists():
+        return {}
+    sys.path.insert(0, str(DATA.parent / "harness"))
+    import compare as hcompare  # noqa: PLC0415
+
+    b_file = AGREEMENT.parent / "olist_dev_b.jsonl"
+    b_sql = {}
+    if b_file.exists():
+        for line in b_file.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                r = json.loads(line)
+                b_sql[(r["id"], r["turn"])] = r.get("sql")
+    by_id = {it["id"]: it for it in items}
+    out = {it["id"]: True for it in items if it["split"] == "dev"}
+    conn = connect()
+    for d in json.loads(AGREEMENT.read_text(encoding="utf-8"))["disagreements"]:
+        it = by_id.get(d["id"])
+        if it is None:
+            continue
+        t = it["turns"][d["turn"]]
+        ok = t["expect"] == d["b_expect"]
+        if ok and t["expect"] == "clarify":
+            ok = t["clarify_about"] == d.get("b_clarify_about")
+        if ok and t["expect"] == "answer":
+            try:
+                sql_b = d.get("b_sql") or b_sql.get((d["id"], d["turn"]))
+                if not sql_b:
+                    raise ValueError("no B sql")
+                pred = run(conn, sql_b)
+                golds = [t["gold_result"]] + [run(conn, a) for a in t["acceptable_sql"]]
+                ok = bool(hcompare.compare_any(golds, [("b", pred)], t["compare"]).get("match"))
+            except (psycopg.Error, ValueError):
+                ok = False
+        out[d["id"]] = out.get(d["id"], True) and ok
+    conn.close()
+    return out
+
+
 # ---------------------------------------------------------------- main
 TURN_ORDER = ["q", "expect", "gold_sql", "acceptable_sql", "gold_result", "compare", "expected_tables", "expected_columns",
               "expected_metric", "clarify_about", "must_include", "reference_answer", "depends_on", "carry", "notes"]
@@ -260,13 +311,25 @@ def main() -> None:
                 t["reference_answer"] = auto_reference(res)
     conn.close()
 
-    chosen_seed = best_split(items)
+    if SPLIT_FROZEN.exists():
+        frozen = json.loads(SPLIT_FROZEN.read_text(encoding="utf-8"))
+        missing = [it["id"] for it in items if it["id"] not in frozen]
+        if missing:
+            raise SystemExit(f"items not in the frozen split: {missing}")
+        for it in items:
+            it["split"] = frozen[it["id"]]
+        chosen_seed = json.loads((DATA / "manifest.json").read_text(encoding="utf-8"))["olist"]["split_seed"]
+    else:
+        chosen_seed = best_split(items)
+    b_agree = b_agreement(items, schema_conn=None)
     out = {"dev": [], "test": []}
     for it in items:
         conv = {"id": it["id"], "db_id": 1, "split": it["split"], "category": it["category"],
                 "difficulty": it["difficulty"], "tags": it["tags"], "persona": it["persona"],
                 "turns": [{k: t.get(k) for k in TURN_ORDER} for t in it["turns"]],
-                "provenance": {"author": "agent:eval-olist", "gold_sql_b_agrees": None, "reviewed_by": None,
+                "provenance": {"author": "agent:eval-olist",
+                               "gold_sql_b_agrees": b_agree.get(it["id"]) if it["split"] == "dev" else None,
+                               "reviewed_by": OWNER_REVIEW if owner_decided(it) else None,
                                "created_at": CREATED, "version": VERSION}}
         out[it["split"]].append(conv)
 
@@ -285,7 +348,8 @@ def main() -> None:
                          "split_seed": chosen_seed, "files": files}
     mpath.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    print(f"split seed {chosen_seed}")
+    print(f"split seed {chosen_seed} ({'frozen' if SPLIT_FROZEN.exists() else 'searched'})")
+    print("dev conversations where B disagrees after the owner decisions:", sorted(k for k, v in b_agree.items() if not v))
     print(json.dumps(files, indent=2))
     print(f"{len(problems)} problems")
     for p in problems:
