@@ -26,7 +26,8 @@ import sqlmeta  # noqa: E402
 
 DATA = HERE.parent
 SEED = 20261223
-TEST_SHARE = 0.4
+TEST_SHARE = 0.35
+SPLIT_TRIALS = 20000
 VERSION = "v2.0"
 CREATED = "2026-12-23"
 TURN_KEYS = ["q", "expect", "gold_sql", "acceptable_sql", "gold_result", "compare", "expected_tables", "expected_columns",
@@ -87,31 +88,39 @@ def build_conversation(spec: dict) -> dict:
 
 
 def split(convs: list[dict]) -> None:
-    """Seeded, pattern-stratified: each pattern gets ≥ round(40 %) of its conversations in test (at least 1), and dev
-    keeps at least 1; then test is filled to 40 % in seeded order."""
+    """Seeded, pattern-stratified split. Among SPLIT_TRIALS seeded random splits with exactly round(TEST_SHARE · n)
+    conversations in test, keep those where every pattern has ≥ 1 test conversation and ≥ 1 dev conversation (≥ 2 in dev
+    when the pattern has ≥ 4), then pick the one whose per-pattern and per-expect test shares are closest to TEST_SHARE.
+    Same SEED, same split."""
     rng = random.Random(SEED)
-    order = list(range(len(convs)))
-    rng.shuffle(order)
-    have = {p: [i for i in order if p in convs[i]["patterns"]] for p in PATTERNS}
-    target = round(TEST_SHARE * len(convs))
-    test: set[int] = set()
-    for p in sorted(PATTERNS, key=lambda p: len(have[p])):
-        need = max(1, round(TEST_SHARE * len(have[p])))
-        for i in have[p]:
-            if sum(1 for j in have[p] if j in test) >= need:
+    n = len(convs)
+    target = round(TEST_SHARE * n)
+    have = {p: [i for i in range(n) if p in convs[i]["patterns"]] for p in PATTERNS}
+    exp_of = [Counter(t["expect"] for t in c["turns"]) for c in convs]
+    exp_total = sum(exp_of, Counter())
+    best, best_cost = None, None
+    for _ in range(SPLIT_TRIALS):
+        order = list(range(n))
+        rng.shuffle(order)
+        test = set(order[:target])
+        ok, cost = True, 0.0
+        for p, idx in have.items():
+            k = sum(1 for i in idx if i in test)
+            if k < 1 or len(idx) - k < (2 if len(idx) >= 4 else 1):
+                ok = False
                 break
-            if i not in test and sum(1 for j in have[p] if j not in test) > 1:
-                test.add(i)
-    for i in order:
-        if len(test) >= target:
-            break
-        test.add(i)
+            cost += (k / len(idx) - TEST_SHARE) ** 2 * len(idx)
+        if not ok:
+            continue
+        for e, tot in exp_total.items():
+            k = sum(exp_of[i][e] for i in test)
+            cost += (k / tot - TEST_SHARE) ** 2 * tot / 10
+        if best_cost is None or cost < best_cost:
+            best, best_cost = test, cost
+    if best is None:
+        raise ValueError("no split satisfies the coverage constraints")
     for i, c in enumerate(convs):
-        c["split"] = "test" if i in test else "dev"
-    for p in PATTERNS:
-        sides = Counter(convs[i]["split"] for i in have[p])
-        if not sides["dev"] or not sides["test"]:
-            raise ValueError(f"pattern {p} not covered by both splits: {dict(sides)}")
+        c["split"] = "test" if i in best else "dev"
 
 
 def write(convs: list[dict]) -> dict:

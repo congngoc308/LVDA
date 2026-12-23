@@ -4,8 +4,10 @@ A turn is either a dict built with A/CL/TX/RF (specs.py) or a function of R, the
 same conversation (R[i] = {"columns", "rows"}): referents such as "cái thứ 2", "bang đó", "tháng ấy" are read from the
 gold result they point to, so the gold SQL of the later turn names exactly the value the earlier gold returned.
 
-Relative time resolves against the warehouse's latest data date, 2018-08-29 (lvda.rag.m0.anchor_now(1)):
-"tháng này" = 8/2018, "tháng trước" = 7/2018, "quý trước" = quý 2/2018, "năm nay" = 2018, "năm ngoái" = 2017.
+Relative time ("tháng này", "tháng trước", "năm nay", "quý trước") is read against the real current date, as the owner
+decided on 23/12/2026: Olist has data only from 10/2016 to 2018-08-29, so those periods have no data and the right turn is
+`clarify` (time) stating the data range; the user's reply is an `answer` turn on the period they chose. Relative phrases
+anchored in the conversation ("tháng trước đó" after the user picked 8/2018) resolve against the conversation.
 """
 
 from __future__ import annotations
@@ -427,15 +429,21 @@ CONVERSATIONS = [
         A("SP với RJ, theo doanh thu gộp", M("gmv", Y(2017), [states("SP", "RJ")], dim="customer_state"), dep=2,
           carry=["period", "dimension"], pat=["clarify_reply"]),
     ]),
-    # 26 ─ relative time on the data anchor
-    C(26, "hoi_tiep", "medium", ["relative_time"], [
-        A("doanh thu gộp tháng này", M("gmv", Mo(2018, 8)),
-          notes=f"Mốc thời gian là ngày dữ liệu mới nhất {ANCHOR}: 'tháng này' = 8/2018 (dữ liệu tới 29/08)."),
-        A("so với tháng trước thì sao", M("gmv", [Mo(2018, 7), Mo(2018, 8)], dim="month"), dep=0, carry=["metric"],
-          acc=[wide(M("gmv", Mo(2018, 7)), M("gmv", Mo(2018, 8)))], pat=["compare_previous"],
-          notes="'tháng trước' = 7/2018."),
-        A("còn quý trước", M("gmv", Q(2018, 2)), dep=0, carry=["metric"], pat=["ellipsis", "change_period"],
-          notes="'quý trước' = quý 2/2018 (mốc 29/08/2018 thuộc quý 3)."),
+    # 26 ─ relative time with no data → ask back; the reply fixes the period; later relative phrase asked back again
+    C(26, "mo_ho", "medium", ["relative_time"], [
+        CL("doanh thu gộp tháng này", "time",
+           notes=f"Owner decision 23/12: 'tháng này' tính theo ngày thật (12/2026) không có dữ liệu (Olist dừng {ANCHOR}). Hỏi lại, nói rõ khoảng dữ liệu, gợi ý tháng 8/2018; không tự trả lời theo ngày dữ liệu cuối.",
+           ref="Dữ liệu Olist chỉ có từ 10/2016 đến 29/08/2018 nên tháng này không có số. Bạn muốn xem tháng 8/2018 (tháng gần nhất có dữ liệu) hay một tháng khác?"),
+        A("ừ lấy tháng 8/2018", M("gmv", Mo(2018, 8)), dep=0, carry=[("metric", "gmv")], pat=["clarify_reply"],
+          notes="Trả lời câu hỏi lại của lượt 0: chỉ số gmv từ lượt 0, kỳ người dùng chọn = 8/2018 (tháng chưa trọn, dữ liệu tới 29/08)."),
+        A("so với tháng trước đó thì sao", M("gmv", [Mo(2018, 7), Mo(2018, 8)], dim="month"), dep=1, carry=["metric"],
+          acc=[wide(M("gmv", Mo(2018, 7)), M("gmv", Mo(2018, 8)))], pat=["compare_previous", "coreference"],
+          notes="'tháng trước đó' = tháng trước tháng vừa chọn (7/2018), neo theo hội thoại chứ không theo ngày thật."),
+        CL("thế còn quý trước", "time", dep=2,
+           notes="'quý trước' theo ngày thật (quý 3/2026) không có dữ liệu; có thể hiểu là quý 2/2018 (trước tháng đang xem) nhưng hai cách hiểu khác hẳn nhau: hỏi lại, gợi ý quý 2/2018.",
+           ref="Quý trước (theo hôm nay) không có dữ liệu; dữ liệu dừng 29/08/2018. Bạn muốn xem quý 2/2018 phải không?"),
+        A("đúng rồi, quý 2/2018", M("gmv", Q(2018, 2)), dep=3, carry=[("metric", "gmv")], pat=["clarify_reply"],
+          notes="Trả lời câu hỏi lại của lượt 3: giữ chỉ số gmv của cuộc hội thoại, kỳ quý 2/2018."),
     ]),
     # 27 ─ topic switch and return to an earlier dimension
     C(27, "doi_chu_de", "medium", [], [
@@ -708,13 +716,14 @@ CONVERSATIONS = [
           carry=["metric", "dimension"], pat=["compare_previous", "result_op"]),
     ]),
     # 50 ─ refusal in the middle; "năm đó" must still resolve to turn 1
-    C(50, "thieu_du_lieu", "medium", [], [
+    C(50, "thieu_du_lieu", "medium", [], [  # measure missing → ask back
         A("doanh thu gộp năm 2018", M("gmv", Y(2018))),
-        RF("lợi nhuận năm đó bao nhiêu", dep=0, pat=["topic_switch", "coreference"],
-           notes="Warehouse không có giá vốn hay chi phí: không tính được lợi nhuận. Từ chối, nói rõ lý do, không chạy SQL.",
-           ref="Warehouse không có dữ liệu giá vốn hay chi phí nên không tính được lợi nhuận năm 2018; có thể xem doanh thu gộp hoặc doanh thu hàng hóa."),
-        A("thế thì cho mình doanh thu hàng hóa năm đó", M("product_revenue", Y(2018)), dep=0, carry=["period"],
-          pat=["coreference", "change_metric"], notes="'năm đó' = 2018 (lượt 0), qua một lượt bị từ chối."),
+        CL("lợi nhuận năm đó bao nhiêu", "scope", dep=0, pat=["topic_switch", "coreference"],
+           notes="Owner decision 23/12: warehouse không có giá vốn hay chi phí nên không đáp ứng được; hỏi lại, nói rõ dữ liệu có gì và gợi ý chỉ số thay thế, không chạy SQL.",
+           ref="Warehouse không có giá vốn hay chi phí nên không tính được lợi nhuận năm 2018. Bạn muốn xem doanh thu gộp hay doanh thu hàng hóa (không gồm phí vận chuyển) năm 2018?"),
+        A("thế thì cho mình doanh thu hàng hóa năm đó", M("product_revenue", Y(2018)), dep=1, carry=["period"],
+          pat=["clarify_reply", "coreference", "change_metric"],
+          notes="Trả lời câu hỏi lại của lượt 1; 'năm đó' = 2018 (lượt 0)."),
     ]),
     # 51 ─ "quý thứ 3 so với quý thứ 2"
     C(51, "hoi_tiep", "easy", [], [
@@ -803,5 +812,57 @@ CONVERSATIONS = [
           notes="Sau reset dùng lại định nghĩa chuẩn (loại canceled/unavailable)."),
         A("theo bang", M("order_count", Y(2017), dim="customer_state"), dep=2, carry=["metric", "period"],
           drop=[("filter", "order_status = 'delivered'")], pat=["drill_down", "reset"]),
+    ]),
+    # 58 ─ relative periods with no data: ask back twice, replies fix the periods
+    C(58, "mo_ho", "medium", ["relative_time"], [
+        CL("số đơn hàng năm nay", "time",
+           notes=f"'năm nay' = 2026 theo ngày thật, không có dữ liệu (Olist dừng {ANCHOR}): hỏi lại, nêu khoảng dữ liệu, gợi ý 2018.",
+           ref="Dữ liệu chỉ có từ 10/2016 đến 29/08/2018 nên năm nay không có số. Bạn muốn xem năm 2018 (tới 29/08) hay năm 2017?"),
+        A("lấy năm gần nhất có dữ liệu", M("order_count", Y(2018)), dep=0, carry=[("metric", "order_count")],
+          pat=["clarify_reply"], notes="Năm gần nhất có dữ liệu = 2018 (chưa trọn năm)."),
+        A("so với năm trước đó", M("order_count", [Y(2017), Y(2018)], dim="year"), dep=1, carry=["metric"],
+          acc=[wide(M("order_count", Y(2017)), M("order_count", Y(2018)))], pat=["compare_previous", "coreference"],
+          notes="'năm trước đó' = năm trước năm vừa chọn = 2017."),
+        CL("tháng trước thì bao nhiêu đơn", "time", dep=2,
+           notes="'tháng trước' theo ngày thật (11/2026) không có dữ liệu: hỏi lại, gợi ý 7/2018 hoặc 8/2018.",
+           ref="Tháng trước (theo hôm nay) không có dữ liệu; dữ liệu dừng 29/08/2018. Bạn muốn xem tháng 7/2018 hay tháng 8/2018?"),
+        A("ý mình là tháng 7/2018", M("order_count", Mo(2018, 7)), dep=3, carry=[("metric", "order_count")],
+          drop=[("period", Y(2017).slot)], pat=["clarify_reply"],
+          notes="Trả lời câu hỏi lại của lượt 3: số đơn (chỉ số của hội thoại), tháng 7/2018."),
+    ]),
+    # 59 ─ "2 tháng gần đây" with no data → ask back; reply with two months
+    C(59, "mo_ho", "medium", ["relative_time"], [
+        CL("doanh thu gộp 2 tháng gần đây thế nào", "time",
+           notes="Theo ngày thật (10–12/2026) không có dữ liệu; Olist dừng 29/08/2018. Hỏi lại, gợi ý 7 và 8/2018.",
+           ref="Hai tháng gần đây không có dữ liệu: dữ liệu chỉ có từ 10/2016 đến 29/08/2018. Bạn muốn xem tháng 7 và tháng 8/2018 không?"),
+        A("ừ lấy tháng 7 và 8/2018", M("gmv", [Mo(2018, 7), Mo(2018, 8)], dim="month"), dep=0, carry=[("metric", "gmv")],
+          acc=[wide(M("gmv", Mo(2018, 7)), M("gmv", Mo(2018, 8)))], pat=["clarify_reply"],
+          notes="Trả lời câu hỏi lại: hai tháng người dùng chọn, mỗi tháng một dòng."),
+        A("tháng nào cao hơn", M("gmv", [Mo(2018, 7), Mo(2018, 8)], dim="month", top=1), dep=1,
+          carry=["metric", "period", "dimension"], pat=["result_op"]),
+    ]),
+    # 60 ─ "năm qua" with no data → reply with a year, then keep working on it
+    C(60, "mo_ho", "medium", ["relative_time"], [
+        CL("số khách hàng năm qua theo bang", "time",
+           notes="'năm qua' tính tới hôm nay không có dữ liệu; hỏi lại, nêu khoảng dữ liệu 10/2016–29/08/2018, gợi ý 2017 (năm trọn gần nhất).",
+           ref="Năm qua không có dữ liệu; dữ liệu chỉ có từ 10/2016 đến 29/08/2018. Bạn muốn xem năm 2017 hay 2018 (tới 29/08)?"),
+        A("2017", M("customer_count", Y(2017), dim="customer_state"), dep=0,
+          carry=[("metric", "customer_count"), ("dimension", "customer_state")], pat=["clarify_reply", "ellipsis"],
+          notes="Câu trả lời một chữ cho câu hỏi lại: giữ chỉ số và chiều của lượt 0, kỳ 2017."),
+        A("top 3 thôi", M("customer_count", Y(2017), dim="customer_state", top=3), dep=1,
+          carry=["metric", "period", "dimension"], pat=["result_op"]),
+        A("còn 2018 thì sao", M("customer_count", Y(2018), dim="customer_state", top=3), dep=2,
+          carry=["metric", "dimension", "limit"], drop=[("period", Y(2017).slot)], pat=["ellipsis", "change_period"]),
+    ]),
+    # 61 ─ the user ignores the clarifying question and asks something else: the pending question must be dropped
+    C(61, "mo_ho", "medium", ["relative_time"], [
+        CL("tỉ lệ giao trễ quý này", "time",
+           notes="'quý này' (quý 4/2026) không có dữ liệu: hỏi lại, gợi ý quý 3/2018 (chưa trọn) hoặc quý 2/2018.",
+           ref="Quý này không có dữ liệu; dữ liệu dừng 29/08/2018. Bạn muốn xem quý 2/2018 hay quý 3/2018 (tới 29/08)?"),
+        A("thôi khỏi, cho mình số người bán có đơn năm 2017", M("seller_count", Y(2017)),
+          drop=[("metric", "late_delivery_rate")], pat=["topic_switch"],
+          notes="Người dùng bỏ câu hỏi lại và hỏi câu mới tự đủ: không ghép với câu chờ (tỉ lệ giao trễ)."),
+        A("theo bang người bán", M("seller_count", Y(2017), dim="seller_state"), dep=1, carry=["metric", "period"],
+          pat=["drill_down", "ellipsis"]),
     ]),
 ]

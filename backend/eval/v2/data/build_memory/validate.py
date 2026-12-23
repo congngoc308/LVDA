@@ -177,10 +177,12 @@ def compiler_check(items: list) -> tuple[int, int, list[str]]:
     for wt, t, res in items:
         s = t["slots"]
         m = s.get("metric")
-        if m not in ms or isinstance(s.get("period"), list) or s.get("sort") == "asc" or "offset" in s or "threshold" in s:
+        if not isinstance(m, str) or m not in ms or isinstance(s.get("period"), list) or s.get("sort") == "asc" or "offset" in s or "threshold" in s:
             continue
         if s.get("dimension") not in COMPILER_DIMS:
             continue
+        if "CROSS JOIN" in t["gold_sql"] or "FULL JOIN" in t["gold_sql"] or " OVER (" in t["gold_sql"] or (s.get("dimension") == "month" and s.get("limit")):
+            continue  # composite queries (share, difference) and month top-N have no compiler equivalent
         extra, ok = [], True
         for f in s.get("filters") or []:
             mm = re.fullmatch(r"(\w+) = '([^']+)'", f)

@@ -184,7 +184,9 @@ the delta, and every prompt is assembled by one function under a token budget. M
   },
   "active": 3,                              // frame the next elliptical question applies to
   "constraints": [{"filter": {"col": "…customer_state", "op": "=", "value": "SP"}, "since": 1, "text": "chỉ xét bang SP"}],
-  "pending": {"about": "time", "question": "…", "options": ["quý 2/2018", "…"], "turn": 5},   // open clarifying question
+  "pending": {"about": "time", "reason": "no_data_for_period", "question": "…", "turn": 5,  // open clarifying question
+              "options": [{"id": "p1", "label": "tháng 8/2018", "period": {"start": "2018-08-01", "end": "2018-09-01"}}],
+              "partial_frame": {"metric": "gmv", "dimension": null, "filters": []}},
   "summary": {"upto": 6, "frames": [1, 2], "notes": ["user switched from 2017 to 2018 at turn 4"]}
 }
 ```
@@ -247,12 +249,30 @@ regexes listed in 1.5.1.
 Period roll-ups keep the metric's own aggregation (e.g. distinct customers over a half-year are recounted, never summed
 from monthly counts); the frame records periods, the SQL is regenerated.
 
-### 2.4 Replies to a clarifying question
+### 2.4 Asking back, and replies to a clarifying question
 
-When the system asks back (time, metric, entity, measure, turn choice) it stores `pending = {about, question, options,
-partial frame, turn}`. On the next turn the resolver receives `pending` first. A reply that fills the missing slot
-(button or free text) becomes `relation=clarify_reply` and the partial frame is completed and run; a reply that is a new
-question clears `pending`. Buttons send the option id, so the common case needs no LLM.
+Owner decision (23/12/2026, BRIEF.md): **when the warehouse cannot satisfy what the question needs, ask the user back.**
+On Olist (data 10/2016 – 2018-08-29) "tháng này", "tháng trước", "năm qua", "2 tháng gần đây" are read against the real
+date, have no data, and must not be answered from the last data date; a missing measure (profit) is asked back too.
+
+When to ask back is decided structurally after the frame is built, not from words: the resolved period does not
+intersect the data range of the metric's time column (`profile.data_range`), a required slot is empty (no metric, no
+resolvable period), a requested measure has no catalog metric or column, or the resolver returns `clarify` because two
+readings differ materially. The ask-back states what exists (data range, available measures) and offers options as
+buttons, each carrying the slot value it would set.
+
+The system then stores `pending = {about, reason, question, options[{id, label, slot value}], partial_frame, turn}`
+(2.1). On the next turn:
+
+1. a button press sends the option id: code completes `partial_frame` with the option's value and runs it (0 LLM);
+2. free text goes to the resolver with `pending` placed first in its context; a reply that fills the missing slot
+   ("ừ lấy tháng 8/2018", "2017", "doanh thu hàng hóa") returns `relation=clarify_reply` and ops on `partial_frame`;
+3. a self-contained new question returns `relation=new`: `pending` is cleared and logged as `pending_dropped` (the
+   pending metric must not leak into the new question);
+4. `pending` lives for one turn; later turns resolve against the frames as usual.
+
+Relative phrases anchored in the conversation ("tháng trước đó" once the user chose 8/2018) are resolved against the
+active frame's period, not the real date.
 
 ### 2.5 One context-assembly function with budgets
 
@@ -287,7 +307,7 @@ One `memory` event per turn in `logs/trace.jsonl` and `qa_runs.interpretation.me
  "tokens_out": 95, "context": {"instructions": 540, "frames": 260, "constraints": 0, "pending": 0, "question": 14}},
  "relation": "refine", "target": 3, "ops": […], "frame": {…},
  "inherited": ["metric", "period", "filter:customer_state"], "overridden": ["dimension"], "dropped": ["filter:category"],
- "constraints": […], "pending": null, "clarified": false}
+ "constraints": […], "pending": null, "asked_back": {"reason": null}, "pending_used": false, "pending_dropped": false}
 ```
 
 The eval harness reads `frame`, `inherited`, `dropped` directly: no parsing of answer text.
@@ -303,7 +323,8 @@ All per run; 3 runs per configuration, mean with 95 % CI; paired comparison betw
 4. **Carry accuracy**: share of `carry` slots present with the right value in the system's structured interpretation.
 5. **False-carry rate**: slots present in the interpretation that are neither in the turn's expected `slots` nor carried;
    reported separately for `drop` items (a slot that must be gone after a topic switch, reset or removal).
-6. **Behaviour accuracy** per turn (answer / clarify / text / refuse) from structured fields; clarify-reply success.
+6. **Behaviour accuracy** per turn (answer / clarify / text / refuse) from structured fields; false clarifications
+   (asking back on an answerable turn); clarify-reply success (EX of the reply turn against the period/measure chosen).
 7. **Conversation success rate**: all turns of a conversation correct (EX for data turns, behaviour + `must_include` for
    the others).
 8. **Latency of follow-up turns vs fresh turns** (p50/p95), and resolver calls, resolver tokens and JEV calls per turn.
@@ -324,9 +345,10 @@ Olist single-turn set for regressions, before the owner-approved run on `memory_
 
 ## 4. Decisions for the owner
 
-1. **Stale relative time.** On Olist the anchor is the latest data date (29/08/2018); "tháng trước" = 7/2018. Today
-   `_stale_relative` asks back because the data is > 45 days old. The memory set expects an answer on that anchor (SCHEMA.md);
-   a clarify on those 6 turns (tag `relative_time`) counts as wrong unless the owner prefers the ask-back.
+1. **Stale relative time — decided 23/12 (BRIEF.md).** Ask back with the data range and options; do not answer from the
+   last data date. The memory set encodes it: 13 `clarify` turns (9 dev, 4 test), 12 of them followed by a
+   `clarify_reply` answer turn, plus one conversation where the user ignores the question (mem-0061). Today's
+   `graph._stale_relative` already asks back in the simple case; the lean design moves the check onto the frame (2.4).
 2. **Dropping one-off filters on a self-contained new question** (rule 2.3, row "new"): the current resolver prompt says
    the same; the dataset encodes it (`drop`). Confirm.
 3. **Explicit user override of a metric definition** ("từ giờ chỉ tính đơn đã giao" for order counts): the set expects the

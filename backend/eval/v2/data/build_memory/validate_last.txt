@@ -1,0 +1,27 @@
+conversations: {'dev': 40, 'test': 21} turns: {'dev': 172, 'test': 90}
+expect: {'dev': {'answer': 158, 'clarify': 9, 'text': 5}, 'test': {'answer': 83, 'clarify': 4, 'text': 3}}
+pattern              dev conv dev turns test conv test turns
+ellipsis                   25        31        12         14
+change_period              12        13         7          7
+change_filter               7         7         3          3
+change_dimension            2         3         2          2
+change_metric              17        23         8         13
+add_filter                  5         5         2          2
+remove_filter               2         2         2          2
+drill_down                 20        22         8         11
+roll_up                     4         4         2          3
+result_op                  20        22         9         10
+compare_previous           11        12         6          6
+correction                  3         4         2          3
+topic_switch                7         8         4          4
+topic_return                4         4         3          4
+coreference                16        22        10         19
+persist_constraint          5        19         2          5
+drop_after_switch           3         3         2          2
+reset                       3         6         1          2
+long_range                  3         6         2          5
+clarify_reply               7         9         3          3
+text_followup               3         7         3          5
+noisy                       6        17         3          7
+compiler cross-check: 163/163 plain canonical turns agree
+OK

@@ -44,8 +44,14 @@ gold in long format (one row per period), with the wide format (one row, one col
 - No fan-out (V05): a filter on a child table of an order-level measure (category on reviews or order counts, payment type
   on GMV) is an `EXISTS` subquery, never a multiplying join (tag `fan_out_trap`).
 - Category groups use `COALESCE(i.category, 'unknown')`; full category breakdowns accept the variant without COALESCE.
-- Relative time resolves on the warehouse's latest data date, **2018-08-29** (`m0.anchor_now(1)`): "tháng này" = 8/2018,
-  "tháng trước" = 7/2018, "quý trước" = quý 2/2018. Resolved dates are in each turn's `notes` (tag `relative_time`).
+- **Unsatisfiable questions are asked back** (owner decision 23/12/2026, BRIEF.md). Relative periods read against the real
+  current date ("tháng này", "tháng trước", "năm nay", "năm qua", "quý này", "2 tháng gần đây") have no Olist data
+  (10/2016 – 2018-08-29), so those turns are `expect: clarify`, `clarify_about: time`, with a reference answer that states
+  the data range and offers periods; a measure the warehouse does not have (profit) is `clarify`, `scope`. The user's reply
+  on the next turn is an `answer` turn on the period/measure they chose (`clarify_reply`). Relative phrases anchored in
+  the conversation ("tháng trước đó" after the user picked 8/2018, "năm trước đó") resolve against the conversation.
+  One conversation (mem-0061) has the user ignore the clarifying question and ask something new: the pending question
+  must be dropped, not merged.
 - A self-contained new question (own metric and own period) does not inherit one-off filters of the previous topic; a
   scope set with "từ giờ…/các câu sau…/from now on…" persists until removed or reset (both written into `drop`/`carry`).
 - A user's explicit override of a definition ("từ giờ chỉ tính đơn đã giao" for order counts) wins over the definition
@@ -76,9 +82,44 @@ gold in long format (one row per period), with the wide format (one row, one col
 | `noisy` | no diacritics, typos, slang, English or mixed language (conversation tags say which) |
 
 Categories used: `hoi_tiep` (follow-ups), `sua_y` (corrections), `doi_chu_de` (topic changes and resets), `mo_ho`
-(clarifications), `thieu_du_lieu` (a refusal mid-conversation).
+(clarifications and replies to them), `thieu_du_lieu` (a measure the warehouse lacks, asked back mid-conversation).
 
-COVERAGE_TABLE
+## Size and coverage
+
+| Split | Conversations | Turns | answer | clarify | text |
+|---|---|---|---|---|---|
+| dev | 40 | 172 | 158 | 9 | 5 |
+| test (sealed) | 21 | 90 | 83 | 4 | 3 |
+
+3–12 turns per conversation (5 long ones of 8–12 turns). Split: seeded (`SEED = 20261223`) search over 20,000 random splits with 35 % of conversations in test, keeping the split whose per-pattern and per-expect shares are closest to 35 % while every pattern has at least one test and one dev conversation (two in dev when it has four or more).
+
+Patterns × counts (a turn counts once for every pattern it lists):
+
+| Pattern | dev conversations | dev turns | test conversations | test turns |
+|---|---|---|---|---|
+| `ellipsis` | 25 | 31 | 12 | 14 |
+| `change_period` | 12 | 13 | 7 | 7 |
+| `change_filter` | 7 | 7 | 3 | 3 |
+| `change_dimension` | 2 | 3 | 2 | 2 |
+| `change_metric` | 17 | 23 | 8 | 13 |
+| `add_filter` | 5 | 5 | 2 | 2 |
+| `remove_filter` | 2 | 2 | 2 | 2 |
+| `drill_down` | 20 | 22 | 8 | 11 |
+| `roll_up` | 4 | 4 | 2 | 3 |
+| `result_op` | 20 | 22 | 9 | 10 |
+| `compare_previous` | 11 | 12 | 6 | 6 |
+| `correction` | 3 | 4 | 2 | 3 |
+| `topic_switch` | 7 | 8 | 4 | 4 |
+| `topic_return` | 4 | 4 | 3 | 4 |
+| `coreference` | 16 | 22 | 10 | 19 |
+| `persist_constraint` | 5 | 19 | 2 | 5 |
+| `drop_after_switch` | 3 | 3 | 2 | 2 |
+| `reset` | 3 | 6 | 1 | 2 |
+| `long_range` | 3 | 6 | 2 | 5 |
+| `clarify_reply` | 7 | 9 | 3 | 3 |
+| `text_followup` | 3 | 7 | 3 | 5 |
+| `noisy` | 6 | 17 | 3 | 7 |
+
 
 ## Memory metrics (computed by the harness)
 
@@ -98,7 +139,10 @@ once the lean design lands, `interpretation` fields today).
 5. **False-carry rate**: share of `drop` items still present in the interpretation (topic switch, reset, removed or
    corrected value); also the share of answer turns whose interpretation holds any filter not in `slots.filters`.
 6. **Behaviour accuracy** on `clarify`, `text`, `refuse` turns (from structured fields, never from answer text) and
-   `must_include` hit rate on text turns; **clarify-reply success** = EX on `clarify_reply` turns.
+   `must_include` hit rate on text turns. **Clarify-reply success** = EX on `clarify_reply` turns, reported separately
+   for replies that follow a turn where the system did ask back (the reply must be resolved against the pending
+   question) and where it did not; a reply turn that answers the question without the period/measure the user chose
+   is a carry failure. Asking back on an answerable turn counts as a false clarification, reported with false refusals.
 7. **Conversation success rate**: share of conversations where every turn is correct (EX for answer turns, behaviour
    plus `must_include` for the others).
 8. **Latency of follow-up vs fresh turns**: p50/p95 end-to-end latency of turns with `depends_on` set vs turns without,
@@ -112,7 +156,9 @@ Report each with the 95 % CI over 3 runs per configuration; compare versions wit
 - One author: `gold_sql_b_agrees` and `reviewed_by` are `null`. The validator cross-checks gold against LVDA's
   deterministic metric compiler on the plain canonical turns (count printed by `validate.py`); a second independent
   author is still needed per the brief.
-- Relative-time turns (tag `relative_time`) expect an answer on the 2018-08-29 anchor; today LVDA asks back because the
-  data is stale (`graph._stale_relative`). The owner decides which behaviour is right.
-- `expect: clarify` is used only where two readings differ materially or a required slot is missing (no metric, no
-  period, "2 bang đó" with no two states named).
+- Every evaluation run on this set must have learning from traffic off (`LVDA_ABLATE=@eval_hygiene`, branch
+  `ablation-switches`): T1 exemplars, learned time phrases and in-process memos would otherwise let earlier turns or runs
+  leak into later ones.
+- `expect: clarify` is used where the warehouse cannot satisfy the question (no data for the period, missing measure),
+  where a required slot is missing (no metric, vague period, "2 bang đó" with no two states named), or where two readings
+  differ materially ("quý trước" after the user chose 8/2018).
