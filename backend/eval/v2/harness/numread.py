@@ -37,10 +37,11 @@ NUM = re.compile(
 class Num:
     text: str
     values: list[float]  # candidate readings (Vietnamese first)
-    tol: float  # absolute tolerance from the written precision
+    tol: float  # absolute tolerance of the first reading, from the written precision
     percent: bool
     start: int
     low_info: bool = False  # small integers (ranks, counts of listed items, turn numbers) are not scored
+    tols: list[float] = field(default_factory=list)  # tolerance of each reading
     support: str | None = None
     via: str | None = None
 
@@ -99,6 +100,7 @@ def read_numbers(text: str) -> list[Num]:
         tol = 0.5 * (10 ** -dec) * mult
         pct = bool(m.group("pct"))
         n = Num(m.group(0).strip(), vals, tol, pct, m.start())
+        n.tols = [0.5 * (10 ** -d) * mult for _, d in readings]
         n.low_info = (not pct and mult == 1.0 and dec == 0 and abs(vals[0]) <= 12)
         out.append(n)
     return out
@@ -171,15 +173,15 @@ def check_numbers(text: str, ev: Evidence) -> list[Num]:
     nums = read_numbers(text)
     cells, derived, echo = sorted(ev.cells), sorted(ev.derived), sorted(ev.echo)
     for n in nums:
-        for x in n.values:
-            cands = [(x, n.tol)] + ([(x / 100, n.tol / 100)] if n.percent else [])
+        for x, tol in zip(n.values, n.tols or [n.tol] * len(n.values), strict=False):
+            cands = [(x, tol)] + ([(x / 100, tol / 100)] if n.percent else [])
             if any(_has_close(cells, c, t, 0.005) for c, t in cands):
                 n.support, n.via = "table", n.text
                 break
             if any(_has_close(derived, c, t, 0.01) for c, t in cands):
                 n.support, n.via = "derived", n.text
                 break
-            if _has_close(echo, x, n.tol, 0.0):
+            if _has_close(echo, x, tol, 0.0):
                 n.support, n.via = "echo", n.text
                 break
     return nums

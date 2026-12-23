@@ -227,7 +227,7 @@ def compare_tables(gold: dict | None, pred: dict | None, opts: dict | None = Non
 
     if search(0, {}, set()):
         a = state["found"]
-        scaled = {gcols[j]: a[j][1] for j in a if a[j][1] != 1.0}
+        scaled = {gcols[j]: round(1 / a[j][1], 6) for j in a if a[j][1] != 1.0}  # predicted value / gold value
         return {"match": True, "reason": "match", **info, "mapping": {gcols[j]: pcols[a[j][0]] for j in a},
                 **({"scaled": scaled} if scaled else {}), "col_recall": 1.0, "row_recall": 1.0}
     reason = "values"
