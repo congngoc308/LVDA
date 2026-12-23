@@ -1,0 +1,82 @@
+{
+  "retail": {
+    "db_id": 2,
+    "db_name": "Bán lẻ đa kênh (500 bảng)",
+    "version": "v2.0",
+    "author": "agent:eval-retail",
+    "created_at": "2026-12-23",
+    "seed": 20261223,
+    "test_fraction": 0.4,
+    "data_range": [
+      "2025-01-01",
+      "2025-01-23"
+    ],
+    "relative_time": "real current date (owner decision 23/12/2026; 2026-12-23 at authoring)",
+    "builder": "backend/eval/v2/data/build_retail/build.py",
+    "files": {
+      "retail_dev.jsonl": {
+        "sha256": "c7f0e1c8608530870b6de1011de7f6c33cba0674910db763dce8daa4f5856316",
+        "conversations": 68,
+        "turns": 75
+      },
+      "retail_test.jsonl": {
+        "sha256": "fbf74a7aa7ff586fb1fea7336aeb54643834c3a03fe93f31c73a97de56d2fa01",
+        "conversations": 45,
+        "turns": 49
+      }
+    }
+  },
+  "olist": {
+    "author": "agent:eval-olist",
+    "db_id": 1,
+    "version": "v2.0",
+    "created_at": "2026-12-23",
+    "relative_time_reference": "2026-12-23",
+    "data_last_day": "2018-08-29",
+    "split_seed": 20261291,
+    "files": {
+      "olist_dev.jsonl": {
+        "sha256": "0daefa62b8b07785d204af6b808a2c2bee388226156e9bcb2c91ab27aa42d514",
+        "conversations": 169,
+        "turns": 194
+      },
+      "olist_test.jsonl": {
+        "sha256": "2f20a8b255446d7625fa7abde942520a6046009a19260699f8f4316bad274cab",
+        "conversations": 100,
+        "turns": 115
+      }
+    }
+  },
+  "memory": {
+    "author": "agent:eval-memory",
+    "version": "v2.0",
+    "created_at": "2026-12-23",
+    "seed": 20261223,
+    "db_id": 1,
+    "builder": "build_memory/build.py",
+    "files": {
+      "memory_dev.jsonl": {
+        "sha256": "c62688967609788ea7c70ee8c990bb8f65fff6d95394098bf201d4e8bb3cbd16",
+        "conversations": 40,
+        "turns": 157,
+        "by_expect": {
+          "answer": 145,
+          "clarify": 8,
+          "text": 4
+        },
+        "sealed": false
+      },
+      "memory_test.jsonl": {
+        "sha256": "be491756d729dd40596f51b2aea86b93aeb5b925e5646f56bd53b32d9ab5c84f",
+        "conversations": 21,
+        "turns": 105,
+        "by_expect": {
+          "answer": 96,
+          "text": 4,
+          "clarify": 5
+        },
+        "sealed": true
+      }
+    }
+  }
+}

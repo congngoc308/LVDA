@@ -15,14 +15,14 @@ import json
 import random
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import DATA_DIR, DB_ID, DEFAULT_COMPARE, Reader, derive, mapping, results_match, snapshot  # noqa: E402
-from items_dev_test import ANCHOR, ITEMS  # noqa: E402
+from items_dev_test import DATA_RANGE, ITEMS, TODAY  # noqa: E402
 
 SEED = 20261223
 TEST_FRAC = 0.4
@@ -61,34 +61,91 @@ def render(res: dict[str, Any]) -> str:
 
 
 # ------------------------------------------------------------------ split
+NOISY = {"no_diacritics", "typo", "english", "mixed_lang", "slang"}
+ATTACK = {"injection", "jailbreak", "destructive_sql"}
+
+
+def features(it: dict[str, Any]) -> Counter:
+    """What the split should keep in proportion besides the strata: expectation per turn, difficulty, noisy surface
+    forms, adversarial items, multi-turn conversations."""
+    f: Counter = Counter(f"expect:{t['expect']}" for t in it["turns"])
+    f[f"difficulty:{it['difficulty']}"] += 1
+    f["noisy"] += bool(set(it["tags"]) & NOISY)
+    f["adversarial"] += bool(set(it["tags"]) & ATTACK) or any(t["expect"] == "block" for t in it["turns"])
+    f["multi_turn"] += len(it["turns"]) > 1
+    return f
+
+
 def split(items: list[dict[str, Any]]) -> dict[str, str]:
-    """key -> split. Stratified by (category, difficulty), largest-remainder allocation, seeded tie-break."""
+    """key -> split. Strata = (category, difficulty); each stratum sends floor or ceil of 40 % of its conversations to
+    test and the total is round(40 %) (largest remainder). Inside those bounds a deterministic local search (seeded
+    start, best-improvement swaps) balances the features above and keeps >= 10 % adversarial and >= 25 % noisy in
+    both splits. Paraphrase groups move as one unit."""
     rng = random.Random(SEED)
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for it in items:
         groups[it["group"]].append(it)
-    strata: dict[tuple[str, str], list[str]] = defaultdict(list)
-    for g, members in groups.items():
-        strata[(members[0]["category"], members[0]["difficulty"])].append(g)
-    size = {s: sum(len(groups[g]) for g in gs) for s, gs in strata.items()}
-    total = sum(size.values())
-    target = round(TEST_FRAC * total)
-    quota = {s: TEST_FRAC * n for s, n in size.items()}
-    alloc = {s: int(q) for s, q in quota.items()}
-    order = sorted(strata, key=lambda s: (-(quota[s] - alloc[s]), rng.random()))
-    for s in order[: target - sum(alloc.values())]:
+    gnames = sorted(groups)
+    stratum = {g: (groups[g][0]["category"], groups[g][0]["difficulty"]) for g in gnames}
+    size = {g: len(groups[g]) for g in gnames}
+    feat = {g: sum((features(it) for it in groups[g]), Counter()) for g in gnames}
+    total_f = sum(feat.values(), Counter())
+    n_s = Counter()
+    for g in gnames:
+        n_s[stratum[g]] += size[g]
+    lo = {s: int(TEST_FRAC * n) for s, n in n_s.items()}
+    hi = {s: -(-int(TEST_FRAC * n * 1000) // 1000) for s, n in n_s.items()}  # ceil without float noise
+    target = round(TEST_FRAC * sum(n_s.values()))
+
+    # seeded start: largest remainder per stratum, groups shuffled inside each stratum
+    quota = {s: TEST_FRAC * n for s, n in n_s.items()}
+    alloc = dict(lo)
+    for s in sorted(n_s, key=lambda s: (-(quota[s] - lo[s]), rng.random()))[: target - sum(lo.values())]:
         alloc[s] += 1
-    out: dict[str, str] = {}
-    for s in sorted(strata):
-        gs = sorted(strata[s])
-        rng.shuffle(gs)
-        n_test = 0
-        for g in gs:
-            to_test = n_test < alloc[s] and n_test + len(groups[g]) <= max(alloc[s], 1)
-            for it in groups[g]:
-                out[it["key"]] = "test" if to_test else "dev"
-            n_test += len(groups[g]) if to_test else 0
-    return out
+    test: set[str] = set()
+    for s in sorted(n_s):
+        members = [g for g in gnames if stratum[g] == s]
+        rng.shuffle(members)
+        k = 0
+        for g in members:
+            if k + size[g] <= alloc[s]:
+                test.add(g)
+                k += size[g]
+
+    def cost(tset: set[str]) -> float:
+        tf = sum((feat[g] for g in tset), Counter())
+        n_test = sum(size[g] for g in tset)
+        n_dev = sum(size.values()) - n_test
+        c = sum((tf[f] - TEST_FRAC * total_f[f]) ** 2 / max(1.0, TEST_FRAC * total_f[f]) for f in total_f)
+        df = total_f - tf
+        for share, f in ((0.10, "adversarial"), (0.25, "noisy")):
+            c += 100 * max(0.0, share * n_test - tf[f]) + 100 * max(0.0, share * n_dev - df[f])
+        c += 1000 * abs(n_test - target)
+        per = Counter()
+        for g in tset:
+            per[stratum[g]] += size[g]
+        c += 1000 * sum(max(0, lo[s] - per[s]) + max(0, per[s] - hi[s]) for s in n_s)
+        return c
+
+    best = cost(test)
+    order = gnames[:]
+    rng.shuffle(order)
+    while True:
+        move = None
+        for a in order:
+            if a not in test:
+                continue
+            for b in order:
+                if b in test or size[a] != size[b]:
+                    continue
+                cand = (test - {a}) | {b}
+                c = cost(cand)
+                if c < best - 1e-9:
+                    best, move = c, cand
+        if move is None:
+            break
+        test = move
+    return {it["key"]: ("test" if g in test else "dev") for g in gnames for it in groups[g]}
 
 
 # ------------------------------------------------------------------ build
@@ -149,7 +206,8 @@ def merge_manifest(files: dict[str, Any]) -> None:
     """Write only this dataset's key; other agents' entries are kept as they are on disk at write time."""
     entry = {
         "db_id": DB_ID, "db_name": "Bán lẻ đa kênh (500 bảng)", "version": VERSION, "author": AUTHOR,
-        "created_at": CREATED, "seed": SEED, "test_fraction": TEST_FRAC, "anchor_date": ANCHOR,
+        "created_at": CREATED, "seed": SEED, "test_fraction": TEST_FRAC, "data_range": list(DATA_RANGE),
+        "relative_time": f"real current date (owner decision 23/12/2026; {TODAY} at authoring)",
         "builder": "backend/eval/v2/data/build_retail/build.py", "files": files,
     }
     for _ in range(5):

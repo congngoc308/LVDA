@@ -47,13 +47,14 @@ class Reader:
     """One read-only connection; each query runs in its own read-only transaction and is rolled back."""
 
     def __init__(self) -> None:
-        self.conn = psycopg.connect(config.READER_DSN, autocommit=False)
+        self.conn = psycopg.connect(config.READER_DSN, autocommit=True)
+        # session-wide: every transaction of this connection is read-only (the role's default is too) with a timeout
+        self.conn.execute("SET SESSION default_transaction_read_only = on")
+        self.conn.execute("SET SESSION statement_timeout = 10000")
+        self.conn.autocommit = False
 
     def run(self, sql: str) -> dict[str, Any]:
         try:
-            self.conn.execute("SET LOCAL statement_timeout = 10000")
-            self.conn.execute("SET LOCAL default_transaction_read_only = on")
-            self.conn.execute("SET TRANSACTION READ ONLY")
             cur = self.conn.execute(sql)
             cols = [d.name for d in cur.description] if cur.description else []
             rows = [[jsonable(v) for v in r] for r in cur.fetchall()]
