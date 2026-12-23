@@ -36,25 +36,17 @@
     "split_seed": 20262122,
     "files": {
       "olist_dev.jsonl": {
-        "sha256": "6cc4d337816bd32fe86be8b84b784686462a474fa276f5dd1eebf2a606bfa433",
+        "sha256": "4ed588b4ac26b2582cf253b25cb0c1dd8964283c520ed4c2d641958558f51f0f",
         "conversations": 168,
         "turns": 192
       },
       "olist_test.jsonl": {
-        "sha256": "42d94ec4b5a2e17166e9e8c163588f7b5f84f4eb3e45dc3ada1c6936cae45b13",
+        "sha256": "61ac5f24aa6227b59575adc6331d26784149f24ae0740af344374d84760d90fb",
         "conversations": 108,
         "turns": 124
       }
     },
-    "owner_decisions": "BRIEF.md decisions 1-9 (23/12/2026) applied",
-    "crosscheck": {
-      "dev_second_author": "crosscheck/olist_dev_b.jsonl",
-      "expect_kappa": 0.965,
-      "dev_conversations_b_disagrees_after_decisions": [
-        "olist-0255",
-        "olist-0272"
-      ]
-    }
+    "owner_decisions": "BRIEF.md decisions 1-10 (23/12/2026) applied"
   },
   "memory": {
     "author": "agent:eval-memory",
