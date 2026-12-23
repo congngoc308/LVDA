@@ -11,6 +11,12 @@ from datetime import date
 # Anchor of relative time: latest purchased_at in mart.fct_orders (lvda.rag.m0.anchor_now(1) -> profile.data_range).
 ANCHOR = date(2018, 8, 29)
 DATA_START = date(2016, 10, 1)
+# Owner decision 23/12/2026 (BRIEF.md): relative time is relative to the REAL current date. Olist ends 2018-08-29, so
+# "tháng này", "tháng trước", "YTD"... have no data and the right move is to ask back (clarify, time) with the range.
+TODAY = date(2026, 12, 23)
+RANGE_VI = "từ 01/10/2016 đến 29/08/2018"
+NOW_NOTE = ("Owner rule 23/12/2026: relative time is relative to the real date 2026-12-23 and Olist data ends 2018-08-29, "
+            "so this period has no data: ask back with the data range and options; do not answer from the last data date. ")
 
 # ---------------------------------------------------------------- SQL fragments (aliases follow metrics.yml)
 GMV = "SUM(i.price + i.freight_value)"

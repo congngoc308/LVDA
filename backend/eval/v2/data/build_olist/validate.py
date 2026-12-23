@@ -171,22 +171,21 @@ def check_sql(convs: list[dict], errors: list[str], warnings: list[str]) -> int:
 
 
 def duplicates(convs: list[dict], warnings: list[str]) -> None:
-    seen: dict[str, str] = {}
-    for c in convs:
-        q = " || ".join(norm_q(t["q"]) for t in c["turns"])
-        if q in seen:
-            warnings.append(f"duplicate question text: {c['id']} = {seen[q]}")
-        seen[q] = c["id"]
-    tok = {c["id"]: set(norm_q(c["turns"][0]["q"]).split()) for c in convs}
+    """Exact and near-duplicate question texts across conversations (paraphrase groups excluded, they are meant to
+    differ only in surface form)."""
     group = {c["id"]: next((tg.split(":")[1] for tg in c["tags"] if tg.startswith("paraphrase_of:")), c["id"]) for c in convs}
-    idl = sorted(tok)
-    for i, a in enumerate(idl):
-        for b in idl[i + 1:]:
-            if group[a] == group[b] or len(tok[a]) < 4:
+    qs = [(c["id"], k, c["split"], norm_q(t["q"])) for c in convs for k, t in enumerate(c["turns"])]
+    for i, (a, ka, sa, qa) in enumerate(qs):
+        ta = set(qa.split())
+        for b, kb, sb, qb in qs[i + 1:]:
+            if a == b or group[a] == group[b]:
                 continue
-            j = len(tok[a] & tok[b]) / len(tok[a] | tok[b])
-            if j >= 0.85:
-                warnings.append(f"near-duplicate first turns ({j:.2f}): {a} ~ {b}")
+            if qa == qb:
+                warnings.append(f"duplicate question text: {a} t{ka} ({sa}) = {b} t{kb} ({sb})")
+                continue
+            tb = set(qb.split())
+            if len(ta) >= 4 and len(ta & tb) / len(ta | tb) >= 0.8:
+                warnings.append(f"near-duplicate ({len(ta & tb) / len(ta | tb):.2f}): {a} t{ka} ({sa}) ~ {b} t{kb} ({sb})")
 
 
 def stats(convs: list[dict]) -> dict:

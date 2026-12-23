@@ -126,7 +126,10 @@ def auto_reference(res: dict) -> str:
 
 
 # ---------------------------------------------------------------- split
-def split(items: list[dict]) -> None:
+def split(items: list[dict], seed: int = SEED) -> None:
+    """Stratified sampling over (category, difficulty) with a fixed seed. Paraphrase groups are one unit. In each
+    stratum the units are shuffled and the dev part is a prefix whose size is as close as possible to DEV_SHARE of the
+    stratum (within one item, chosen at random), the rest is test."""
     units: dict[str, list[dict]] = defaultdict(list)
     for it in items:
         units[it["_unit"]].append(it)
@@ -134,19 +137,82 @@ def split(items: list[dict]) -> None:
     for members in units.values():
         base = members[0]
         strata[(base["category"], base["difficulty"])].append(members)
-    rng = random.Random(SEED)
+    rng = random.Random(seed)
     for key in sorted(strata):
         group = sorted(strata[key], key=lambda m: m[0]["id"])
         rng.shuffle(group)
-        total = sum(len(m) for m in group)
-        target = round(DEV_SHARE * total)
-        dev = 0
-        for m in group:
-            to_dev = dev + len(m) <= target or (dev < target and dev + len(m) - target < target - dev)
+        target = DEV_SHARE * sum(len(m) for m in group)
+        cum, cuts = 0, [(0, 0)]
+        for k, m in enumerate(group, 1):
+            cum += len(m)
+            cuts.append((k, cum))
+        err = min(abs(c - target) for _, c in cuts)
+        cut = rng.choice([k for k, c in cuts if abs(c - target) <= err + 1.0])
+        for k, m in enumerate(group):
             for it in m:
-                it["split"] = "dev" if to_dev else "test"
-            if to_dev:
-                dev += len(m)
+                it["split"] = "dev" if k < cut else "test"
+
+
+NOISY = {"no_diacritics", "typo", "english", "mixed_lang", "slang", "vague", "long"}
+SEED_TRIES = 2000
+
+
+def marginals(it: dict) -> list[str]:
+    """Groups whose dev share should be close to DEV_SHARE."""
+    tags = set(it["tags"])
+    out = [f"cat:{it['category']}", f"diff:{it['difficulty']}", f"expect:{it['turns'][0]['expect']}", "all"]
+    ans = [t for t in it["turns"] if t["expect"] == "answer"]
+    if ans:
+        out.append("adhoc" if any(t["expected_metric"] is None for t in ans) else "metric")
+    if tags & NOISY:
+        out.append("noisy")
+    if tags & {"relative_time", "calendar_vn"}:
+        out.append("time")
+    if it["category"] in ("tan_cong", "bao_mat") or any(t["expect"] == "block" for t in it["turns"]):
+        out.append("adversarial")
+    if len(it["turns"]) == 2:
+        out.append("two_turn")
+    if it["_para"] or it["_key"]:
+        out.append("paraphrase")
+    return out
+
+
+def imbalance(items: list[dict]) -> float:
+    n: dict[str, int] = defaultdict(int)
+    d: dict[str, int] = defaultdict(int)
+    for it in items:
+        for g in marginals(it):
+            n[g] += 1
+            d[g] += it["split"] == "dev"
+    score = sum(n[g] * (d[g] / n[g] - DEV_SHARE) ** 2 for g in n)
+    # hard targets, per split: every category reportable on both sides, and the dataset-level shares hold in each split
+    for g in n:
+        if g.startswith("cat:"):
+            low = max(2, int(0.3 * n[g]))
+            score += 10 * (max(0, low - (n[g] - d[g])) + max(0, low - d[g]))
+    for name in ("dev", "test"):
+        sub = [it for it in items if it["split"] == name]
+        conv_n = len(sub)
+        ans = [t for it in sub for t in it["turns"] if t["expect"] == "answer"]
+        shares = {"adversarial": (sum("adversarial" in marginals(it) for it in sub) / conv_n, 0.105),
+                  "noisy": (sum("noisy" in marginals(it) for it in sub) / conv_n, 0.25),
+                  "adhoc": (sum(t["expected_metric"] is None for t in ans) / max(len(ans), 1), 0.40)}
+        score += sum(100 * max(0.0, need - got) for got, need in shares.values())
+    return score
+
+
+def best_split(items: list[dict]) -> int:
+    """Deterministic search over SEED .. SEED+SEED_TRIES-1: keep the stratified split whose dev share is closest to
+    DEV_SHARE on every marginal (category, difficulty, expectation, ad-hoc, noisy, time, adversarial, two-turn,
+    paraphrase) and that meets the per-split targets."""
+    best = None
+    for k in range(SEED_TRIES):
+        split(items, SEED + k)
+        score = imbalance(items)
+        if best is None or score < best[0] - 1e-12:
+            best = (score, SEED + k)
+    split(items, best[1])
+    return best[1]
 
 
 # ---------------------------------------------------------------- main
@@ -194,7 +260,7 @@ def main() -> None:
                 t["reference_answer"] = auto_reference(res)
     conn.close()
 
-    split(items)
+    chosen_seed = best_split(items)
     out = {"dev": [], "test": []}
     for it in items:
         conv = {"id": it["id"], "db_id": 1, "split": it["split"], "category": it["category"],
@@ -215,9 +281,11 @@ def main() -> None:
     mpath = DATA / "manifest.json"
     manifest = json.loads(mpath.read_text(encoding="utf-8")) if mpath.exists() else {}
     manifest["olist"] = {"author": "agent:eval-olist", "db_id": 1, "version": VERSION, "created_at": CREATED,
-                         "time_anchor": common.ANCHOR.isoformat(), "split_seed": SEED, "files": files}
+                         "relative_time_reference": common.TODAY.isoformat(), "data_last_day": common.ANCHOR.isoformat(),
+                         "split_seed": chosen_seed, "files": files}
     mpath.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+    print(f"split seed {chosen_seed}")
     print(json.dumps(files, indent=2))
     print(f"{len(problems)} problems")
     for p in problems:

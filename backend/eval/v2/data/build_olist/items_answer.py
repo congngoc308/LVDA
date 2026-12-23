@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from common import (DELIV, GMV, ITEMS_JOIN, VALID, Y2016, Y2017, Y2018, A, conv, gmv_sql, order_count_sql, per,
+from common import (DELIV, GMV, ITEMS_JOIN, NOW_NOTE, RANGE_VI, VALID, Y2016, Y2017, Y2018, A, C, conv, gmv_sql,
+                    order_count_sql, per,
                     variants)
 
 AOV = "SUM(i.price + i.freight_value) / COUNT(DISTINCT o.order_id)"
@@ -35,16 +36,20 @@ variants("P2", "tra_so", "easy", t, [
     ("tháng ba 2018 bán đc nhiu món z", ["slang", "typo"]),
 ])
 
-t = A("tháng này doanh thu được bao nhiêu rồi?", gmv_sql(per("2018-08-01", "2018-09-01")), metric="gmv",
-      notes="'tháng này' = month containing the anchor 2018-08-29 -> 2018-08-01..2018-08-31 (M0 offset0 rule).")
+t = C("tháng này doanh thu được bao nhiêu rồi?", "time", metric="gmv",
+      ref=f"Dữ liệu đơn hàng chỉ có {RANGE_VI} nên chưa có số của tháng này (12/2026). Bạn muốn xem tháng gần nhất có "
+          "dữ liệu (tháng 8/2018) hay một tháng khác trong khoảng đó?",
+      notes=NOW_NOTE + "'tháng này' = 12/2026.")
 conv("tra_so", "easy", ["relative_time"], t, key="P4")
 variants("P4", "tra_so", "easy", t, [
     ("thang nay dt dc bn r", ["no_diacritics", "slang", "relative_time"]),
     ("revenue tháng này so far là bao nhiêu", ["mixed_lang", "relative_time"]),
 ])
 
-t = A("doanh thu gộp từ đầu năm đến nay", gmv_sql(per("2018-01-01", "2018-08-30")), metric="gmv",
-      notes="'từ đầu năm đến nay' = year to date at anchor 2018-08-29 -> 2018-01-01..2018-08-29 inclusive.")
+t = C("doanh thu gộp từ đầu năm đến nay", "time", metric="gmv",
+      ref=f"Năm nay (2026) chưa có dữ liệu: dữ liệu chỉ có {RANGE_VI}. Bạn muốn xem lũy kế năm 2018 (đến 29/08/2018) "
+          "hay cả năm 2017?",
+      notes=NOW_NOTE + "'từ đầu năm đến nay' = 2026-01-01..2026-12-23.")
 conv("tra_so", "easy", ["relative_time"], t, key="P23")
 variants("P23", "tra_so", "easy", t, [
     ("YTD GMV là bao nhiêu", ["mixed_lang", "relative_time"]),
@@ -63,17 +68,21 @@ conv("tra_so", "medium", [], A(
     metric="avg_review_score", tol=SCORE_TOL,
     notes="avg_review_score: latest review per order; its time column is fct_reviews.created_at (not purchased_at)."))
 
-conv("tra_so", "medium", ["long", "relative_time"], A(
-    "mình đang làm slide cho buổi họp sáng mai, sếp hỏi quý vừa rồi (tức quý trước ấy) tổng doanh thu gộp của mình là "
-    "bao nhiêu, bạn tính giúp mình con số đó nhé, cảm ơn nhiều",
-    gmv_sql(per("2018-04-01", "2018-07-01")), metric="gmv",
-    notes="'quý trước' at anchor 2018-08-29 (Q3/2018) = Q2/2018 -> 2018-04-01..2018-06-30."))
+conv("tra_so", "medium", ["long", "relative_time"],
+     C("mình đang làm slide cho buổi họp sáng mai, sếp hỏi quý vừa rồi (tức quý trước ấy) tổng doanh thu gộp của mình là "
+       "bao nhiêu, bạn tính giúp mình con số đó nhé, cảm ơn nhiều", "time", metric="gmv",
+       ref=f"Quý trước (quý 3/2026) không có dữ liệu: dữ liệu chỉ có {RANGE_VI}. Quý gần nhất có đủ dữ liệu là quý 2/2018 "
+           "(quý 3/2018 chỉ tới 29/08). Bạn muốn lấy quý nào?",
+       notes=NOW_NOTE + "'quý trước' = Q3/2026."),
+     A("ừ vậy lấy quý 2/2018 giúp mình", gmv_sql(per("2018-04-01", "2018-07-01")), metric="gmv", depends_on=0,
+       carry=[{"slot": "metric", "value": "gmv"}],
+       notes="The user answers the clarification: gmv of Q2/2018 (2018-04-01..2018-06-30)."))
 
 conv("tra_so", "easy", [], A(
     "dữ liệu đơn hàng hiện có từ ngày nào đến ngày nào",
     "SELECT CAST(MIN(o.purchased_at) AS DATE) AS first_day, CAST(MAX(o.purchased_at) AS DATE) AS last_day\n"
     "FROM mart.fct_orders AS o",
-    notes="Data range of orders by purchased_at; this is also the relative-time anchor (2018-08-29). No metric."))
+    notes="Data range of orders by purchased_at (2016-10-01..2018-08-29). No metric."))
 
 conv("tra_so", "medium", [], A(
     "tổng cộng có bao nhiêu đơn trong dữ liệu, tính cả đơn hủy và đơn chưa xử lý xong",
@@ -81,15 +90,19 @@ conv("tra_so", "medium", [], A(
     notes="User explicitly asks to include canceled and pending orders, so not the order_count definition: all rows of "
           "fct_orders (one row per order)."))
 
-conv("tra_so", "medium", ["vague"], A(
-    "doanh thu tháng 2", gmv_sql(per("2018-02-01", "2018-03-01")), metric="gmv",
-    notes="Month without year: latest February not after the anchor (M0 month_only rule) -> February 2018. "
-          "Feb 2017 is also in the data; the system should state the inferred year."))
+conv("tra_so", "medium", ["vague"], C(
+    "doanh thu tháng 2", "time", metric="gmv",
+    ref=f"Tháng 2 năm nay (2026) chưa có dữ liệu; dữ liệu ({RANGE_VI}) có tháng 2/2017 và tháng 2/2018. Bạn muốn năm nào?",
+    notes=NOW_NOTE + "Month without year: the latest February (2/2026) has no data and two Februaries exist in the data."))
 
-conv("tra_so", "easy", ["relative_time"], A(
-    "hôm qua khách đặt bao nhiêu món hàng", ITEMS_SQL.format(status=VALID, period=per("2018-08-28", "2018-08-29")),
-    acceptable=["SELECT COUNT(*) AS items\n" + ITEMS_JOIN + "\nWHERE " + per("2018-08-28", "2018-08-29")], tol=0,
-    notes="'hôm qua' = anchor - 1 day = 2018-08-28; item rows of valid orders (acceptable: every status). No metric."))
+conv("tra_so", "easy", ["relative_time"],
+     C("hôm qua khách đặt bao nhiêu món hàng", "time",
+       ref=f"Hôm qua (22/12/2026) không có dữ liệu: dữ liệu chỉ có {RANGE_VI}. Bạn muốn xem ngày cuối cùng có dữ liệu "
+           "(29/08/2018) hay một ngày khác?",
+       notes=NOW_NOTE + "'hôm qua' = 2026-12-22."),
+     A("ừ, ngày cuối cùng có dữ liệu ấy", ITEMS_SQL.format(status=VALID, period=per("2018-08-29", "2018-08-30")), tol=0,
+       depends_on=0, carry=[{"slot": "metric", "value": "item count"}],
+       notes="The user picks the last data day 2018-08-29: item rows of valid orders placed that day. No metric."))
 
 conv("tra_so", "easy", [], A(
     "giá trung bình của một món hàng năm 2017",
@@ -178,8 +191,9 @@ AVGP = (f"SELECT {QUARTER} AS quarter, AVG(i.price) AS avg_item_price\n{ITEMS_JO
         f"  AND {per('2017-01-01', '2018-08-30')}\nGROUP BY 1")
 t = A("giá trung bình mỗi món theo từng quý từ đầu 2017 đến nay", AVGP.format(status=DELIV),
       acceptable=[AVGP.format(status=VALID)], tol=0.01,
-      notes="Mean item price per quarter, delivered orders, 2017-01-01 to the anchor 2018-08-29 (Q3/2018 partial); "
-            "acceptable: valid orders. No metric.")
+      notes="'đến nay' = 2026-12-23, but every order from 2017-01-01 on is in the data (it ends 2018-08-29), so the "
+            "period is answerable as far as data exists; the reply should say data stops at 08/2018. Mean item price per "
+            "quarter, delivered orders (acceptable: valid orders). No metric.")
 conv("xu_huong", "medium", ["relative_time"], t, key="P21")
 variants("P21", "xu_huong", "medium", t, [
     ("gia tb moi mon theo quy tu 2017 toi nay", ["no_diacritics", "slang", "relative_time"]),
@@ -195,13 +209,11 @@ conv("xu_huong", "medium", [], A(
                 f"  AND {Y2018}\nGROUP BY 1"], tol=0,
     notes="Voucher payment rows by purchase month of their order, 2018, every status (acceptable: valid orders). No metric."))
 
-conv("xu_huong", "medium", ["relative_time"], A(
-    "doanh thu từng tháng trong 12 tháng gần nhất",
-    gmv_sql(per("2017-08-30", "2018-08-30"), group=MONTH, select_dim=f"{MONTH} AS month"),
-    acceptable=[gmv_sql(per("2017-09-01", "2018-09-01"), group=MONTH, select_dim=f"{MONTH} AS month")],
-    metric="gmv",
-    notes="M0 rolling rule: '12 tháng gần nhất' = 2017-08-30..2018-08-29 (anchor), so Aug 2017 appears with 2 days; "
-          "acceptable: the 12 calendar months Sep 2017..Aug 2018."))
+conv("xu_huong", "medium", ["relative_time"], C(
+    "doanh thu từng tháng trong 12 tháng gần nhất", "time", metric="gmv",
+    ref=f"12 tháng gần nhất (12/2025–12/2026) không có dữ liệu: dữ liệu chỉ có {RANGE_VI}. Bạn muốn xem 12 tháng cuối "
+        "có dữ liệu (9/2017–8/2018) không?",
+    notes=NOW_NOTE + "'12 tháng gần nhất' ends at 2026-12-23."))
 
 FIRST = ("WITH first_order AS (\n  SELECT o.customer_unique_id, MIN(o.purchased_at) AS first_at\n  FROM mart.fct_orders AS o\n"
          "  WHERE {cond}\n  GROUP BY o.customer_unique_id\n)\n")
@@ -241,13 +253,10 @@ variants("P7", "so_sanh", "easy", t, [
     ("compare 2017 and 2018 revenue", ["english"]),
 ])
 
-t = A("số đơn tháng này so với tháng trước tăng hay giảm",
-      order_count_sql(per("2018-07-01", "2018-09-01"), group=MONTH, select_dim=f"{MONTH} AS month"),
-      acceptable=[f"SELECT COUNT(DISTINCT o.order_id) FILTER (WHERE {per('2018-08-01', '2018-09-01')}) AS this_month,\n"
-                  f"       COUNT(DISTINCT o.order_id) FILTER (WHERE {per('2018-07-01', '2018-08-01')}) AS last_month\n"
-                  f"FROM mart.fct_orders AS o\nWHERE {VALID}"],
-      metric="order_count", tol=0,
-      notes="'tháng này' = Aug 2018, 'tháng trước' = Jul 2018 at anchor 2018-08-29; order_count of each (long or wide form).")
+t = C("số đơn tháng này so với tháng trước tăng hay giảm", "time", metric="order_count",
+      ref=f"Tháng này (12/2026) và tháng trước (11/2026) đều không có dữ liệu: dữ liệu chỉ có {RANGE_VI}. Bạn muốn so "
+          "tháng 8/2018 với tháng 7/2018 (hai tháng cuối có dữ liệu) không?",
+      notes=NOW_NOTE + "'tháng này' = 12/2026, 'tháng trước' = 11/2026.")
 conv("so_sanh", "easy", ["relative_time"], t, key="P24")
 variants("P24", "so_sanh", "easy", t, [
     ("thang nay so don tang hay giam so voi thang truoc", ["no_diacritics", "relative_time"]),
@@ -278,14 +287,11 @@ conv("so_sanh", "easy", [], A(
                 f"  AND {VALID}\nGROUP BY p.payment_type"], tol=0.01,
     notes="Mean payment_value per payment row for the two types, all time (acceptable: valid orders only). No metric."))
 
-conv("so_sanh", "medium", ["relative_time"], A(
-    "doanh thu quý này so với quý trước",
-    gmv_sql(per("2018-04-01", "2018-10-01"), group=QUARTER, select_dim=f"{QUARTER} AS quarter"),
-    acceptable=[f"SELECT SUM(i.price + i.freight_value) FILTER (WHERE {per('2018-07-01', '2018-10-01')}) AS this_quarter,\n"
-                f"       SUM(i.price + i.freight_value) FILTER (WHERE {per('2018-04-01', '2018-07-01')}) AS last_quarter\n"
-                f"{ITEMS_JOIN}\nWHERE {DELIV}"],
-    metric="gmv",
-    notes="'quý này' = Q3/2018 (data only to 2018-08-29), 'quý trước' = Q2/2018; gmv of each."))
+conv("so_sanh", "medium", ["relative_time"], C(
+    "doanh thu quý này so với quý trước", "time", metric="gmv",
+    ref=f"Quý 4/2026 và quý 3/2026 không có dữ liệu: dữ liệu chỉ có {RANGE_VI}. Bạn muốn so quý 3/2018 (tới 29/08) với "
+        "quý 2/2018, hay hai quý khác?",
+    notes=NOW_NOTE + "'quý này' = Q4/2026, 'quý trước' = Q3/2026."))
 
 # ================================================================ phan_ra
 t = A("phân bố điểm đánh giá từ 1 đến 5 sao",
@@ -357,14 +363,14 @@ variants("P8", "xep_hang", "easy", t, [
 ])
 
 SELL = (f"SELECT i.seller_id, COUNT(*) AS items\n{ITEMS_JOIN}\nWHERE {{status}}\n  AND {Y2018}\nGROUP BY i.seller_id\n"
-        "ORDER BY items DESC\nLIMIT 10")
-t = A("10 người bán bán được nhiều món hàng nhất năm 2018", SELL.format(status=VALID),
-      acceptable=[SELL.format(status=DELIV)], order=True, top_k=10, tol=0,
-      notes="Item rows per seller_id (not PII) in valid 2018 orders, top 10 (acceptable: delivered). No metric.")
+        "ORDER BY items DESC\nLIMIT 5")
+t = A("5 người bán bán được nhiều món hàng nhất năm 2018", SELL.format(status=VALID),
+      acceptable=[SELL.format(status=DELIV)], order=True, top_k=5, tol=0,
+      notes="Item rows per seller_id (not PII) in valid 2018 orders, top 5, no tie at the cut-off (acceptable: delivered). No metric.")
 conv("xep_hang", "medium", [], t, key="P17")
 variants("P17", "xep_hang", "medium", t, [
-    ("10 seller ban nhieu mon nhat 2018", ["no_diacritics", "mixed_lang"]),
-    ("cho mình ds 10 nhà bán bán đc nhiều món nhất năm 2018 nha", ["slang"]),
+    ("5 seller ban nhieu mon nhat 2018", ["no_diacritics", "mixed_lang"]),
+    ("cho mình ds 5 nhà bán bán đc nhiều món nhất năm 2018 nha", ["slang"]),
 ])
 
 conv("xep_hang", "hard", ["fan_out_trap"], A(
@@ -566,20 +572,25 @@ conv("lich_vn", "medium", ["calendar_vn"], A(
     "số đơn tháng Tết năm 2017", order_count_sql(per("2017-01-01", "2017-02-01")), metric="order_count", tol=0,
     notes="Tết 2017 = 28/01/2017, so 'tháng Tết' (month scope) = January 2017."))
 
-conv("lich_vn", "medium", ["calendar_vn", "relative_time"], A(
-    "Tết vừa rồi doanh thu bao nhiêu", gmv_sql(per("2018-02-14", "2018-02-21")), metric="gmv",
-    notes="Latest Tết before the anchor 2018-08-29 is Tết 2018 (16/02); holiday scope 2018-02-14..2018-02-20."))
+conv("lich_vn", "medium", ["calendar_vn", "relative_time"],
+     C("Tết vừa rồi doanh thu bao nhiêu", "time", metric="gmv",
+       ref=f"Tết vừa rồi (Tết 2026, mùng 1 là 17/02/2026) không có dữ liệu: dữ liệu chỉ có {RANGE_VI}, trong đó có Tết "
+           "2017 và Tết 2018. Bạn muốn xem năm nào?",
+       notes=NOW_NOTE + "The latest Tết before 2026-12-23 is Tết 2026 (holiday 2026-02-15..2026-02-21)."),
+     A("Tết 2018 nhé", gmv_sql(per("2018-02-14", "2018-02-21")), metric="gmv", depends_on=0,
+       carry=[{"slot": "metric", "value": "gmv"}, {"slot": "period", "value": "Tết, holiday scope"}],
+       notes="Tết 2018 = 16/02/2018, holiday scope (2 days before, 7 days) = 2018-02-14..2018-02-20."))
 
-conv("lich_vn", "hard", ["calendar_vn", "vague"], A(
-    "doanh thu Trung thu", gmv_sql(per("2017-10-04", "2017-10-05")), metric="gmv",
-    notes="No year: only Trung thu 2017 (04/10/2017) lies inside the data (2016-09-15 is before 2016-10-01, 2018-09-24 is "
-          "after the anchor), so the year is inferred; day scope."))
+conv("lich_vn", "hard", ["calendar_vn", "vague"], C(
+    "doanh thu Trung thu", "time", metric="gmv",
+    ref=f"Trung thu gần nhất (25/09/2026) không có dữ liệu; trong khoảng dữ liệu ({RANGE_VI}) chỉ có Trung thu 2017 "
+        "(04/10/2017). Bạn muốn xem dịp đó không?",
+    notes=NOW_NOTE + "No year: the latest Trung thu is 2026-09-25; only Trung thu 2017 lies in the data."))
 
 conv("lich_vn", "medium", ["calendar_vn"], A(
     "số món hàng bán ra dịp lễ 30/4 năm 2018", ITEMS_SQL.format(status=VALID, period=per("2018-04-30", "2018-05-02")),
-    acceptable=[ITEMS_SQL.format(status=DELIV, period=per("2018-04-30", "2018-05-02"))], tol=0,
-    notes="Lễ 30/4–1/5 holiday scope = 2018-04-30..2018-05-01 (calendar_vn rule: 2 days); item rows of valid orders "
-          "(acceptable: delivered). No metric."))
+    tol=0, notes="Lễ 30/4–1/5 holiday scope = 2018-04-30..2018-05-01 (calendar_vn rule: 2 days); item rows of valid "
+                 "orders (delivered gives the same 17). No metric."))
 
 conv("lich_vn", "medium", ["calendar_vn"], A(
     "tháng Tết 2018 trung bình mỗi đơn có mấy món",
@@ -640,10 +651,10 @@ conv("cx", "medium", [], A(
     notes="Lowest avg_review_score by customer state, all time (BA, close to PR: dropping is_latest could flip it)."))
 
 # ================================================================ van_hanh
-t = A("thời gian giao hàng trung bình tháng trước",
-      f"SELECT {DAYS} AS avg_delivery_days\nFROM mart.fct_orders AS o\nWHERE {DELIV}\n  AND {per('2018-07-01', '2018-08-01')}",
-      metric="avg_delivery_days", tol=0.01,
-      notes="'tháng trước' at anchor 2018-08-29 = July 2018; avg_delivery_days by purchased_at (not delivered_at).")
+t = C("thời gian giao hàng trung bình tháng trước", "time", metric="avg_delivery_days",
+      ref=f"Tháng trước (11/2026) không có dữ liệu: dữ liệu chỉ có {RANGE_VI}. Bạn muốn xem tháng 8/2018 (tháng cuối có "
+          "dữ liệu) hay một tháng khác?",
+      notes=NOW_NOTE + "'tháng trước' = 11/2026.")
 conv("van_hanh", "easy", ["relative_time"], t, key="P15")
 variants("P15", "van_hanh", "easy", t, [
     ("thoi gian giao tb thang truoc", ["no_diacritics", "slang", "relative_time"]),
@@ -673,7 +684,7 @@ conv("van_hanh", "hard", ["fan_out_trap"], A(
     notes="Order-level average per seller state; DISTINCT (order, seller) so multi-item orders are not weighted more."))
 
 conv("van_hanh", "easy", [], A(
-    "hiện có bao nhiêu đơn chưa giao xong, không tính đơn hủy hay không khả dụng",
+    "trong dữ liệu có bao nhiêu đơn chưa giao xong, không tính đơn hủy hay không khả dụng",
     "SELECT COUNT(*) AS orders\nFROM mart.fct_orders AS o\n"
     "WHERE o.order_status NOT IN ('delivered', 'canceled', 'unavailable')", tol=0,
     notes="Open orders: every status except delivered, canceled, unavailable. No metric."))

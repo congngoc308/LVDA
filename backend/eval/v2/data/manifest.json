@@ -33,17 +33,17 @@
     "created_at": "2026-12-23",
     "relative_time_reference": "2026-12-23",
     "data_last_day": "2018-08-29",
-    "split_seed": 20261291,
+    "split_seed": 20262122,
     "files": {
       "olist_dev.jsonl": {
-        "sha256": "0daefa62b8b07785d204af6b808a2c2bee388226156e9bcb2c91ab27aa42d514",
-        "conversations": 169,
-        "turns": 194
+        "sha256": "789a71adf7df7b6ea0f0694e8bb9da706d37cccbd3c6dc5d31a79292125427c7",
+        "conversations": 168,
+        "turns": 192
       },
       "olist_test.jsonl": {
-        "sha256": "2f20a8b255446d7625fa7abde942520a6046009a19260699f8f4316bad274cab",
-        "conversations": 100,
-        "turns": 115
+        "sha256": "1c1423471e9971631319d34d2d61ec5fa230b85cbaba5798cdfb6ab65099243d",
+        "conversations": 108,
+        "turns": 124
       }
     }
   },
@@ -56,24 +56,24 @@
     "builder": "build_memory/build.py",
     "files": {
       "memory_dev.jsonl": {
-        "sha256": "c62688967609788ea7c70ee8c990bb8f65fff6d95394098bf201d4e8bb3cbd16",
+        "sha256": "fea791555a73052e12fd03deb504a8f649072cfdc5753bad0f48a2fe587d47c3",
         "conversations": 40,
-        "turns": 157,
+        "turns": 172,
         "by_expect": {
-          "answer": 145,
-          "clarify": 8,
-          "text": 4
+          "answer": 158,
+          "clarify": 9,
+          "text": 5
         },
         "sealed": false
       },
       "memory_test.jsonl": {
-        "sha256": "be491756d729dd40596f51b2aea86b93aeb5b925e5646f56bd53b32d9ab5c84f",
+        "sha256": "f73d67568399d9c7ffbea00c9f81cbc8c614ea5c50290077150090be519b7727",
         "conversations": 21,
-        "turns": 105,
+        "turns": 90,
         "by_expect": {
-          "answer": 96,
-          "text": 4,
-          "clarify": 5
+          "answer": 83,
+          "clarify": 4,
+          "text": 3
         },
         "sealed": true
       }

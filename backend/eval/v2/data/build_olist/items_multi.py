@@ -5,7 +5,8 @@ The gold SQL of turn 2 is the full standalone query, as if the question had been
 
 from __future__ import annotations
 
-from common import (DELIV, GMV, ITEMS_JOIN, VALID, Y2017, Y2018, A, B, T, conv, gmv_sql, order_count_sql, per)
+from common import (DELIV, GMV, ITEMS_JOIN, NOW_NOTE, RANGE_VI, VALID, Y2017, Y2018, A, B, C, T, conv, gmv_sql,
+                    order_count_sql, per)
 
 AOV = "SUM(i.price + i.freight_value) / COUNT(DISTINCT o.order_id)"
 LATE = "AVG(CASE WHEN o.delivered_at > o.estimated_at THEN 1.0 ELSE 0.0 END)"
@@ -117,7 +118,7 @@ conv("hoi_tiep", "easy", [],
        notes="Same measure and year, filtered to category 'electronics'."))
 
 conv("hoi_tiep", "medium", ["fan_out_trap"],
-     A("số đơn theo danh mục năm 2017",
+     A("đơn hàng năm 2017 chia theo ngành hàng",
        f"SELECT i.category, COUNT(DISTINCT o.order_id) AS order_count\n{ITEMS_JOIN}\nWHERE {VALID}\n  AND {Y2017}\nGROUP BY i.category",
        acceptable=[f"SELECT COALESCE(i.category, 'unknown') AS category, COUNT(DISTINCT o.order_id) AS order_count\n{ITEMS_JOIN}"
                    f"\nWHERE {VALID}\n  AND {Y2017}\nGROUP BY COALESCE(i.category, 'unknown')"],
@@ -188,11 +189,13 @@ conv("hoi_tiep", "medium", [],
        notes="City of the first seller in turn 0 (dim_sellers.city). Seller location is not PII."))
 
 conv("hoi_tiep", "easy", ["relative_time"],
-     A("số đơn tháng này", order_count_sql(per("2018-08-01", "2018-09-01")), metric="order_count", tol=0,
-       notes="'tháng này' = August 2018 (anchor 2018-08-29)."),
-     A("tuần này thì sao", order_count_sql(per("2018-08-27", "2018-09-03")), metric="order_count", tol=0, depends_on=0,
+     C("số đơn tháng này", "time", metric="order_count",
+       ref=f"Tháng này (12/2026) không có dữ liệu: dữ liệu chỉ có {RANGE_VI}. Bạn muốn xem tháng 8/2018 (tháng cuối có "
+           "dữ liệu) không?",
+       notes=NOW_NOTE + "'tháng này' = 12/2026."),
+     A("ừ lấy tháng 8/2018", order_count_sql(per("2018-08-01", "2018-09-01")), metric="order_count", tol=0, depends_on=0,
        carry=carry(("metric", "order_count")),
-       notes="'tuần này' = ISO week of the anchor: Mon 2018-08-27..Sun 2018-09-02 (data stops 08-29)."))
+       notes="The user answers the clarification (owner's example): order_count of August 2018."))
 
 IBM = f"SELECT {MONTH} AS month, COUNT(*) AS items\n{ITEMS_JOIN}\nWHERE {VALID}\n  AND {Y2018}\nGROUP BY 1"
 conv("hoi_tiep", "easy", [],
@@ -213,7 +216,7 @@ conv("hoi_tiep", "medium", ["calendar_vn"],
        notes="Black Friday 2016 = 2016-11-25; gmv of both days (long or wide)."))
 
 conv("hoi_tiep", "medium", [],
-     A("phân bố số kỳ trả góp của thanh toán thẻ tín dụng",
+     A("thanh toán thẻ tín dụng thường chia mấy kỳ, cho mình bảng số lần thanh toán theo số kỳ",
        "SELECT p.payment_installments, COUNT(*) AS payments\nFROM mart.fct_payments AS p\nWHERE p.payment_type = 'credit_card'\n"
        "GROUP BY p.payment_installments", tol=0, notes="credit_card payment rows by installments, all time."),
      A("trung bình là mấy kỳ",
@@ -242,7 +245,7 @@ conv("sua_y", "easy", [],
        carry=carry(("metric", "order_count"), ("period", "2018")), notes="Correction of the month: April 2018."))
 
 conv("sua_y", "medium", [],
-     A("doanh thu theo bang năm 2018", by_state(Y2018), metric="gmv", notes="gmv by customer state 2018."),
+     A("năm 2018 mỗi bang mang về bao nhiêu doanh thu", by_state(Y2018), metric="gmv", notes="gmv by customer state 2018."),
      A("ý mình là bang của người bán cơ",
        gmv_sql(Y2018, group="s.state", select_dim="s.state AS seller_state",
                extra_join="\nJOIN mart.dim_sellers AS s ON s.seller_id = i.seller_id"),
@@ -308,7 +311,7 @@ conv("sua_y", "medium", [],
 
 # ================================================================ doi_chu_de
 conv("doi_chu_de", "medium", [],
-     A("doanh thu 2018 theo bang", by_state(Y2018), metric="gmv", notes="gmv by state 2018."),
+     A("GMV 2018 chia theo bang của khách", by_state(Y2018), metric="gmv", notes="gmv by state 2018."),
      A("thôi, cho mình hỏi tỉ lệ hủy năm 2017", f"SELECT {CANCEL} AS cancel_rate\nFROM mart.fct_orders AS o\nWHERE {Y2017}",
        metric="cancel_rate", tol=RATE_TOL, depends_on=None,
        notes="Topic switch: a single 2017 cancel_rate; the state dimension of turn 0 must not be carried."))
