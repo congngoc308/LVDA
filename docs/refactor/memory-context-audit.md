@@ -257,8 +257,9 @@ date, have no data, and must not be answered from the last data date; a missing 
 
 When to ask back is decided structurally after the frame is built, not from words: the resolved period does not
 intersect the data range of the metric's time column (`profile.data_range`), a required slot is empty (no metric, no
-resolvable period), a requested measure has no catalog metric or column, or the resolver returns `clarify` because two
-readings differ materially. The ask-back states what exists (data range, available measures) and offers options as
+resolvable period), a requested measure has no catalog metric or column (owner decision 4), or the resolver returns
+`clarify` because two readings differ materially, including an ambiguous reference such as "bang kia" after two states
+were named, even when one reading is more likely (owner decision 9; the candidate referents become the options). The ask-back states what exists (data range, available measures) and offers options as
 buttons, each carrying the slot value it would set.
 
 The system then stores `pending = {about, reason, question, options[{id, label, slot value}], partial_frame, turn}`
@@ -346,7 +347,7 @@ Olist single-turn set for regressions, before the owner-approved run on `memory_
 ## 4. Decisions for the owner
 
 1. **Stale relative time — decided 23/12 (BRIEF.md).** Ask back with the data range and options; do not answer from the
-   last data date. The memory set encodes it: 13 `clarify` turns (9 dev, 4 test), 12 of them followed by a
+   last data date. The memory set encodes it: 14 `clarify` turns (10 dev, 4 test), 13 of them followed by a
    `clarify_reply` answer turn, plus one conversation where the user ignores the question (mem-0061). Today's
    `graph._stale_relative` already asks back in the simple case; the lean design moves the check onto the frame (2.4).
 2. **Dropping one-off filters on a self-contained new question** (rule 2.3, row "new"): the current resolver prompt says

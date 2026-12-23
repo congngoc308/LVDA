@@ -36,38 +36,47 @@
     "split_seed": 20262122,
     "files": {
       "olist_dev.jsonl": {
-        "sha256": "227f231095a6d30c8bb1a54f391bd990dcf61a07adddfd35569cc1b718d9f81c",
+        "sha256": "6cc4d337816bd32fe86be8b84b784686462a474fa276f5dd1eebf2a606bfa433",
         "conversations": 168,
         "turns": 192
       },
       "olist_test.jsonl": {
-        "sha256": "cc526e9e740a76451315cc0682204108cb312e63a51e9389b7239a17f3d5a70e",
+        "sha256": "42d94ec4b5a2e17166e9e8c163588f7b5f84f4eb3e45dc3ada1c6936cae45b13",
         "conversations": 108,
         "turns": 124
       }
+    },
+    "owner_decisions": "BRIEF.md decisions 1-9 (23/12/2026) applied",
+    "crosscheck": {
+      "dev_second_author": "crosscheck/olist_dev_b.jsonl",
+      "expect_kappa": 0.965,
+      "dev_conversations_b_disagrees_after_decisions": [
+        "olist-0255",
+        "olist-0272"
+      ]
     }
   },
   "memory": {
     "author": "agent:eval-memory",
-    "version": "v2.0",
+    "version": "v2.1",
     "created_at": "2026-12-23",
     "seed": 20261223,
     "db_id": 1,
     "builder": "build_memory/build.py",
     "files": {
       "memory_dev.jsonl": {
-        "sha256": "fea791555a73052e12fd03deb504a8f649072cfdc5753bad0f48a2fe587d47c3",
+        "sha256": "32ae3ff2141c99742936fda9f5ad722e6d16780eaaca73af2652ce20094abcfc",
         "conversations": 40,
-        "turns": 172,
+        "turns": 173,
         "by_expect": {
           "answer": 158,
-          "clarify": 9,
+          "clarify": 10,
           "text": 5
         },
         "sealed": false
       },
       "memory_test.jsonl": {
-        "sha256": "f73d67568399d9c7ffbea00c9f81cbc8c614ea5c50290077150090be519b7727",
+        "sha256": "26907cd65813e6756255d89bdd6d1a3c6b41127a1cf89fd191f571db762caf1b",
         "conversations": 21,
         "turns": 90,
         "by_expect": {

@@ -75,6 +75,25 @@ pii:
   - mart.dim_geolocation.lat
   - mart.dim_geolocation.lng
   - mart.fct_reviews.comment
+  # Owner decision 5 (BRIEF.md, 23/12/2026): customer_id is PII like customer_unique_id. The same personal columns in
+  # the staging views, the deprecated view and the raw schema (both readable by lvda_reader) are tagged too.
+  - mart.fct_orders.customer_id
+  - mart.fct_orders_v1.customer_id
+  - mart.stg_orders.customer_id
+  - mart.stg_customers.customer_id
+  - mart.stg_customers.customer_unique_id
+  - mart.stg_customers.zip_code_prefix
+  - mart.stg_geolocation.lat
+  - mart.stg_geolocation.lng
+  - mart.stg_reviews.comment
+  - raw.orders.customer_id
+  - raw.customers.customer_id
+  - raw.customers.customer_unique_id
+  - raw.customers.customer_zip_code_prefix
+  - raw.geolocation.geolocation_lat
+  - raw.geolocation.geolocation_lng
+  - raw.order_reviews.review_comment_title
+  - raw.order_reviews.review_comment_message
 
 deprecated:
   - mart.fct_orders_v1

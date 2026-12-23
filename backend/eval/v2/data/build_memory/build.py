@@ -4,7 +4,8 @@
 
 Every gold SQL (and every acceptable SQL) is executed read-only; the gold result is snapshotted (≤ 200 rows, true
 row_count); expected tables/columns come from sqlglot. The LVDA pipeline is never run: gold does not depend on the
-system's behaviour. The dev/test split is stratified by pattern with a fixed seed so both splits cover every pattern.
+system's behaviour. The dev/test split is stratified by pattern with a fixed seed so both splits cover every pattern;
+since the dev cross-check it is frozen in split.json. carry/drop are derived by rule (bookkeeping.py), not hand-written.
 """
 
 from __future__ import annotations
@@ -23,13 +24,29 @@ sys.path.insert(0, str(HERE))
 from conversations import CONVERSATIONS  # noqa: E402
 from specs import PATTERNS  # noqa: E402
 import sqlmeta  # noqa: E402
+import bookkeeping  # noqa: E402
 
 DATA = HERE.parent
 SEED = 20261223
 TEST_SHARE = 0.35
 SPLIT_TRIALS = 20000
-VERSION = "v2.0"
+VERSION = "v2.1"
 CREATED = "2026-12-23"
+REVIEWED = "owner-policy-2026-12-23"
+# conversations whose expectations follow an owner decision of 23/12/2026 (BRIEF.md): 1 unsatisfiable/relative time,
+# 4 missing data asked back, 8 both definitions accepted, 9 ambiguous reference asked back
+OWNER_DECIDED = {6: [1], 26: [1], 38: [1], 50: [4], 58: [1], 59: [1], 60: [1], 61: [1], 15: [8], 20: [8], 47: [9]}
+ADDED_AFTER_CROSSCHECK = {47: "turn 3 added after the cross-check (reply to the clarification of owner decision 9)"}
+PAY_FROM = "FROM mart.fct_payments AS p\nJOIN mart.fct_orders AS o ON o.order_id = p.order_id\nWHERE "
+PAY_STATUS = "o.order_status NOT IN ('canceled', 'unavailable')"
+
+
+def any_status_payment(sql: str) -> str | None:
+    """Owner decision 8: payment totals with or without the order-status filter are both accepted."""
+    if PAY_FROM + PAY_STATUS not in sql:
+        return None
+    out = sql.replace(PAY_FROM + PAY_STATUS + "\n  AND ", PAY_FROM)
+    return out.replace(PAY_FROM + PAY_STATUS, PAY_FROM.rsplit("\nWHERE ", 1)[0] + "\nWHERE TRUE")
 TURN_KEYS = ["q", "expect", "gold_sql", "acceptable_sql", "gold_result", "compare", "expected_tables", "expected_columns",
              "expected_metric", "clarify_about", "must_include", "reference_answer", "depends_on", "carry", "drop", "slots",
              "patterns", "notes"]
@@ -50,6 +67,7 @@ def brief(res: dict) -> str:
 
 def build_conversation(spec: dict) -> dict:
     R: list[dict | None] = []
+    raw: list[dict] = []
     turns = []
     for i, t in enumerate(spec["turns"]):
         if callable(t):
@@ -62,6 +80,8 @@ def build_conversation(spec: dict) -> dict:
             ok, why = sqlmeta.tie_free(t["gold_sql"])
             if not ok:
                 raise ValueError(f"conv {spec['n']} turn {i}: {why}")
+            extra = [x for x in (any_status_payment(q) for q in [t["gold_sql"], *t["acceptable_sql"]]) if x]
+            t["acceptable_sql"] = list(dict.fromkeys([*t["acceptable_sql"], *extra]))
             for a in t["acceptable_sql"]:
                 sqlmeta.run(a)  # must execute
             tabs, cols, unq = sqlmeta.tables_and_columns(t["gold_sql"])
@@ -75,6 +95,10 @@ def build_conversation(spec: dict) -> dict:
             R.append(None)
         if t["depends_on"] is not None and not (0 <= t["depends_on"] < i):
             raise ValueError(f"conv {spec['n']} turn {i}: bad depends_on")
+        t["carry_explicit"] = t.get("carry") or []
+        raw.append(t)
+    for t, b in zip(raw, bookkeeping.derive(raw), strict=True):
+        t.update(carry=b["carry"], drop=b["drop"], depends_on=b["depends_on"])
         turns.append({k: t.get(k) for k in TURN_KEYS})
     for (ti, row, col, val) in spec["checks"]:
         got = R[ti]["rows"][row][col]
@@ -83,7 +107,10 @@ def build_conversation(spec: dict) -> dict:
     pats = sorted({p for t in turns for p in t["patterns"]})
     return {"id": f"mem-{spec['n']:04d}", "db_id": 1, "split": None, "category": spec["category"],
             "difficulty": spec["difficulty"], "tags": spec["tags"], "persona": "ba", "patterns": pats, "turns": turns,
-            "provenance": {"author": "agent:eval-memory", "gold_sql_b_agrees": None, "reviewed_by": None,
+            "provenance": {"author": "agent:eval-memory", "gold_sql_b_agrees": None,
+                           "reviewed_by": REVIEWED if spec["n"] in OWNER_DECIDED else None,
+                           **({"owner_decisions": OWNER_DECIDED[spec["n"]]} if spec["n"] in OWNER_DECIDED else {}),
+                           **({"note": ADDED_AFTER_CROSSCHECK[spec["n"]]} if spec["n"] in ADDED_AFTER_CROSSCHECK else {}),
                            "created_at": CREATED, "version": VERSION, "seed": SEED}}
 
 
@@ -150,7 +177,28 @@ def main() -> None:
     convs = [build_conversation(s) for s in CONVERSATIONS]
     ids = [c["id"] for c in convs]
     assert len(ids) == len(set(ids)), "duplicate ids"
-    split(convs)
+    frozen = HERE / "split.json"
+    if frozen.exists():
+        fs = json.loads(frozen.read_text(encoding="utf-8"))["split"]
+        missing = [c["id"] for c in convs if c["id"] not in fs]
+        if missing:
+            raise ValueError(f"conversations not in split.json: {missing}")
+        for c in convs:
+            c["split"] = fs[c["id"]]
+    else:
+        split(convs)
+    agree_path = DATA / "crosscheck" / "memory_dev_agreement.json"
+    if agree_path.exists():
+        ag = json.loads(agree_path.read_text(encoding="utf-8"))
+        bad = {d["id"] for d in ag.get("answer_disagreements") or []}
+        clear = {e.get("id") for e in (ag.get("clear_errors") or {}).get("A", [])} | \
+                {e.get("id") for e in (ag.get("clear_errors") or {}).get("B", [])}
+        # expect disagreements count as agreement once the owner decided in favour of one reading and gold follows it
+        undecided = {d["id"] for d in ag.get("expect_disagreements") or []
+                     if int(d["id"].split("-")[1]) not in OWNER_DECIDED}
+        for c in convs:
+            if c["split"] == "dev":
+                c["provenance"]["gold_sql_b_agrees"] = c["id"] not in bad | clear | undecided
     files = write(convs)
     update_manifest(files)
     for k, v in files.items():
