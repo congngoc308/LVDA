@@ -56,11 +56,37 @@ def dump_catalog(run_dir: Path, db_id: int) -> dict:
     try:
         from lvda.metrics import list_metrics
 
-        data["metrics"] = [m["id"] for m in list_metrics(db_id)]
+        from . import sqlinfo
+
+        ms = list_metrics(db_id)
+        data["metrics"] = [m["id"] for m in ms]
+        key = sqlinfo.register_schema(data["schema"])
+        # aggregates of each canonical metric SQL: lets the scorer recognise a metric written as ad-hoc SQL
+        data["metric_aggs"] = {m["id"]: sorted(sqlinfo.shape(m.get("canonical_sql"), key).aggregates) for m in ms
+                               if m.get("canonical_sql")}
     except Exception:  # noqa: BLE001
-        data["metrics"] = []
+        data["metrics"], data["metric_aggs"] = [], {}
     write_json(p, data)
     return data
+
+
+def preflight_index(db_id: int) -> dict[str, Any]:
+    """Build the search index and embed every pending card before measuring (db 2 ships mostly unembedded: the first
+    run would retrieve with a partial vector index). Returns the coverage recorded in the manifest."""
+    from lvda import db
+    from lvda.rag import index
+
+    t0 = time.perf_counter()
+    index.ensure_index(db_id)
+    if hasattr(index, "embed_pending"):
+        index.embed_pending(db_id, wait=True)
+    row = db.fetch_one("SELECT count(*) AS n, count(embedding) AS e FROM app.rag_cards WHERE database_id = %s", (db_id,)) or {}
+    by_kind = db.fetch_all("SELECT kind, count(*) AS n, count(embedding) AS e FROM app.rag_cards WHERE database_id = %s "
+                           "GROUP BY kind ORDER BY kind", (db_id,))
+    out = {"cards": row.get("n"), "embedded": row.get("e"), "by_kind": {r["kind"]: [r["e"], r["n"]] for r in by_kind},
+           "seconds": round(time.perf_counter() - t0, 1)}
+    log(f"index db {db_id}: {out['embedded']}/{out['cards']} cards embedded ({out['seconds']} s)")
+    return out
 
 
 def _run_gold(sql: str) -> tuple[dict | None, str | None, float]:
@@ -203,6 +229,14 @@ def main(argv: list[str]) -> None:
         if allowed and model not in allowed:
             raise SystemExit(f"pinned model {pin} is not in the allowed list {allowed}")
     capture.install(freeze_learning=cfg.get("freeze_learning", True))
+    try:
+        from lvda import ablate
+
+        abl = {"supported": True, "active": sorted(ablate.active())}
+    except ImportError:
+        abl = {"supported": False, "active": []}
+    if os.getenv("LVDA_ABLATE") and not abl["supported"]:
+        log("warning: LVDA_ABLATE is set but this backend has no lvda.ablate: only the harness freeze applies")
     items: list[dict] = []
     for f in cfg["data_files"]:
         its, _ = schema.load(f, allow_sealed=cfg.get("allow_sealed", False))
@@ -231,7 +265,7 @@ def main(argv: list[str]) -> None:
         "config_hash": cfg["config_hash"], "config": {"backend": str(backend), "env": cfg.get("env_masked", {}), "pin": pin,
                                                         "freeze_learning": cfg.get("freeze_learning", True), "runs": cfg["runs"],
                                                         "parallel": cfg["parallel"], "label": cfg.get("label")},
-        "code": fp, "python": sys.version.split()[0],
+        "code": fp, "python": sys.version.split()[0], "ablate": abl,
         "data": [{"file": Path(f).name, "sha256": sha256_file(f), "items": sum(1 for x in items if x.get("_file") == Path(f).name),
                   "turns": sum(len(x["turns"]) for x in items if x.get("_file") == Path(f).name)} for f in cfg["data_files"]],
         "items": len(items), "turns": sum(len(x["turns"]) for x in items), "db_ids": db_ids,
@@ -243,10 +277,8 @@ def main(argv: list[str]) -> None:
     if errs:
         log(f"validator: {len(errs)} errors (items with errors are still run; see `python -m eval.v2.run --validate`)")
     gold = build_gold(run_dir, items)
-    from lvda.rag.index import ensure_index
-
-    for d in db_ids:  # warm-up outside any timed turn
-        ensure_index(d)
+    man["index"] = {str(d): preflight_index(d) for d in db_ids}  # warm-up and full embedding, outside any timed turn
+    write_json(man_path, man)
     done = {(x["item"], x["item_hash"], x["run"]) for x in read_jsonl(run_dir / "records.jsonl")
             if x.get("config_hash") == cfg["config_hash"] or cfg.get("force")}
     hashes = {x["id"]: schema.item_hash(x) for x in items}

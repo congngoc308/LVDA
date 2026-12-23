@@ -34,19 +34,30 @@ def is_num(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and not (isinstance(v, float) and math.isnan(v))
 
 
+NULL_LABELS = {"unknown", "null", "none", "n/a", "", "(không có)", "không có", "không xác định", "khong xac dinh"}
+_QY = re.compile(r"^(\d{4})[- ]?q([1-4])$", re.I)  # 2017-Q1, 2017Q1 (execute.py writes quarter keys as 2024-Q2)
+_QY2 = re.compile(r"^q([1-4])[/ -](\d{4})$", re.I)  # Q1/2017
+
+
 def canon(v: Any) -> Any:
-    """Comparable form of a cell: float for numbers, ("d", iso) for dates, ("t", iso) for timestamps, ("s", text)."""
+    """Comparable form of a cell: float for numbers (booleans as 1/0), ("d", iso) for dates and period keys, ("t", iso)
+    for timestamps, ("s", text) for text, case-folded and trimmed. NULL and placeholder labels ('unknown', '') are the
+    same value: gold groups use COALESCE(x, 'unknown') where a system may keep NULL."""
     if v is None:
         return None
     if isinstance(v, bool):
-        return ("b", v)
+        return 1.0 if v else 0.0
     if is_num(v):
         return float(v)
     if isinstance(v, float):  # NaN
         return None
     if isinstance(v, (date, datetime)):
         v = v.isoformat()
-    s = unicodedata.normalize("NFC", str(v)).strip()
+    s = re.sub(r"\s+", " ", unicodedata.normalize("NFC", str(v)).strip())
+    if s.casefold() in NULL_LABELS:
+        return None
+    if s.casefold() in ("true", "false"):
+        return 1.0 if s.casefold() == "true" else 0.0
     m = _DT.match(s)
     if m:
         y, mo, d, hh, mi, ss = m.groups()
@@ -59,7 +70,35 @@ def canon(v: Any) -> Any:
     m = _MY.match(s)
     if m and 1 <= int(m.group(1)) <= 12:
         return ("d", f"{m.group(2)}-{int(m.group(1)):02d}-01")
-    return ("s", s)
+    m = _QY.match(s) or _QY2.match(s)
+    if m:
+        y, q = (m.group(1), m.group(2)) if m.re is _QY else (m.group(2), m.group(1))
+        return ("d", f"{y}-{(int(q) - 1) * 3 + 1:02d}-01")
+    return ("s", s.casefold())
+
+
+def _is_year_date(v: Any) -> bool:
+    return isinstance(v, tuple) and v[0] == "d" and v[1].endswith("-01-01")
+
+
+def _is_year_int(v: Any) -> bool:
+    return isinstance(v, float) and v.is_integer() and 1900 <= v <= 2100
+
+
+def _align_years(gv: list[list], pv: list[list]) -> None:
+    """A year key may be a DATE (date_trunc('year')) on one side and an integer (EXTRACT(YEAR)) on the other: convert the
+    predicted column to the gold representation when the gold has such a column."""
+    def all_(col, f):
+        vals = [x for x in col if x is not None]
+        return bool(vals) and all(f(x) for x in vals)
+
+    gold_dates = any(all_(c, _is_year_date) for c in gv)
+    gold_ints = any(all_(c, _is_year_int) for c in gv)
+    for q, col in enumerate(pv):
+        if gold_dates and all_(col, _is_year_int) and not any(all_(c, _is_year_int) for c in gv):
+            pv[q] = [None if x is None else ("d", f"{int(x)}-01-01") for x in col]
+        elif gold_ints and all_(col, _is_year_date) and not any(all_(c, _is_year_date) for c in gv):
+            pv[q] = [None if x is None else float(x[1][:4]) for x in col]
 
 
 def num_close(a: float, b: float, rel: float, abs_: float) -> bool:
@@ -169,6 +208,8 @@ def compare_tables(gold: dict | None, pred: dict | None, opts: dict | None = Non
         return {"match": False, "reason": "extra_columns", **info, "col_recall": None, "row_recall": None}
     gv = [[r[j] for r in grows] for j in range(len(gcols))]
     pv = [[r[j] for r in prows] for j in range(len(pcols))]
+    _align_years(gv, pv)
+    prows = [[pv[q][i] for q in range(len(pcols))] for i in range(len(prows))]
     if len(grows) != len(prows):
         recall = [max((_value_overlap(gv[j], pv[q], rel, abs_) for q in range(len(pcols))), default=0.0) for j in range(len(gcols))]
         return {"match": False, "reason": "row_count", **info,
@@ -240,6 +281,41 @@ def compare_tables(gold: dict | None, pred: dict | None, opts: dict | None = Non
             **({"search_capped": True} if state["checks"] >= MAX_FULL_CHECKS else {})}
 
 
+MAX_RELABEL = 5
+
+
+def relabel_check(gold: dict, pred: dict, opts: dict | None) -> dict[str, Any] | None:
+    """Diagnostic only (never counted in EX): would the tables match if one predicted label column were renamed one-to-one
+    into the gold labels (derived group labels such as is_late = true/false vs 'Trễ'/'Đúng hạn', delivery buckets)?
+    A consistent rename cannot be told apart from a swap of two groups, so a hit is listed for review, not accepted."""
+    gr, pr = gold.get("rows") or [], pred.get("rows") or []
+    if not gr or len(gr) != len(pr):
+        return None
+    from itertools import permutations
+
+    for j, _gc in enumerate(gold["columns"]):
+        gvals = [canon(r[j]) for r in gr]
+        gset = sorted({v for v in gvals if isinstance(v, tuple) and v[0] == "s"}, key=str)
+        if not 2 <= len(gset) <= MAX_RELABEL or any(isinstance(v, float) for v in gvals):
+            continue
+        for q, _pc in enumerate(pred["columns"]):
+            pvals = [canon(r[q]) for r in pr]
+            pset = sorted({v for v in pvals if v is not None and not isinstance(v, float)}, key=str)
+            if len(pset) != len(gset) or set(pset) & set(gset):
+                continue
+            if sorted(Counter(gvals).values()) != sorted(Counter(pvals).values()):
+                continue
+            for perm in permutations(gset):
+                mp = dict(zip(pset, perm, strict=True))
+                rows = [list(r) for r in pr]
+                for r, v in zip(rows, pvals, strict=True):
+                    r[q] = mp.get(v, v)[1] if isinstance(mp.get(v), tuple) else r[q]
+                if compare_tables(gold, {**pred, "rows": rows}, opts).get("match"):
+                    return {"gold_column": gold["columns"][j], "pred_column": pred["columns"][q],
+                            "rename": {str(k[1]): str(v[1]) for k, v in mp.items()}}
+    return None
+
+
 def _best_partial(gv, pv, grows, prows, cands, ordered, rel, abs_) -> float | None:
     """Row recall over the gold columns that do have a compatible predicted column (first candidate each)."""
     js = [j for j in range(len(gv)) if cands[j]]
@@ -296,6 +372,10 @@ def compare_any(golds: list[dict], preds: list[tuple[str, dict]], opts: dict | N
             r = {**r, "gold_index": gi, "candidate": name}
             if r["match"]:
                 return r
+            if r.get("reason") in ("column_missing", "values"):
+                rl = relabel_check(g, p, opts)
+                if rl:
+                    r["relabel_match"] = rl
             if best is None or _rank(r) > _rank(best):
                 best = r
     return best or {"match": False, "reason": "no_result", "col_recall": 0.0, "row_recall": 0.0}

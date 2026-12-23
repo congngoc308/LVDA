@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,10 @@ CLARIFY_ABOUT = {"time", "metric", "entity", "scope", "other"}
 SLOTS = {"metric", "period", "filter", "dimension", "entity", "sort", "limit"}
 COMPARE_KEYS = {"order_matters": bool, "rel_tol": (int, float), "abs_tol": (int, float), "allow_extra_columns": bool,
                 "top_k": (int, type(None))}
+PATTERNS = {"ellipsis", "change_period", "change_filter", "change_dimension", "change_metric", "add_filter", "remove_filter",
+            "drill_down", "roll_up", "result_op", "compare_previous", "correction", "topic_switch", "topic_return", "coreference",
+            "persist_constraint", "drop_after_switch", "reset", "long_range", "clarify_reply", "text_followup", "noisy"}
+SLOT_KEYS = {"metric", "period", "filters", "dimension", "sort", "limit", "offset", "threshold"}
 FORBIDDEN_DB = {42, 43}
 ALLOWED_DB = {1, 2}
 
@@ -129,7 +134,8 @@ def validate(items: list[dict], schema: dict | None = None, file_label: str = ""
         if it.get("persona") not in PERSONAS:
             add("error", "persona", f"persona {it.get('persona')!r}")
         prov = it.get("provenance")
-        if not isinstance(prov, dict):
+        prov = prov if isinstance(prov, dict) else None
+        if prov is None:
             add("error", "provenance", "missing provenance")
         else:
             for k in ("author", "gold_sql_b_agrees", "reviewed_by", "created_at", "version"):
@@ -137,6 +143,9 @@ def validate(items: list[dict], schema: dict | None = None, file_label: str = ""
                     add("warning", "provenance", f"provenance.{k} missing")
             if prov.get("gold_sql_b_agrees") is False and not prov.get("reviewed_by"):
                 add("warning", "gold_disagreement", "second gold SQL disagrees and nobody reviewed it")
+        _patterns(it.get("patterns"), add, None)
+        if prov and "seed" in prov and not isinstance(prov.get("seed"), int):
+            add("warning", "provenance", "provenance.seed is not an integer")
         turns = it.get("turns")
         if not isinstance(turns, list) or not turns:
             add("error", "turns", "turns must be a non-empty list")
@@ -232,6 +241,43 @@ def _turn(t: Any, i: int, add, key: int, known_metrics: set[str]) -> None:
             add("warning", "carry", "carry without depends_on", i)
     if i == 0 and (dep is not None or carry):
         add("error", "depends_on", "the first turn cannot depend on an earlier one", i)
+    # memory-set extensions (README_memory.md): patterns, slots, drop, must_include alternatives "a|b"
+    _patterns(t.get("patterns"), add, i)
+    sl = t.get("slots")
+    if sl is not None:
+        if not isinstance(sl, dict):
+            add("error", "slots", "slots must be an object", i)
+        else:
+            for k in sl:
+                if k not in SLOT_KEYS:
+                    add("warning", "slots", f"unknown slot {k!r}", i)
+            per = sl.get("period")
+            for x in (per if isinstance(per, list) else [per] if per is not None else []):
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}", str(x)):
+                    add("error", "slots", f"period {x!r} is not 'start..end' (ISO dates, end exclusive)", i)
+            if not isinstance(sl.get("filters") or [], list):
+                add("error", "slots", "slots.filters must be a list of 'col op value'", i)
+            for f in sl.get("filters") or []:
+                if sqlinfo.parse(f"SELECT 1 WHERE {f}") is None:
+                    add("error", "slots", f"filter {f!r} is not a SQL condition", i)
+    drop = t.get("drop")
+    if drop is not None and (not isinstance(drop, list)
+                             or any(not isinstance(d, dict) or d.get("slot") not in SLOTS or "value" not in d for d in drop)):
+        add("error", "drop", f"bad drop list {drop!r}", i)
+    for f in t.get("must_include") or []:
+        if not isinstance(f, str) or not any(a.strip() for a in f.split("|")):
+            add("error", "must_include", f"empty or non-text fact {f!r}", i)
+
+
+def _patterns(v: Any, add, i: int | None) -> None:
+    if v is None:
+        return
+    if not isinstance(v, list):
+        add("error", "patterns", "patterns must be a list", i)
+        return
+    for x in v:
+        if x not in PATTERNS:
+            add("warning", "patterns", f"unknown pattern {x!r}", i)
 
 
 def _sql_ok(sql: str, label: str, add, i: int) -> None:

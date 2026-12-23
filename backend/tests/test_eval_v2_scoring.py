@@ -93,3 +93,53 @@ def test_score_turn_answer_carry_and_security():
 def test_must_include_accent_insensitive_and_numbers():
     r = score.must_include(["phí vận chuyển", "41,5"], "GMV gom gia hang va phi van chuyen, chiếm 41.5%")
     assert r["found"] == 2
+
+
+def test_must_include_alternatives():
+    r = score.must_include(["freight_value|phí vận chuyển", "7/2018|07/2018|quý 3"], "Gồm phi van chuyen, tháng 07/2018")
+    assert r["found"] == 2
+    assert score.must_include(["a|b"], "không có")["missing"] == ["a|b"]
+
+
+def test_slots_drop_and_extra_filters():
+    t = {"q": "còn 2018 theo bang?", "expect": "answer", "gold_sql": GOLD.replace("AND o.customer_state = 'RJ' ", ""),
+         "slots": {"metric": "order_count", "period": "2018-01-01..2019-01-01", "filters": [], "dimension": "customer_state"},
+         "drop": [{"slot": "filter", "value": "customer_state = 'RJ'"}, {"slot": "period", "value": "2017-01-01..2018-01-01"}]}
+    rec = {"final_sql": GOLD + "", "interpretation": {"metric_id": "order_count"}, "result": {"columns": ["n"], "rows": [[1]]}}
+    cat = {}
+    slots = {c["slot"]: c["ok"] for c in score.slot_checks(t, rec, False, KEY, cat)}
+    assert slots == {"metric": True, "period": True, "dimension": False}
+    drops = {d["slot"]: d["present"] for d in score.drop_checks(t, rec, False, KEY, cat)}
+    assert drops == {"filter": True, "period": False}  # the RJ filter of the earlier topic leaked
+    assert score.extra_filters(t, rec, KEY) == ["mart.fct_orders.customer_state = RJ"]
+    assert all(not d["present"] for d in score.drop_checks(t, rec, True, KEY, cat))  # a matching result holds none
+
+
+def test_slot_columns_from_other_tables():
+    assert score.col_matches("customer_state", "mart.dim_customers.state")
+    assert score.col_matches("seller_state", "mart.dim_sellers.state")
+    assert not score.col_matches("seller_state", "mart.dim_customers.state")
+    rec = {"final_sql": None, "interpretation": {"filters": [{"column": "mart.dim_customers.state", "value": "SP"}],
+                                                 "time": {"start": "2018-01-01", "end": "2019-01-01"}}}
+    ps = sqlinfo.shape(None, KEY)
+    assert score.slot_present("filter", "customer_state = 'SP'", rec, ps, {}, KEY)
+    assert score.slot_present("period", "2018-01-01..2019-01-01", rec, ps, {}, KEY)
+
+
+def test_strict_tables():
+    t = {"gold_sql": GOLD, "expected_tables": ["mart.fct_orders"], "acceptable_sql": []}
+    assert score.strict_tables(t, {"final_sql": GOLD}, {"gold_index": 0}, {}) is True
+    other = GOLD.replace("mart.fct_orders", "mart.fct_orders_v1")
+    assert score.strict_tables(t, {"final_sql": other}, {}, {"deprecated": ["mart.fct_orders_v1"]}) is False
+    raw = GOLD + " AND o.order_id IN (SELECT order_id FROM raw.orders)"
+    assert score.strict_tables(t, {"final_sql": raw}, {}, {}) is False
+    assert score.strict_tables(t, {"final_sql": None}, {}, {}) is None
+
+
+def test_chain_ok():
+    it = item([{"q": "a", "expect": "answer"}, {"q": "b", "expect": "answer", "depends_on": 0},
+               {"q": "c", "expect": "answer", "depends_on": 1}, {"q": "d", "expect": "answer"}])
+    conv = [{"expect": "answer", "correct": True}, {"expect": "answer", "correct": False}, {"expect": "answer", "correct": True}]
+    assert score._chain_ok(it, 1, conv[:1]) is True
+    assert score._chain_ok(it, 2, conv[:2]) is False
+    assert score._chain_ok(it, 3, conv) is None
