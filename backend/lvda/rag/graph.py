@@ -2013,6 +2013,17 @@ def _to_run(st: dict[str, Any], thread_id: str, rid: str, t_all: float) -> dict[
                                      base_verdict=d.get("base_verdict"),
                                      compare_table=d.get("compare_table"),
                                      metric_ids=d.get("metric_ids") or None)
+    if isinstance(run.get("interpretation"), dict):
+        # trường có cấu trúc cho đánh giá (eval v2 đọc hành vi và ngữ cảnh truy xuất từ đây, không đọc chữ câu trả lời):
+        # lượt kết thúc bằng hỏi lại người dùng, và schema slice M6 đưa cho bước viết SQL
+        if out.get("clarify"):
+            run["interpretation"]["clarify"] = True
+        sl = st.get("schema_slice") or {}
+        if sl.get("tables"):
+            run["interpretation"]["retrieval"] = {
+                "tables": [t["table"] for t in sl["tables"]],
+                "columns": [f"{t['table']}.{c['name']}" for t in sl["tables"] for c in t.get("columns") or []],
+                "backup": list(sl.get("backup_tables") or [])}
     if isinstance(run.get("answer"), dict) and run["answer"].get("verdict") and run.get("status") == "replied":
         # câu trả lời bằng chữ có phán quyết thật (kiểm “A = B / C” bằng SQL chuẩn, chạy thử SQL bỏ bộ lọc qua bộ kiểm)
         run["final_verdict"] = run["answer"].pop("verdict")

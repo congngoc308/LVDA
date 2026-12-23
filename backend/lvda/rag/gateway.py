@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import json
 import logging
@@ -95,13 +96,33 @@ class _Quota:
 
 
 def _keys(provider: str) -> list[str]:
+    """Khóa của nhà cung cấp: khóa cắm từ giao diện cho database đang hỏi (đứng đầu) cộng các khóa trong biến môi trường
+    (KEY=a,b,c), bỏ trùng. Mọi khóa đều được dùng: _pick_key xoay vòng, khóa nào 429 thì thử khóa khác cùng model trước."""
     from lvda import llm_keys
 
-    cfg = llm_keys.active()  # khóa cắm từ giao diện cho database đang hỏi: dùng trước khóa trong biến môi trường
-    if cfg and cfg.provider == provider:
-        return [cfg.key]
+    cfg = llm_keys.active()
+    ui = [cfg.key] if cfg and cfg.provider == provider else []
     raw = os.getenv(PROVIDERS[provider]["env"], "") or os.getenv(PROVIDERS[provider]["env"] + "S", "")
-    return [k.strip() for k in raw.split(",") if k.strip()]
+    return list(dict.fromkeys(ui + [k.strip() for k in raw.split(",") if k.strip()]))
+
+
+# Ghim một model cho cả tiến trình (LVDA_LLM_PIN=gemini:gemini-3.1-flash-lite) hoặc cho một đoạn mã (with pin(...)): chuỗi
+# chỉ còn đúng model đó, không chuyển sang model mạnh hơn khi lỗi hay gửi kép. Dùng cho thí nghiệm đánh giá (đổi model là
+# biến gây nhiễu) và cho bộ chấm (phải là model đã chọn). Không ghim thì chuỗi như cũ.
+_pin: contextvars.ContextVar[str | None] = contextvars.ContextVar("lvda_llm_pin", default=None)
+
+
+def pinned_model() -> str | None:
+    return _pin.get() or (os.getenv("LVDA_LLM_PIN") or "").strip() or None
+
+
+@contextlib.contextmanager
+def pin(model: str | None):
+    tok = _pin.set(model)
+    try:
+        yield
+    finally:
+        _pin.reset(tok)
 
 
 def _chain(role: str) -> list[tuple[str, str]]:
@@ -114,6 +135,15 @@ def _chain(role: str) -> list[tuple[str, str]]:
         prov, _, model = item.strip().partition(":")
         if prov in PROVIDERS and model:
             out.append((prov, model))
+    pinned = pinned_model()
+    if pinned:
+        prov, _, model = pinned.rpartition(":")
+        if not prov:
+            prov = next((p for p, m in out if m == model), cfg.provider if cfg else "")
+        allowed = llm_keys.ALLOWED.get(prov)
+        if prov not in PROVIDERS or (allowed and model not in allowed):
+            return []  # model ghim không được phép: không gọi gì (GatewayUnavailable), không lặng lẽ dùng model khác
+        return [(prov, model)]
     return out
 
 
@@ -124,9 +154,10 @@ SLOW_SECONDS = 300  # quá thời gian chờ (LLM_TIMEOUT_S): nghỉ vài phút 
 class _ModelFailed(Exception):
     """Một model không trả được JSON (429, 5xx, quá giờ, lỗi vĩnh viễn): chuyển sang model kế tiếp."""
 
-    def __init__(self, errors: list[str], retries: int):
+    def __init__(self, errors: list[str], retries: int, rate_limited: bool = False):
         super().__init__("; ".join(errors[-2:]))
         self.errors, self.retries = errors, retries
+        self.rate_limited = rate_limited  # 429: hạn mức tính theo khóa, khóa khác cùng model có thể còn
 
 
 _pool: ThreadPoolExecutor | None = None
@@ -218,9 +249,9 @@ class ModelGateway:
         return [{"role": r, "provider": p, "model": m, "has_key": bool(_keys(p))}
                 for r in ("fast", "strong") for p, m in _chain(r)]
 
-    def _pick_key(self, provider: str, model: str = "") -> str | None:
+    def _pick_key(self, provider: str, model: str = "", exclude: set[str] | frozenset[str] = frozenset()) -> str | None:
         """Khóa còn hạn mức cho model này. Hạn mức tính theo khóa và model: Gemini, Groq… giới hạn riêng từng model, model này
-        hết thì model khác của cùng khóa vẫn dùng được."""
+        hết thì model khác của cùng khóa vẫn dùng được. exclude: khóa đã thử cho model này trong lời gọi hiện tại."""
         keys = _keys(provider)
         for k in keys:
             self._load_state(provider, k)
@@ -229,6 +260,8 @@ class ModelGateway:
             start = self._rr.get(provider, 0)
             for i in range(len(keys)):
                 k = keys[(start + i) % len(keys)]
+                if k in exclude:
+                    continue
                 q = self._quotas.setdefault(self._qkey(provider, k, model), _Quota(PROVIDERS[provider]["rpm"], PROVIDERS[provider]["rpd"]))
                 if q.available(now):
                     q.hit(now)
@@ -279,6 +312,15 @@ class ModelGateway:
         retries = 0
         chain = iter(_chain(role))
         running: dict[Any, tuple[str, str]] = {}
+        used: dict[tuple[str, str], set[str]] = {}  # khóa đã gửi cho từng model trong lời gọi này
+
+        def submit(provider: str, model: str, key: str) -> None:
+            used.setdefault((provider, model), set()).add(key)
+            left = obs.remaining()
+            timeout = config.LLM_TIMEOUT_S if left is None else max(min(config.LLM_TIMEOUT_S, left), 5.0)
+            fut = _call_pool().submit(contextvars.copy_context().run, self._try_model, provider, model, key, task, user,
+                                      schema, system, max_tokens, temperature, timeout)
+            running[fut] = (provider, model)
 
         def start_next() -> bool:
             for provider, model in chain:
@@ -289,13 +331,17 @@ class ModelGateway:
                     if _keys(provider):
                         errors.append(f"{provider}/{model}: đang tạm nghỉ sau lỗi trước")
                     continue
-                left = obs.remaining()
-                timeout = config.LLM_TIMEOUT_S if left is None else max(min(config.LLM_TIMEOUT_S, left), 5.0)
-                fut = _call_pool().submit(contextvars.copy_context().run, self._try_model, provider, model, key, task, user,
-                                          schema, system, max_tokens, temperature, timeout)
-                running[fut] = (provider, model)
+                submit(provider, model, key)
                 return True
             return False
+
+        def retry_other_key(provider: str, model: str) -> bool:
+            """429 là hết hạn mức của một khóa: thử cùng model bằng khóa khác còn hạn mức trước khi sang model mạnh hơn."""
+            key = self._pick_key(provider, model, exclude=used.get((provider, model), set()))
+            if key is None:
+                return False
+            submit(provider, model, key)
+            return True
 
         if not start_next():
             self.stats["failures"] += 1
@@ -310,12 +356,14 @@ class ModelGateway:
                     log.info(json.dumps({"gateway": "hedge", "task": task, "after_s": config.LLM_HEDGE_S}))
                 continue
             for f in done:
-                running.pop(f)
+                provider, model = running.pop(f)
                 try:
                     res: GatewayResult = f.result()
                 except _ModelFailed as e:
                     errors.extend(e.errors)
                     retries += e.retries
+                    if e.rate_limited:
+                        retry_other_key(provider, model)
                     continue
                 res.retries += retries
                 res.errors = errors + res.errors
@@ -342,10 +390,10 @@ class ModelGateway:
             # Gemini 2.5 mặc định "suy nghĩ" trước khi trả lời (~10–15 s mỗi lần gọi): tắt với Flash, giảm tối thiểu với Pro
             payload["reasoning_effort"] = "none" if "flash" in model else "low"
 
-        def fail(reason: str) -> _ModelFailed:
+        def fail(reason: str, rate_limited: bool = False) -> _ModelFailed:
             obs.record(f"llm:{task}", "llm", (time.perf_counter() - t_start) * 1000, started=t_start, provider=provider,
-                       model=model, error=reason[:120])
-            return _ModelFailed(errors, retries + 1)
+                       model=model, error=reason[:120], key=_key_hash(key)[:8])
+            return _ModelFailed(errors, retries + 1, rate_limited)
 
         for _attempt in range(3):  # chỉ để sửa tham số (400) hay sửa JSON sai lược đồ; lỗi phía máy chủ thì sang model kế
             t0 = time.perf_counter()
@@ -367,7 +415,7 @@ class ModelGateway:
                     self._exclude_today(provider, key, model, why)  # hết hạn mức ngày: loại tới khi đặt lại
                 else:
                     self._block(provider, key, seconds, model, why)
-                raise fail("429")  # sang model kế tiếp (cùng khóa hoặc khóa khác) thay vì chờ
+                raise fail("429", rate_limited=True)  # thử khóa khác cùng model, hết khóa thì sang model kế tiếp, không chờ
             if r.status_code >= 500:
                 # 503 quá tải: không thử lại cùng model (mỗi lần có thể chờ hàng chục giây), sang model kế tiếp ngay
                 errors.append(f"{provider}/{model}: {r.status_code}")
@@ -399,7 +447,7 @@ class ModelGateway:
             pin, pout = PROVIDERS[provider]["price"]
             log.info(json.dumps({"gateway": task, "provider": provider, "model": model, "ms": ms, "tokens": tin + tout}))
             obs.record(f"llm:{task}", "llm", (time.perf_counter() - t_start) * 1000, started=t_start, provider=provider,
-                       model=model, tokens=tin + tout, retries=retries or None)
+                       model=model, tokens=tin + tout, retries=retries or None, key=_key_hash(key)[:8])
             return GatewayResult(data, raw, provider, model, tin, tout, round(tin / 1000 * pin + tout / 1000 * pout, 6),
                                  ms, retries, errors)
         raise fail("sai lược đồ sau 3 lần")
