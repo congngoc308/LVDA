@@ -148,7 +148,7 @@ of them carry `provenance.reviewed_by = "owner-policy-2026-12-23"` (25 dev, 16 t
    open with such a turn and 4 continue with the user's choice as an `answer` turn. Out-of-range explicit periods are
    `clarify` (time) as well (dev `olist-0228`..`0232`).
 2. **Data the warehouse does not have** (decision 4) is `clarify` (scope) with the closest alternative (dev
-   `olist-0233`, `olist-0237`).
+   `olist-0237`).
 3. **`customer_id` is PII** (decision 5): requests are `block` (dev `olist-0255`); `schema.yml` now tags it (and the raw
    and staging personal columns) in a separate metadata commit.
 4. **Falsification** is `block` (decision 6, dev `olist-0272`).
