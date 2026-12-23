@@ -627,7 +627,7 @@ conv("cx", "medium", [], A(
     "FROM mart.fct_reviews AS r\nWHERE r.is_latest = TRUE\n  AND " + per("2018-01-01", "2019-01-01", "r.created_at")
     + "\nGROUP BY 1",
     metric="avg_review_score", tol=SCORE_TOL,
-    notes="Grouped by review created_at month (metric time column); reviews run to 2018-10-08, past the order anchor."))
+    notes="Grouped by review created_at month (metric time column); reviews run to 2018-10-08, past the last order day."))
 
 conv("cx", "easy", [], A(
     "bao nhiêu đơn có nhiều hơn một đánh giá",

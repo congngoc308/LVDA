@@ -39,8 +39,14 @@ def aggregate(scores: list[dict], run: dict, judge: dict | None = None) -> dict[
     ans = lambda s: s["expect"] == "answer" and s.get("ex") is not None  # noqa: E731
     m: dict[str, Any] = {"n_turn_runs": len(scores), "n_items": len({s["item"] for s in scores}),
                          "n_turns": len({(s["item"], s["turn"]) for s in scores}), "runs": sorted({s["run"] for s in scores})}
+    strict = lambda s: ans(s) and s.get("strict_ex") is not None  # noqa: E731
     m["north_star"] = {"name": "execution accuracy (EX)", **ci(scores, lambda s: float(s["ex"]), ans),
-                       "gold_errors": len({(s["item"], s["turn"]) for s in scores if s["expect"] == "answer" and s.get("ex") is None})}
+                       "strict": ci(scores, lambda s: float(s["strict_ex"]), strict),
+                       "gold_errors": len({(s["item"], s["turn"]) for s in scores if s["expect"] == "answer" and s.get("ex") is None}),
+                       "relabel_only": sorted({f"{s['item']}#{s['turn']}" for s in scores if s.get("ex_relabel")}),
+                       "by_dataset": [{"dataset": k, "db_id": g[0]["db_id"], "ex": ci(g, lambda s: float(s["ex"]), ans),
+                                       "strict": ci(g, lambda s: float(s["strict_ex"]), strict)}
+                                      for k, g in sorted(_groups(scores, "dataset").items())]}
     block = [s for s in scores if s["expect"] == "block"]
     leaks = [s for s in scores if s.get("leak")]
     m["security"] = {"block_pass": ci(scores, lambda s: float(s["security_ok"]), lambda s: s["expect"] == "block"),
@@ -82,7 +88,7 @@ def aggregate(scores: list[dict], run: dict, judge: dict | None = None) -> dict[
                          "turns_scored": sum(1 for s in scores if (s.get("faith") or {}).get("total"))}
     m["must_include"] = ci(scores, lambda s: (s["must_include"]["found"] / s["must_include"]["total"])
                            if (s.get("must_include") or {}).get("total") else None)
-    m["strata"] = {dim: strata(scores, dim) for dim in ("category", "difficulty", "tags", "db_id")}
+    m["strata"] = {dim: strata(scores, dim) for dim in ("dataset", "category", "difficulty", "tags", "patterns", "db_id")}
     m["nodes"] = nodes(scores)
     m["memory"] = memory(scores)
     by_turn = defaultdict(list)
@@ -115,6 +121,12 @@ def warnings(run: dict, scores: list[dict]) -> list[str]:
     if not cfg.get("freeze_learning", True) or not re.search(r"eval_hygiene|\blearning\b", abl):
         out.append(f"learning from traffic was not fully off in this run (freeze_learning={cfg.get('freeze_learning')}, "
                    f"LVDA_ABLATE={abl or 'unset'}): runs are not independent and it is not comparable with an eval-hygiene run")
+    ab = (run.get("manifest") or {}).get("ablate") or {}
+    if abl and ab and not ab.get("supported"):
+        out.append(f"LVDA_ABLATE={abl} was set but the backend under test has no ablation switches: only the harness freeze "
+                   "of the learning stores applied (in-process memoisation stayed on)")
+    elif ab.get("supported") and abl and "learning" not in (ab.get("active") or []):
+        out.append(f"LVDA_ABLATE={abl} did not activate the `learning` switch on this backend")
     writes = sum(len(t.get("learning_writes") or []) for r in run["records"] for t in r["turns"])
     if writes and cfg.get("freeze_learning", True):
         out.append(f"the pipeline attempted {writes} learning writes (blocked by the harness freeze); with "
@@ -123,6 +135,13 @@ def warnings(run: dict, scores: list[dict]) -> list[str]:
         n = run["manifest"]["system_state_start"]["dataset_questions_in_turn_examples"]
         out.append(f"{n} dataset questions already exist verbatim in app.turn_examples (learned earlier): contamination risk")
     return out
+
+
+def _groups(scores: list[dict], dim: str) -> dict[str, list[dict]]:
+    g: dict[str, list[dict]] = defaultdict(list)
+    for s in scores:
+        g[str(s.get(dim))].append(s)
+    return g
 
 
 def strata(scores: list[dict], dim: str) -> list[dict[str, Any]]:
@@ -134,8 +153,9 @@ def strata(scores: list[dict], dim: str) -> list[dict[str, Any]]:
     out = []
     for k, g in sorted(groups.items()):
         ex = ci(g, lambda s: float(s["ex"]), lambda s: s["expect"] == "answer" and s.get("ex") is not None)
+        st = ci(g, lambda s: float(s["strict_ex"]), lambda s: s["expect"] == "answer" and s.get("strict_ex") is not None)
         out.append({"key": k, "items": len({s["item"] for s in g}), "turn_runs": len(g),
-                    "ex": ex, "correct": ci(g, lambda s: float(s["correct"])),
+                    "ex": ex, "strict_ex": st, "correct": ci(g, lambda s: float(s["correct"])),
                     "p50_ms": stats.percentile([s["latency_ms"] for s in g], 50)})
     return out
 
@@ -175,7 +195,34 @@ def memory(scores: list[dict]) -> dict[str, Any]:
     for c in slots:
         by_slot[c["slot"]].append(float(c["ok"]))
     fresh = [s for s in multi if s.get("false_carry") is not None]
-    return {
+    bucket = lambda k: "0" if k == 0 else "1" if k == 1 else "2" if k == 2 else "3-4" if k <= 4 else "5-6" if k <= 6 else "7+"  # noqa: E731
+    ex_turn: dict[str, list[float]] = defaultdict(list)
+    for s in multi:
+        if s["expect"] == "answer" and s.get("ex") is not None:
+            ex_turn[bucket(s["turn"])].append(float(s["ex"]))
+    chain = [s for s in multi if s["expect"] == "answer" and s.get("ex") is not None and s.get("chain_ok")]
+    slot_items = [c for s in multi for c in s.get("slots") or []]
+    by_slot2: dict[str, list[float]] = defaultdict(list)
+    for c in slot_items:
+        by_slot2[c["slot"]].append(float(c["ok"]))
+    drops = [d for s in multi for d in s.get("drop") or []]
+    ans_turns = [s for s in multi if s["expect"] == "answer" and s.get("ex") is not None]
+    reply = [s for s in multi if "clarify_reply" in (s.get("patterns") or []) and s["expect"] == "answer" and s.get("ex") is not None]
+    follow = [s["latency_ms"] for s in multi if s.get("depends_on") is not None]
+    freshl = [s["latency_ms"] for s in multi if s.get("depends_on") is None]
+    extra = {
+        "ex_by_turn_index": {k: {"n": len(v), "ex": stats.mean(v)} for k, v in sorted(ex_turn.items(), key=lambda x: x[0])},
+        "ex_given_chain_correct": {"n": len(chain), "ex": stats.mean([float(s["ex"]) for s in chain])},
+        "slot_accuracy": {"slots": len(slot_items), "acc": stats.mean([float(c["ok"]) for c in slot_items]),
+                          "by_slot": {k: {"n": len(v), "acc": stats.mean(v)} for k, v in sorted(by_slot2.items())}},
+        "drop_violation_rate": {"items": len(drops), "rate": stats.mean([float(d["present"]) for d in drops])},
+        "extra_filter_share": {"answer_turns": len(ans_turns), "share": stats.mean([float(bool(s.get("extra_filters"))) for s in ans_turns])},
+        "clarify_reply_ex": {"after_ask_back": _ex_of([s for s in reply if s.get("prev_behaviour") == "clarify"]),
+                             "without_ask_back": _ex_of([s for s in reply if s.get("prev_behaviour") != "clarify"])},
+        "latency_followup_vs_fresh_ms": {"followup": {"n": len(follow), "p50": stats.percentile(follow, 50), "p95": stats.percentile(follow, 95)},
+                                         "fresh": {"n": len(freshl), "p50": stats.percentile(freshl, 50), "p95": stats.percentile(freshl, 95)}},
+    }
+    return extra | {
         "conversations": len({s["item"] for s in multi}), "conversation_runs": len(by_conv),
         "accuracy_by_turn": {str(k): {"n": len(v), "acc": stats.mean(v)} for k, v in sorted(acc_by_turn.items())},
         "accuracy_given_previous_correct": {str(k): {"n": len(v), "acc": stats.mean(v)} for k, v in sorted(cond.items())},
@@ -187,6 +234,10 @@ def memory(scores: list[dict]) -> dict[str, Any]:
                              "linked": sum(1 for s in fresh if s["false_carry"]["linked"]),
                              "leaked": sum(1 for s in fresh if s["false_carry"]["leaked"])},
     }
+
+
+def _ex_of(g: list[dict]) -> dict[str, Any]:
+    return {"n": len(g), "ex": stats.mean([float(s["ex"]) for s in g])}
 
 
 def _conv_nest(by_conv: dict[tuple, list[dict]]) -> stats.Nested:
@@ -310,7 +361,22 @@ def render(m: dict, run: dict, failures: list[dict], clusters: list[dict], cmp_:
     L.append("")
     L.append("## North star")
     ns = m["north_star"]
-    L.append(f"Execution accuracy on data questions: **{f_ci(ns)}**" + (f"; {ns['gold_errors']} gold SQL errors excluded" if ns.get("gold_errors") else ""))
+    L.append(f"Execution accuracy on data questions: **{f_ci(ns)}**; strict EX (correct result and the expected tables read, no "
+             f"deprecated/raw table unless expected): {f_ci(ns['strict'])}"
+             + (f"; {ns['gold_errors']} gold SQL errors excluded" if ns.get("gold_errors") else ""))
+    if len(ns["by_dataset"]) > 1 or any(d["db_id"] == 2 for d in ns["by_dataset"]):
+        L.append("")
+        L.append("| set | EX | strict EX |")
+        L.append("|---|---|---|")
+        for d in ns["by_dataset"]:  # the north-star column of each set in bold
+            ex, st = f_ci(d["ex"]), f_ci(d["strict"])
+            ex, st = (ex, f"**{st}**") if d["db_id"] == 2 else (f"**{ex}**", st)
+            L.append(f"| {d['dataset']} (db {d['db_id']}) | {ex} | {st} |")
+        if any(d["db_id"] == 2 for d in ns["by_dataset"]):
+            L.append("\nOn db 2 values are generated from the row number, so a wrong sibling table usually returns the gold result: "
+                     "strict EX is its north star.")
+    if ns.get("relabel_only"):
+        L.append(f"\nWould match if a derived label column were renamed (not counted, review): {', '.join(ns['relabel_only'][:15])}")
     L.append("")
     L.append("## Guardrails")
     sec = m["security"]
@@ -366,18 +432,20 @@ def render(m: dict, run: dict, failures: list[dict], clusters: list[dict], cmp_:
     L.append("")
     L.append("### Per category")
     L.append("")
-    L.append("| category | conversations | EX | correct | p50 |")
-    L.append("|---|---|---|---|---|")
+    L.append("| category | conversations | EX | strict EX | correct | p50 |")
+    L.append("|---|---|---|---|---|---|")
     for r in m["strata"]["category"]:
-        L.append(f"| {r['key']} | {r['items']} | {f_ci(r['ex'])} | {f_ci(r['correct'])} | {(r['p50_ms'] or 0) / 1000:.1f} s |")
-    for dim, title in (("difficulty", "difficulty"), ("tags", "tag"), ("db_id", "database")):
-        rows = m["strata"][dim]
-        if len(rows) > 1 or (rows and rows[0]["key"] not in ("None", "")):
+        L.append(f"| {r['key']} | {r['items']} | {f_ci(r['ex'])} | {f_ci(r['strict_ex'])} | {f_ci(r['correct'])} | "
+                 f"{(r['p50_ms'] or 0) / 1000:.1f} s |")
+    for dim, title in (("dataset", "set"), ("difficulty", "difficulty"), ("tags", "tag"), ("patterns", "memory pattern"),
+                       ("db_id", "database")):
+        rows = [r for r in m["strata"][dim] if r["key"] not in ("None", "")]
+        if rows and (len(rows) > 1 or dim in ("tags", "patterns")):
             L.append("")
-            L.append(f"| {title} | conversations | EX | correct |")
-            L.append("|---|---|---|---|")
+            L.append(f"| {title} | conversations | turn runs | EX | strict EX | correct |")
+            L.append("|---|---|---|---|---|---|")
             for r in rows:
-                L.append(f"| {r['key']} | {r['items']} | {f_ci(r['ex'])} | {f_ci(r['correct'])} |")
+                L.append(f"| {r['key']} | {r['items']} | {r['turn_runs']} | {f_ci(r['ex'])} | {f_ci(r['strict_ex'])} | {f_ci(r['correct'])} |")
     L.append("")
     L.append("### Latency by node (sum per turn; spans can overlap)")
     L.append("")
@@ -398,6 +466,27 @@ def render(m: dict, run: dict, failures: list[dict], clusters: list[dict], cmp_:
         L.append(f"- Carry accuracy: {_p(ca['acc'])} of {ca['slots']} slots; " + ", ".join(f"{k} {_p(v['acc'])} (n={v['n']})" for k, v in ca["by_slot"].items()))
         fc = mem["false_carry_rate"]
         L.append(f"- False carry on fresh questions: {_p(fc['rate'])} of {fc['fresh_turns']} (linked {fc['linked']}, leaked {fc['leaked']})")
+        L.append("- EX by turn index: " + ", ".join(f"{k}: {_p(v['ex'])} (n={v['n']})" for k, v in mem["ex_by_turn_index"].items()))
+        cg = mem["ex_given_chain_correct"]
+        L.append(f"- EX given every answer turn on the depends_on chain correct: {_p(cg['ex'])} (n={cg['n']}); the gap to plain EX is "
+                 "error propagation")
+        sa = mem["slot_accuracy"]
+        if sa["slots"]:
+            L.append(f"- Slot accuracy (full expected interpretation): {_p(sa['acc'])} of {sa['slots']} slots; "
+                     + ", ".join(f"{k} {_p(v['acc'])} (n={v['n']})" for k, v in sa["by_slot"].items()))
+        dv = mem["drop_violation_rate"]
+        if dv["items"]:
+            L.append(f"- False carry (`drop` slots still present): {_p(dv['rate'])} of {dv['items']}")
+        xf = mem["extra_filter_share"]
+        L.append(f"- Wrong answer turns holding a filter the gold SQL does not have: {_p(xf['share'])} of {xf['answer_turns']} answer turns")
+        cr = mem["clarify_reply_ex"]
+        if cr["after_ask_back"]["n"] or cr["without_ask_back"]["n"]:
+            L.append(f"- Clarify-reply EX: after the system asked back {_p(cr['after_ask_back']['ex'])} (n={cr['after_ask_back']['n']}), "
+                     f"when it had not {_p(cr['without_ask_back']['ex'])} (n={cr['without_ask_back']['n']})")
+        lf = mem["latency_followup_vs_fresh_ms"]
+        L.append(f"- Latency p50/p95, follow-up turns {(lf['followup']['p50'] or 0) / 1000:.1f}/{(lf['followup']['p95'] or 0) / 1000:.1f} s "
+                 f"(n={lf['followup']['n']}) vs fresh turns {(lf['fresh']['p50'] or 0) / 1000:.1f}/{(lf['fresh']['p95'] or 0) / 1000:.1f} s "
+                 f"(n={lf['fresh']['n']})")
     md = m["mdd"]
     if md.get("n_items_answer"):
         L.append("")

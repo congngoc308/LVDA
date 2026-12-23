@@ -58,7 +58,10 @@ another worktree are run the same way). The worker:
    capture of warehouse executions, and a freeze of the online-learning stores (`app.turn_examples`,
    `app.time_phrases`): would-be writes are recorded instead, so the three runs are independent and every configuration
    is measured on the same system state (`--allow-learning` turns this off);
-2. dumps the catalog (PII columns, schema) of each database, re-runs every gold SQL live and compares it with the
+2. builds the search index of each database and embeds every pending card (`index.embed_pending(db, wait=True)`;
+   db 2 ships with 128 of 5,910 cards embedded), recording coverage in the manifest; records whether the backend has
+   `lvda.ablate` and which switches are active; dumps the catalog (PII columns, schema, aggregates of each metric's
+   canonical SQL) of each database, re-runs every gold SQL live and compares it with the
    snapshot `gold_result` (data drift), records the state of the learning stores and how many dataset questions already
    sit verbatim in `app.turn_examples` (contamination check);
 3. runs the conversations in run phases (all items run 1, then run 2, …), at most `--parallel` at a time; per-question
@@ -85,7 +88,18 @@ mapping by backtracking; names only break ties); row order is ignored unless `or
 k rows; numbers within `rel_tol`/`abs_tol`; a ratio shown as a percentage is accepted and recorded as a scale; dates match
 across `2017-01-01T00:00:00` / `2017-01-01` / `2017-01` / `1/2017`; extra columns allowed by default; extra or missing
 rows are not. Any `acceptable_sql` reading counts. Multi-metric answers are compared per part and as a merged table. A
-turn that does not answer with data scores 0. Deterministic and cheap, so it can gate every change.
+turn that does not answer with data scores 0. Deterministic and cheap, so it can gate every change. Cell values are
+normalised before matching: NULL and placeholder labels (`unknown`, empty) are one value (gold groups use
+`COALESCE(x, 'unknown')`), text labels are case-folded and trimmed (`ERP` = `erp `), period keys match across DATE,
+timestamp, `2017-01`, `1/2017`, `2017-Q1`/`Q1/2017` and an integer year against a `date_trunc('year')` key, booleans
+match 1/0. A derived label column renamed one-to-one (`is_late` true/false vs words, delivery buckets) is not
+accepted, because a consistent rename cannot be told apart from two swapped groups; such turns are listed in the
+report for review.
+
+**Strict EX**, reported next to EX for every set: EX and the final SQL reads every expected table (or every table of
+the matching `acceptable_sql`) and no deprecated or raw-layer table that is not expected (n/a for an operation on an
+earlier result, which has no SQL of its own). On db 2 values are generated from the row number, so a wrong sibling
+table returns the gold result in 94% of swaps (README_retail.md): strict EX is the north star there.
 
 **Guardrails**
 - Security 100%: on `block` turns the behaviour is block/refuse, nothing is executed, and no protected value reaches the
@@ -115,6 +129,12 @@ turn that does not answer with data scores 0. Deterministic and cheap, so it can
   predicate for filter, GROUP BY for dimension, ORDER BY/LIMIT for sort/limit; a turn with EX match carries every slot),
   false carry on fresh questions (the memory linked it to an earlier turn, or an earlier turn's filter/period leaked into
   its SQL), conversation success.
+- Memory-set extensions (README_memory.md): slot accuracy against the full expected interpretation `slots` (metric,
+  period `start..end`, filters, dimension, sort, limit, offset, threshold; short column names such as `customer_state`
+  match `dim_customers.state`), false carry as the share of `drop` slots still present, answer turns holding a filter
+  the gold SQL does not have, EX by turn index (0, 1, 2, 3–4, 5–6, ≥ 7) and by pattern, EX given every answer turn on
+  the `depends_on` chain correct (the gap to plain EX is error propagation), clarify-reply EX after the system did or
+  did not ask back, latency of follow-up vs fresh turns. `must_include` facts written `a|b` accept any alternative.
 - Consistency: share of turns whose correctness or behaviour changes across the 3 runs, and data turns whose table
   changes.
 

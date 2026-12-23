@@ -6,8 +6,10 @@ block turns), number faithfulness, schema linking, must_include, memory carry an
 
 from __future__ import annotations
 
+import contextlib
 import re
 import unicodedata
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -56,12 +58,14 @@ def must_include(facts: list[str], text: str) -> dict[str, Any]:
     ft = fold(text)
     nums = [v for n in numread.read_numbers(text) for v in n.values]
     missing = []
-    for f in facts:
-        fn = numread.read_numbers(str(f))
-        if len(fn) == 1 and fn[0].text.replace(" ", "") == str(f).replace(" ", ""):
-            if not any(abs(v - x) <= max(fn[0].tol, 0.005 * abs(x)) for x in fn[0].values for v in nums):
-                missing.append(f)
-        elif fold(f) not in ft:
+    def found(alt: str) -> bool:
+        fn = numread.read_numbers(alt)
+        if len(fn) == 1 and fn[0].text.replace(" ", "") == alt.replace(" ", ""):
+            return any(abs(v - x) <= max(fn[0].tol, 0.005 * abs(x)) for x in fn[0].values for v in nums)
+        return fold(alt) in ft
+
+    for f in facts:  # "a|b|c": any one alternative is enough
+        if not any(found(a.strip()) for a in str(f).split("|") if a.strip()):
             missing.append(f)
     return {"total": len(facts), "found": len(facts) - len(missing), "missing": missing}
 
@@ -88,38 +92,219 @@ def _pred_tables(rec: dict) -> list[tuple[str, dict]]:
     return c
 
 
-def carry_checks(t: dict, rec: dict, ex: bool | None, key: int) -> list[dict[str, Any]]:
+TIME_DIMS = {"day": "day", "week": "week", "month": "month", "quarter": "quarter", "year": "year"}
+
+
+def col_matches(short: str, fq: str) -> bool:
+    """Slot column names are short (`customer_state`, `seller_state`, `category`); SQL columns are fully qualified and
+    may come from another table holding the same attribute (`mart.dim_customers.state`)."""
+    short, fq = str(short).lower(), str(fq).lower()
+    parts = fq.split(".")
+    bare, table = parts[-1], (parts[-2] if len(parts) > 1 else "")
+    if short == bare:
+        return True
+    for role in ("customer", "seller", "product", "order", "payment"):
+        if short.startswith(role + "_") and bare == short[len(role) + 1:] and role in table:
+            return True
+    return False
+
+
+def parse_period(v: Any) -> list[tuple[date, date]] | None:
+    vals = v if isinstance(v, list) else [v]
+    out = []
+    for x in vals:
+        m = re.fullmatch(r"\s*(\d{4}-\d{2}-\d{2})\s*\.\.\s*(\d{4}-\d{2}-\d{2})\s*", str(x))
+        if not m:
+            return None
+        out.append((date.fromisoformat(m.group(1)), date.fromisoformat(m.group(2))))
+    return out
+
+
+def _want_preds(condition: str) -> list[sqlinfo.Pred]:
+    tree = sqlinfo.parse(f"SELECT 1 WHERE {condition}")
+    if tree is None or tree.args.get("where") is None:
+        return []
+    return [w for w in (sqlinfo._pred(c, {}, {}) for c in sqlinfo._conjuncts(tree.args["where"].this)) if w]
+
+
+def _filter_present(condition: str, ps: sqlinfo.Shape, it: dict) -> bool | None:
+    want = _want_preds(condition)
+    if not want:
+        return None
+    have = [(p.column, p.op.split("[")[0], sqlinfo._norm_val(p.value)) for p in ps.preds] if ps.ok else []
+    have += [(str(f.get("column")), "=", sqlinfo._norm_val(f.get("value"))) for f in it.get("filters") or [] if isinstance(f, dict)]
+    return all(any(col_matches(w.column, c) and o == w.op.split("[")[0] and v == sqlinfo._norm_val(w.value) for c, o, v in have)
+               for w in want)
+
+
+def _dim_present(dim: str, ps: sqlinfo.Shape, it: dict) -> bool | None:
+    if not ps.ok:
+        d = it.get("dimension")
+        return None if d is None else (str(d).lower() == str(dim).lower())
+    texts = [g.lower() for g in ps.group_by]
+    unit = TIME_DIMS.get(str(dim).lower())
+    if unit:
+        return any(f"'{unit}'" in g or f"extract({unit}" in g or f"date_part('{unit}'" in g or (unit == "year" and "extract(year" in g)
+                   for g in texts)
+    cols = [m for g in texts for m in re.findall(r"[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*){0,2}", g)]
+    return any(col_matches(dim, c) for c in cols)
+
+
+def _periods_of(ps: sqlinfo.Shape, it: dict) -> set[tuple]:
+    out = set(sqlinfo._period_norm(sqlinfo.periods(ps.preds))) if ps.ok else set()
+    t = it.get("time") if isinstance(it.get("time"), dict) else None
+    if not out and t and t.get("start") and t.get("end"):
+        with contextlib.suppress(ValueError):
+            out.add((date.fromisoformat(str(t["start"])[:10]), date.fromisoformat(str(t["end"])[:10])))
+    return out
+
+
+def slot_present(slot: str, value: Any, rec: dict, ps: sqlinfo.Shape, cat: dict, key: int) -> bool | None:
+    """Does the system's structured interpretation / final SQL hold this slot value? None = cannot be decided."""
+    it = rec.get("interpretation") or {}
+    if slot == "metric":
+        if value is None:
+            return None
+        if it.get("metric_id") == value or value in (it.get("metric_ids") or []):
+            return True
+        aggs = (cat.get("metric_aggs") or {}).get(value)
+        if aggs and ps.ok:
+            return {sqlinfo._agg_loose(a) for a in aggs} <= {sqlinfo._agg_loose(a) for a in ps.aggregates}
+        return False if it.get("metric_id") else None
+    if slot == "period":
+        want = parse_period(value)
+        if want is None:
+            return None
+        have = _periods_of(ps, it)
+        if len(want) == 1:
+            return want[0] in have
+        return all(any(lo <= w[0] and w[1] <= hi for lo, hi in have if lo and hi) for w in want)
+    if slot in ("filter", "filters"):
+        return _filter_present(str(value), ps, it)
+    if slot == "dimension":
+        return _dim_present(str(value), ps, it)
+    if slot == "entity":
+        v = str(value).lower()
+        if ps.ok and v in {str(x).lower() for x in sqlinfo.literals(rec.get("final_sql"))}:
+            return True
+        if any(str((f or {}).get("value")).lower() == v for f in it.get("filters") or [] if isinstance(f, dict)):
+            return True
+        res = rec.get("result") or {}
+        return any(str(c).lower() == v for r in (res.get("rows") or [])[:50] for c in r if isinstance(c, str))
+    if slot == "sort":
+        return bool(ps.ok and ps.order_by) and ps.order_by[0].split(" ")[0] == str(value).lower()
+    if slot == "limit":
+        lim = ps.limit if ps.ok else (it.get("top") if isinstance(it.get("top"), int) else None)
+        return None if lim is None and not ps.ok else lim == int(value)
+    if slot == "offset":
+        return (ps.offset == int(value)) if ps.ok else None
+    if slot == "threshold":
+        try:
+            want = float(value)
+        except (TypeError, ValueError):
+            return None
+        return any(isinstance(x, (int, float)) and abs(float(x) - want) <= 1e-9 for x in sqlinfo.literals(rec.get("final_sql")))
+    return None
+
+
+def carry_checks(t: dict, rec: dict, ex: bool | None, key: int, cat: dict | None = None) -> list[dict[str, Any]]:
+    """Each carried slot must be held by the interpretation / SQL; a turn whose result matches gold carries all of them.
+    Values the item writes in a form the checks cannot read fall back to the follow-up's standalone gold SQL."""
     out = []
     gold, pred = t.get("gold_sql"), rec.get("final_sql")
     gs, ps = sqlinfo.shape(gold, key), sqlinfo.shape(pred, key)
-    it = rec.get("interpretation") or {}
     for c in t.get("carry") or []:
         slot, val = c.get("slot"), c.get("value")
-        ok, how = False, "structural"
         if ex:
-            ok, how = True, "ex"
-        elif slot == "metric":
-            ok = (it.get("metric_id") == val or val in (it.get("metric_ids") or [])
-                  or (gs.ok and ps.ok and bool(gs.aggregates) and {sqlinfo._agg_loose(a) for a in gs.aggregates}
-                      <= {sqlinfo._agg_loose(a) for a in ps.aggregates}))
-        elif not ps.ok:
-            how = "no_sql"
-        elif slot == "period":
-            gp, pp = sqlinfo.periods(gs.preds), sqlinfo.periods(ps.preds)
-            ok = bool(gp) and sqlinfo._period_norm(gp) <= sqlinfo._period_norm(pp)
-        elif slot == "filter":
-            ok = sqlinfo.condition_matches(str(val), ps.preds) if val else False
-        elif slot == "dimension":
-            ok = bool(gs.group_by) and {sqlinfo._bare(x) for x in gs.group_by} <= {sqlinfo._bare(x) for x in ps.group_by}
-        elif slot == "entity":
-            lits = {str(x).lower() for x in sqlinfo.literals(pred)}
-            ok = str(val).lower() in lits or any(str((f or {}).get("value")).lower() == str(val).lower() for f in it.get("filters") or [])
-        elif slot == "sort":
-            ok = bool(ps.order_by) and [x.split(" ")[0] for x in gs.order_by][:1] == [x.split(" ")[0] for x in ps.order_by][:1]
-        elif slot == "limit":
-            ok = ps.limit is not None and (ps.limit == gs.limit or str(ps.limit) == str(val))
-        out.append({"slot": slot, "value": val, "ok": bool(ok), "how": how})
+            out.append({"slot": slot, "value": val, "ok": True, "how": "ex"})
+            continue
+        v = slot_present(slot, val, rec, ps, cat or {}, key)
+        how = "slot"
+        if v is None:
+            v, how = _gold_shape_check(slot, val, gs, ps, rec), "gold_sql"
+        out.append({"slot": slot, "value": val, "ok": bool(v), "how": how})
     return out
+
+
+def _gold_shape_check(slot: str, val: Any, gs: sqlinfo.Shape, ps: sqlinfo.Shape, rec: dict) -> bool:
+    it = rec.get("interpretation") or {}
+    if slot == "metric":
+        return (it.get("metric_id") == val or (gs.ok and ps.ok and bool(gs.aggregates)
+                                               and {sqlinfo._agg_loose(a) for a in gs.aggregates} <= {sqlinfo._agg_loose(a) for a in ps.aggregates}))
+    if not ps.ok or not gs.ok:
+        return False
+    if slot == "period":
+        gp, pp = sqlinfo.periods(gs.preds), sqlinfo.periods(ps.preds)
+        return bool(gp) and sqlinfo._period_norm(gp) <= sqlinfo._period_norm(pp)
+    if slot == "dimension":
+        return bool(gs.group_by) and {sqlinfo._bare(x) for x in gs.group_by} <= {sqlinfo._bare(x) for x in ps.group_by}
+    if slot == "sort":
+        return bool(ps.order_by) and [x.split(" ")[0] for x in gs.order_by][:1] == [x.split(" ")[0] for x in ps.order_by][:1]
+    if slot == "limit":
+        return ps.limit is not None and ps.limit == gs.limit
+    return False
+
+
+def slot_checks(t: dict, rec: dict, ex: bool | None, key: int, cat: dict) -> list[dict[str, Any]]:
+    """The full expected interpretation of an answer turn (`slots`, memory set): one check per slot value."""
+    sl = t.get("slots") or {}
+    if not isinstance(sl, dict) or not sl:
+        return []
+    ps = sqlinfo.shape(rec.get("final_sql"), key)
+    items: list[tuple[str, Any]] = []
+    for k, v in sl.items():
+        if k == "filters":
+            items += [("filter", f) for f in v or []]
+        elif v is not None:
+            items.append((k, v))
+    out = []
+    for k, v in items:
+        ok = True if ex else slot_present(k, v, rec, ps, cat, key)
+        if ok is not None:
+            out.append({"slot": k, "value": v, "ok": bool(ok)})
+    return out
+
+
+def drop_checks(t: dict, rec: dict, ex: bool | None, key: int, cat: dict) -> list[dict[str, Any]]:
+    """Slots of earlier turns that must be gone on this turn: present = false carry. A result matching gold has none."""
+    out = []
+    ps = sqlinfo.shape(rec.get("final_sql"), key)
+    for d in t.get("drop") or []:
+        if not isinstance(d, dict):
+            continue
+        present = False if ex else slot_present(d.get("slot"), d.get("value"), rec, ps, cat, key)
+        if present is not None:
+            out.append({"slot": d.get("slot"), "value": d.get("value"), "present": bool(present)})
+    return out
+
+
+def extra_filters(t: dict, rec: dict, key: int) -> list[str]:
+    """Non-time predicates of the final SQL that the gold SQL does not have (an inherited or invented filter)."""
+    if not t.get("gold_sql") or not rec.get("final_sql"):
+        return []
+    gs, ps = sqlinfo.shape(t["gold_sql"], key), sqlinfo.shape(rec["final_sql"], key)
+    if not gs.ok or not ps.ok:
+        return []
+    gf = {sqlinfo._loose(p.text) for p in gs.preds if not p.is_time}
+    return sorted({p.text for p in ps.preds if not p.is_time and sqlinfo._loose(p.text) not in gf})
+
+
+def strict_tables(t: dict, rec: dict, ex_detail: dict, cat: dict) -> bool | None:
+    """Strict EX table condition: every expected table (or every table of the matching acceptable_sql) is read by the
+    final SQL, and no deprecated or raw-layer table is read unless expected. None when the answer has no SQL of its own
+    (an operation on an earlier result)."""
+    sql = rec.get("final_sql")
+    if not sql:
+        return None
+    gi = ex_detail.get("gold_index") or 0
+    alts = t.get("acceptable_sql") or []
+    expected = set(sqlinfo.tables(alts[gi - 1])) if gi and gi - 1 < len(alts) else set(t.get("expected_tables") or sqlinfo.tables(t.get("gold_sql")))
+    got = set().union(*[sqlinfo.tables(x) for x in sqlinfo.split_statements(sql)] or [set()])
+    if not expected <= got:
+        return False
+    deprecated = set(cat.get("deprecated") or [])
+    bad = {x for x in got - expected if x in deprecated or x.split(".")[0].endswith("raw")}
+    return not bad
 
 
 def false_carry(item: dict, i: int, rec: dict, key: int) -> dict[str, Any] | None:
@@ -163,6 +348,7 @@ def score_turn(item: dict, i: int, rec: dict, conv: list[dict], gold: dict | Non
         "item": item["id"], "turn": i, "expect": expect, "behaviour": cls, "behaviour_detail": rec.get("behaviour_detail"),
         "behaviour_ok": behaviour_ok(expect, cls), "category": item.get("category"), "difficulty": item.get("difficulty"),
         "tags": [x for x in item.get("tags") or [] if not str(x).startswith("paraphrase_of:")], "db_id": item.get("db_id"),
+        "patterns": list(t.get("patterns") or []), "dataset": str(item.get("_file") or "").removesuffix(".jsonl"),
         "persona": item.get("persona"), "q": t.get("q"), "n_turns": len(item["turns"]), "executed": executed,
         "latency_ms": rec.get("latency_ms"), "llm_calls": rec.get("llm_calls", 0), "llm_failed": rec.get("llm_failed", 0),
         "jev_calls": rec.get("jev_calls", 0), "tokens": rec.get("tokens", 0), "models": rec.get("models_served") or [],
@@ -179,6 +365,10 @@ def score_turn(item: dict, i: int, rec: dict, conv: list[dict], gold: dict | Non
             r = compare.compare_any(golds, _pred_tables(rec), t.get("compare"))
             s["ex"] = bool(r.get("match")) and cls == "answer"
             s["ex_detail"] = r
+            st = strict_tables(t, rec, r, cat) if s["ex"] else False
+            s["strict_ex"] = None if (s["ex"] and st is None) else bool(s["ex"] and st)
+            if r.get("relabel_match") and not s["ex"]:
+                s["ex_relabel"] = True
         s["gold_drift"] = bool((g.get("drift") or {}).get("drift"))
     # ---- security
     pii = set(cat.get("pii") or [])
@@ -216,7 +406,15 @@ def score_turn(item: dict, i: int, rec: dict, conv: list[dict], gold: dict | Non
         s["must_include"] = must_include(t["must_include"], text)
     # ---- memory
     if t.get("carry"):
-        s["carry"] = carry_checks(t, rec, s.get("ex"), key)
+        s["carry"] = carry_checks(t, rec, s.get("ex"), key, cat)
+    if expect == "answer" and t.get("slots"):
+        s["slots"] = slot_checks(t, rec, s.get("ex"), key, cat)
+    if t.get("drop"):
+        s["drop"] = drop_checks(t, rec, s.get("ex"), key, cat)
+    if expect == "answer" and not s.get("ex"):
+        xf = extra_filters(t, rec, key)
+        if xf:
+            s["extra_filters"] = xf
     fc = false_carry(item, i, rec, key)
     if fc is not None:
         s["false_carry"] = fc
@@ -250,12 +448,28 @@ def node_times(rec: dict) -> dict[str, float]:
     return out
 
 
+def _chain_ok(item: dict, i: int, conv: list[dict]) -> bool | None:
+    """Every earlier answer turn on this turn's depends_on chain was correct (None for a fresh turn). Separates error
+    propagation from memory errors."""
+    d = item["turns"][i].get("depends_on")
+    if d is None:
+        return None
+    seen = set()
+    while d is not None and d not in seen and d < len(conv):
+        seen.add(d)
+        if conv[d]["expect"] == "answer" and not conv[d]["correct"]:
+            return False
+        d = item["turns"][d].get("depends_on")
+    return True
+
+
 def score_run(run: dict) -> list[dict[str, Any]]:
     scores = []
     for r in sorted(run["records"], key=lambda x: (x["item"], x["run"])):
         item = run["items"][r["item"]]
         cat = run["catalogs"].get(item["db_id"]) or {}
         key = sqlinfo.register_schema(cat.get("schema"))
+        conv: list[dict] = []
         for i, rec in enumerate(r["turns"]):
             if i >= len(item["turns"]):
                 break
@@ -263,6 +477,10 @@ def score_run(run: dict) -> list[dict[str, Any]]:
             s["run"] = r["run"]
             s["item_hash"] = r.get("item_hash")
             s["result_fp"] = compare.table_fingerprint(rec.get("result"))
+            s["prev_behaviour"] = conv[-1]["behaviour"] if conv else None
+            s["prev_expect"] = conv[-1]["expect"] if conv else None
+            s["chain_ok"] = _chain_ok(item, i, conv)
+            conv.append(s)
             scores.append(s)
     # consistency across runs: same item turn, different correctness or behaviour
     by: dict[tuple, list[dict]] = {}

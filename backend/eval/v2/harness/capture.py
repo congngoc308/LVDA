@@ -117,14 +117,23 @@ def install(freeze_learning: bool = True) -> dict[str, Any]:
         turn = importlib.import_module("lvda.rag.turn")
         timeparse = importlib.import_module("lvda.rag.timeparse")
 
+        def ablated() -> bool:
+            # a backend with the `learning` switch on would not write anyway: nothing to record
+            try:
+                from lvda import ablate
+
+                return ablate.on("learning")
+            except ImportError:
+                return False
+
         def remember(text, label, source, p):
             tc = TURN.get()
-            if tc is not None:
+            if tc is not None and not ablated():
                 tc.learning.append({"store": "turn_examples", "text": str(text)[:200], "label": label, "source": source})
 
         def learn(ir, ascii_, database_id, request_id, source):
             tc = TURN.get()
-            if tc is not None:
+            if tc is not None and not ablated():
                 tc.learning.append({"store": "time_phrases", "text": str(ascii_)[:200], "source": source})
 
         if hasattr(turn, "_remember"):

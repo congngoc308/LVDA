@@ -403,6 +403,7 @@ class Shape:
     group_by: set[str] = field(default_factory=set)
     order_by: list[str] = field(default_factory=list)
     limit: int | None = None
+    offset: int | None = None
     preds: list[Pred] = field(default_factory=list)
     distinct_aggs: bool = False
     joins: int = 0
@@ -448,6 +449,10 @@ def shape(sql: str | None, schema_key: int = 0) -> Shape:
         if lim is not None:
             v = _literal(lim.expression) if lim.expression is not None else _NO
             s.limit = int(v) if isinstance(v, (int, float)) else None
+        off = outer.args.get("offset")
+        if off is not None:
+            v = _literal(off.expression) if off.expression is not None else _NO
+            s.offset = int(v) if isinstance(v, (int, float)) else None
     return s
 
 
@@ -538,3 +543,13 @@ def literals(sql: str | None) -> list[Any]:
         if v is not _NO:
             out.append(v)
     return out
+
+
+def split_statements(sql: str | None) -> list[str]:
+    """Statements of a final SQL that joins several queries with ';' (multi-metric answers)."""
+    if not sql:
+        return []
+    try:
+        return [t.sql(dialect=DIALECT) for t in sqlglot.parse(sql, read=DIALECT) if t is not None]
+    except Exception:  # noqa: BLE001
+        return [sql]

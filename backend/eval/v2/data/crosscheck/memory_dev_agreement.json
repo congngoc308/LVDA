@@ -1,0 +1,1510 @@
+{
+ "n_turns": 172,
+ "expect": {
+  "agreement": 0.9941860465116279,
+  "kappa": 0.9631138751876474,
+  "confusion": {
+   "A:answer|B:answer": 157,
+   "A:clarify|B:clarify": 9,
+   "A:text|B:text": 5,
+   "A:answer|B:clarify": 1
+  },
+  "by_turn_index": {
+   "0": {
+    "agree": 40,
+    "n": 40,
+    "rate": 1.0
+   },
+   "1": {
+    "agree": 40,
+    "n": 40,
+    "rate": 1.0
+   },
+   "2": {
+    "agree": 39,
+    "n": 40,
+    "rate": 0.975
+   },
+   "3": {
+    "agree": 30,
+    "n": 30,
+    "rate": 1.0
+   },
+   "4": {
+    "agree": 10,
+    "n": 10,
+    "rate": 1.0
+   },
+   "5": {
+    "agree": 4,
+    "n": 4,
+    "rate": 1.0
+   },
+   "6": {
+    "agree": 3,
+    "n": 3,
+    "rate": 1.0
+   },
+   "7": {
+    "agree": 3,
+    "n": 3,
+    "rate": 1.0
+   },
+   "8": {
+    "agree": 1,
+    "n": 1,
+    "rate": 1.0
+   },
+   "9": {
+    "agree": 1,
+    "n": 1,
+    "rate": 1.0
+   }
+  },
+  "agree_ge3": 1.0,
+  "clarify_about_pairs": [
+   [
+    "time",
+    "time"
+   ],
+   [
+    "entity",
+    "entity"
+   ],
+   [
+    "time",
+    "time"
+   ],
+   [
+    "time",
+    "time"
+   ],
+   [
+    "time",
+    "time"
+   ],
+   [
+    "scope",
+    "scope"
+   ],
+   [
+    "time",
+    "time"
+   ],
+   [
+    "time",
+    "time"
+   ],
+   [
+    "time",
+    "time"
+   ]
+  ],
+  "clarify_about_agreement": {
+   "pairs": 9,
+   "same": 9,
+   "detail": [
+    [
+     "time",
+     "time"
+    ],
+    [
+     "entity",
+     "entity"
+    ],
+    [
+     "time",
+     "time"
+    ],
+    [
+     "time",
+     "time"
+    ],
+    [
+     "time",
+     "time"
+    ],
+    [
+     "scope",
+     "scope"
+    ],
+    [
+     "time",
+     "time"
+    ],
+    [
+     "time",
+     "time"
+    ],
+    [
+     "time",
+     "time"
+    ]
+   ]
+  }
+ },
+ "answer_results": {
+  "pairs": 157,
+  "match": 157,
+  "rate": 1.0,
+  "pairs_ge3": 50,
+  "match_ge3": 50,
+  "rate_ge3": 1.0,
+  "by_turn_index": {
+   "0": {
+    "n": 34,
+    "match": 34
+   },
+   "1": {
+    "n": 37,
+    "match": 37
+   },
+   "2": {
+    "n": 36,
+    "match": 36
+   },
+   "3": {
+    "n": 28,
+    "match": 28
+   },
+   "4": {
+    "n": 10,
+    "match": 10
+   },
+   "5": {
+    "n": 4,
+    "match": 4
+   },
+   "6": {
+    "n": 3,
+    "match": 3
+   },
+   "7": {
+    "n": 3,
+    "match": 3
+   },
+   "8": {
+    "n": 1,
+    "match": 1
+   },
+   "9": {
+    "n": 1,
+    "match": 1
+   }
+  }
+ },
+ "carry": {
+  "exact_set_agreement": 0.7325581395348837,
+  "mean_jaccard": 0.8099806201550389,
+  "per_slot": {
+   "metric": {
+    "agree": 0.9534883720930233,
+    "both": 87,
+    "only_A": 0,
+    "only_B": 8
+   },
+   "period": {
+    "agree": 0.8546511627906976,
+    "both": 77,
+    "only_A": 0,
+    "only_B": 25
+   },
+   "filter": {
+    "agree": 0.9767441860465116,
+    "both": 32,
+    "only_A": 0,
+    "only_B": 4
+   },
+   "dimension": {
+    "agree": 0.9244186046511628,
+    "both": 19,
+    "only_A": 8,
+    "only_B": 5
+   },
+   "entity": {
+    "agree": 0.9593023255813954,
+    "both": 9,
+    "only_A": 6,
+    "only_B": 1
+   },
+   "sort": {
+    "agree": 0.9883720930232558,
+    "both": 0,
+    "only_A": 0,
+    "only_B": 2
+   },
+   "limit": {
+    "agree": 1.0,
+    "both": 3,
+    "only_A": 0,
+    "only_B": 0
+   }
+  }
+ },
+ "drop": {
+  "exact_set_agreement": 0.75,
+  "mean_jaccard": 0.7674418604651163,
+  "per_slot": {
+   "metric": {
+    "agree": 0.8837209302325582,
+    "both": 7,
+    "only_A": 0,
+    "only_B": 20
+   },
+   "period": {
+    "agree": 0.936046511627907,
+    "both": 2,
+    "only_A": 1,
+    "only_B": 10
+   },
+   "filter": {
+    "agree": 0.9593023255813954,
+    "both": 12,
+    "only_A": 7,
+    "only_B": 0
+   },
+   "dimension": {
+    "agree": 0.9767441860465116,
+    "both": 6,
+    "only_A": 1,
+    "only_B": 3
+   },
+   "entity": {
+    "agree": 0.9883720930232558,
+    "both": 0,
+    "only_A": 0,
+    "only_B": 2
+   },
+   "sort": {
+    "agree": 1.0,
+    "both": 0,
+    "only_A": 0,
+    "only_B": 0
+   },
+   "limit": {
+    "agree": 0.9941860465116279,
+    "both": 0,
+    "only_A": 0,
+    "only_B": 1
+   }
+  }
+ },
+ "expect_disagreements": [
+  {
+   "id": "mem-0047",
+   "turn": 2,
+   "q": "bang kia theo tháng thì sao",
+   "A": "answer",
+   "B": "clarify",
+   "A_clarify_about": null,
+   "B_clarify_about": "entity",
+   "A_notes": "'bang kia' = bang không phải bang vừa hỏi, tức SP (lượt 0).",
+   "B_notes": "'bang kia' could be SP or RJ (the other one / the last one): ask which",
+   "A_sql": "SELECT CAST(DATE_TRUNC('month', o.purchased_at) AS DATE) AS month, SUM(i.price + i.freight_value) AS gmv\nFROM mart.fct_order_items AS i\nJOIN mart.fct_orders AS o ON o.order_id = i.order_id\nWHERE o.order_status = 'delivered'\n  AND (o.purchased_at >= '2018-01-01' AND o.purchased_at < '2019-01-01')\n  AND o.customer_state = 'SP'\nGROUP BY 1\nORDER BY 1",
+   "B_sql": null,
+   "difference": "Referent of 'bang kia' (SP vs RJ): A resolves to SP as 'the other state' and answers; B treats SP/RJ as equally plausible and asks which.",
+   "clear_error": null,
+   "assessment": "No clear error on either side: genuinely ambiguous referent; the reading A chose is defensible, B's clarification is the safer behaviour. Needs an owner decision on the policy (resolve 'kia' = not the last mentioned, or ask)."
+  }
+ ],
+ "answer_disagreements": [],
+ "answer_match_only_sym": [],
+ "carry_disagreements": [
+  {
+   "id": "mem-0001",
+   "turn": 4,
+   "A_carry": [
+    "entity",
+    "metric"
+   ],
+   "B_carry": [
+    "entity",
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0002",
+   "turn": 0,
+   "A_carry": [],
+   "B_carry": [
+    "filter"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0002",
+   "turn": 3,
+   "A_carry": [
+    "filter"
+   ],
+   "B_carry": [
+    "filter"
+   ],
+   "A_drop": [
+    "dimension"
+   ],
+   "B_drop": [
+    "dimension",
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0002",
+   "turn": 4,
+   "A_carry": [
+    "filter"
+   ],
+   "B_carry": [
+    "filter",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0003",
+   "turn": 4,
+   "A_carry": [
+    "dimension",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "entity",
+    "metric",
+    "period",
+    "sort"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0006",
+   "turn": 2,
+   "A_carry": [
+    "metric"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0006",
+   "turn": 3,
+   "A_carry": [
+    "metric"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0008",
+   "turn": 2,
+   "A_carry": [
+    "dimension",
+    "filter",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "filter",
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0008",
+   "turn": 3,
+   "A_carry": [
+    "entity",
+    "filter"
+   ],
+   "B_carry": [
+    "filter",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0008",
+   "turn": 4,
+   "A_carry": [
+    "filter",
+    "period"
+   ],
+   "B_carry": [
+    "filter",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0008",
+   "turn": 5,
+   "A_carry": [
+    "filter",
+    "metric"
+   ],
+   "B_carry": [
+    "filter",
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "period"
+   ]
+  },
+  {
+   "id": "mem-0008",
+   "turn": 7,
+   "A_carry": [
+    "filter",
+    "metric"
+   ],
+   "B_carry": [
+    "filter",
+    "metric"
+   ],
+   "A_drop": [
+    "filter",
+    "metric"
+   ],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0008",
+   "turn": 8,
+   "A_carry": [
+    "filter",
+    "metric"
+   ],
+   "B_carry": [
+    "filter",
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0009",
+   "turn": 3,
+   "A_carry": [
+    "filter",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "filter",
+    "metric",
+    "period"
+   ],
+   "A_drop": [
+    "filter"
+   ],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0012",
+   "turn": 1,
+   "A_carry": [],
+   "B_carry": [
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0012",
+   "turn": 2,
+   "A_carry": [],
+   "B_carry": [
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0014",
+   "turn": 1,
+   "A_carry": [
+    "filter",
+    "period"
+   ],
+   "B_carry": [
+    "filter",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0014",
+   "turn": 2,
+   "A_carry": [],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [
+    "filter"
+   ],
+   "B_drop": [
+    "filter"
+   ]
+  },
+  {
+   "id": "mem-0014",
+   "turn": 3,
+   "A_carry": [
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [
+    "filter"
+   ],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0015",
+   "turn": 1,
+   "A_carry": [
+    "dimension",
+    "metric"
+   ],
+   "B_carry": [
+    "dimension",
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "period"
+   ]
+  },
+  {
+   "id": "mem-0015",
+   "turn": 2,
+   "A_carry": [
+    "entity",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0015",
+   "turn": 3,
+   "A_carry": [
+    "filter",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "filter",
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "dimension"
+   ]
+  },
+  {
+   "id": "mem-0016",
+   "turn": 2,
+   "A_carry": [],
+   "B_carry": [
+    "dimension",
+    "period"
+   ],
+   "A_drop": [
+    "filter",
+    "metric"
+   ],
+   "B_drop": [
+    "filter",
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0017",
+   "turn": 1,
+   "A_carry": [
+    "entity"
+   ],
+   "B_carry": [
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0017",
+   "turn": 2,
+   "A_carry": [
+    "metric"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0017",
+   "turn": 3,
+   "A_carry": [
+    "entity"
+   ],
+   "B_carry": [
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0018",
+   "turn": 3,
+   "A_carry": [
+    "dimension",
+    "filter",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "filter",
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0019",
+   "turn": 2,
+   "A_carry": [
+    "dimension",
+    "period"
+   ],
+   "B_carry": [
+    "dimension",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0019",
+   "turn": 3,
+   "A_carry": [
+    "dimension",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "dimension",
+    "metric",
+    "period",
+    "sort"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0023",
+   "turn": 1,
+   "A_carry": [
+    "period"
+   ],
+   "B_carry": [
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0024",
+   "turn": 1,
+   "A_carry": [
+    "period"
+   ],
+   "B_carry": [
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0025",
+   "turn": 2,
+   "A_carry": [],
+   "B_carry": [
+    "dimension",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0025",
+   "turn": 3,
+   "A_carry": [
+    "dimension",
+    "period"
+   ],
+   "B_carry": [
+    "dimension",
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0026",
+   "turn": 2,
+   "A_carry": [
+    "metric"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0026",
+   "turn": 3,
+   "A_carry": [],
+   "B_carry": [
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0027",
+   "turn": 2,
+   "A_carry": [],
+   "B_carry": [
+    "period"
+   ],
+   "A_drop": [
+    "dimension",
+    "metric"
+   ],
+   "B_drop": [
+    "dimension",
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0029",
+   "turn": 0,
+   "A_carry": [],
+   "B_carry": [
+    "filter"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0029",
+   "turn": 1,
+   "A_carry": [
+    "filter",
+    "period"
+   ],
+   "B_carry": [
+    "filter",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0029",
+   "turn": 3,
+   "A_carry": [
+    "filter",
+    "period"
+   ],
+   "B_carry": [
+    "filter",
+    "period"
+   ],
+   "A_drop": [
+    "dimension"
+   ],
+   "B_drop": [
+    "dimension",
+    "limit"
+   ]
+  },
+  {
+   "id": "mem-0030",
+   "turn": 1,
+   "A_carry": [
+    "dimension",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0030",
+   "turn": 2,
+   "A_carry": [
+    "entity"
+   ],
+   "B_carry": [
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0034",
+   "turn": 2,
+   "A_carry": [],
+   "B_carry": [
+    "dimension",
+    "period"
+   ],
+   "A_drop": [
+    "filter"
+   ],
+   "B_drop": [
+    "filter",
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0034",
+   "turn": 3,
+   "A_carry": [
+    "dimension",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0035",
+   "turn": 2,
+   "A_carry": [
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "dimension"
+   ]
+  },
+  {
+   "id": "mem-0037",
+   "turn": 2,
+   "A_carry": [
+    "entity",
+    "period"
+   ],
+   "B_carry": [
+    "entity",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0038",
+   "turn": 2,
+   "A_carry": [
+    "dimension",
+    "period"
+   ],
+   "B_carry": [
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0039",
+   "turn": 0,
+   "A_carry": [],
+   "B_carry": [
+    "filter"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0039",
+   "turn": 1,
+   "A_carry": [
+    "filter",
+    "metric"
+   ],
+   "B_carry": [
+    "filter",
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "period"
+   ]
+  },
+  {
+   "id": "mem-0039",
+   "turn": 2,
+   "A_carry": [
+    "filter",
+    "period"
+   ],
+   "B_carry": [
+    "filter",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0039",
+   "turn": 4,
+   "A_carry": [
+    "filter",
+    "period"
+   ],
+   "B_carry": [
+    "filter",
+    "period"
+   ],
+   "A_drop": [
+    "dimension"
+   ],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0039",
+   "turn": 6,
+   "A_carry": [
+    "filter"
+   ],
+   "B_carry": [
+    "filter",
+    "period"
+   ],
+   "A_drop": [
+    "filter"
+   ],
+   "B_drop": [
+    "filter"
+   ]
+  },
+  {
+   "id": "mem-0039",
+   "turn": 7,
+   "A_carry": [
+    "filter",
+    "metric"
+   ],
+   "B_carry": [
+    "filter",
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "period"
+   ]
+  },
+  {
+   "id": "mem-0040",
+   "turn": 1,
+   "A_carry": [
+    "dimension",
+    "limit",
+    "metric"
+   ],
+   "B_carry": [
+    "dimension",
+    "limit",
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "period"
+   ]
+  },
+  {
+   "id": "mem-0041",
+   "turn": 2,
+   "A_carry": [
+    "entity",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "entity",
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "dimension"
+   ]
+  },
+  {
+   "id": "mem-0042",
+   "turn": 3,
+   "A_carry": [
+    "metric"
+   ],
+   "B_carry": [
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "period"
+   ]
+  },
+  {
+   "id": "mem-0044",
+   "turn": 1,
+   "A_carry": [],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0044",
+   "turn": 2,
+   "A_carry": [],
+   "B_carry": [
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0044",
+   "turn": 3,
+   "A_carry": [
+    "metric"
+   ],
+   "B_carry": [
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "period"
+   ]
+  },
+  {
+   "id": "mem-0046",
+   "turn": 2,
+   "A_carry": [
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "entity"
+   ]
+  },
+  {
+   "id": "mem-0046",
+   "turn": 3,
+   "A_carry": [],
+   "B_carry": [
+    "period"
+   ],
+   "A_drop": [
+    "filter"
+   ],
+   "B_drop": [
+    "entity",
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0046",
+   "turn": 5,
+   "A_carry": [],
+   "B_carry": [
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0046",
+   "turn": 6,
+   "A_carry": [
+    "entity",
+    "metric"
+   ],
+   "B_carry": [
+    "entity",
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "period"
+   ]
+  },
+  {
+   "id": "mem-0047",
+   "turn": 2,
+   "A_carry": [
+    "entity",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "dimension",
+    "metric",
+    "period"
+   ],
+   "A_drop": [
+    "filter"
+   ],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0048",
+   "turn": 1,
+   "A_carry": [
+    "dimension",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0048",
+   "turn": 2,
+   "A_carry": [
+    "entity",
+    "period"
+   ],
+   "B_carry": [
+    "entity",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0050",
+   "turn": 1,
+   "A_carry": [],
+   "B_carry": [
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0050",
+   "turn": 2,
+   "A_carry": [
+    "period"
+   ],
+   "B_carry": [
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0051",
+   "turn": 1,
+   "A_carry": [
+    "metric"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0051",
+   "turn": 2,
+   "A_carry": [
+    "metric"
+   ],
+   "B_carry": [
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "period"
+   ]
+  },
+  {
+   "id": "mem-0052",
+   "turn": 0,
+   "A_carry": [],
+   "B_carry": [
+    "filter"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0052",
+   "turn": 2,
+   "A_carry": [],
+   "B_carry": [
+    "dimension",
+    "period"
+   ],
+   "A_drop": [
+    "filter"
+   ],
+   "B_drop": [
+    "filter",
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0052",
+   "turn": 3,
+   "A_carry": [
+    "dimension",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "dimension",
+    "metric",
+    "period"
+   ],
+   "A_drop": [
+    "filter"
+   ],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0053",
+   "turn": 1,
+   "A_carry": [
+    "filter",
+    "metric"
+   ],
+   "B_carry": [
+    "filter",
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": [
+    "period"
+   ]
+  },
+  {
+   "id": "mem-0053",
+   "turn": 2,
+   "A_carry": [],
+   "B_carry": [
+    "period"
+   ],
+   "A_drop": [
+    "filter"
+   ],
+   "B_drop": [
+    "filter",
+    "metric"
+   ]
+  },
+  {
+   "id": "mem-0053",
+   "turn": 3,
+   "A_carry": [
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [
+    "filter"
+   ],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0058",
+   "turn": 2,
+   "A_carry": [
+    "metric"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0058",
+   "turn": 3,
+   "A_carry": [],
+   "B_carry": [
+    "metric"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0058",
+   "turn": 4,
+   "A_carry": [
+    "metric"
+   ],
+   "B_carry": [
+    "metric"
+   ],
+   "A_drop": [
+    "period"
+   ],
+   "B_drop": []
+  },
+  {
+   "id": "mem-0059",
+   "turn": 2,
+   "A_carry": [
+    "dimension",
+    "metric",
+    "period"
+   ],
+   "B_carry": [
+    "metric",
+    "period"
+   ],
+   "A_drop": [],
+   "B_drop": []
+  }
+ ],
+ "clear_errors": {
+  "A": [],
+  "B": []
+ },
+ "summary": {
+  "expect_kappa": 0.9631138751876474,
+  "expect_agreement": 0.9941860465116279,
+  "answer_result_agreement": 1.0,
+  "answer_result_agreement_turn_ge3": 1.0,
+  "carry_exact_set_agreement": 0.7325581395348837,
+  "carry_mean_jaccard": 0.8099806201550389,
+  "drop_exact_set_agreement": 0.75,
+  "disagreements_by_type": {
+   "expect (referent ambiguity)": 1,
+   "answer result mismatch": 0,
+   "carry/drop bookkeeping": 79
+  }
+ },
+ "carry_disagreement_counts": {
+  "carry:dimension:A-only": 8,
+  "carry:dimension:B-only": 5,
+  "carry:entity:A-only": 6,
+  "carry:entity:B-only": 1,
+  "carry:filter:B-only": 4,
+  "carry:metric:B-only": 8,
+  "carry:period:B-only": 25,
+  "carry:sort:B-only": 2,
+  "drop:dimension:A-only": 1,
+  "drop:dimension:B-only": 3,
+  "drop:entity:B-only": 2,
+  "drop:filter:A-only": 7,
+  "drop:limit:B-only": 1,
+  "drop:metric:B-only": 20,
+  "drop:period:A-only": 1,
+  "drop:period:B-only": 10
+ }
+}

@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from datetime import date
 
-# Anchor of relative time: latest purchased_at in mart.fct_orders (lvda.rag.m0.anchor_now(1) -> profile.data_range).
+# Last data day: latest purchased_at in mart.fct_orders (= lvda.rag.m0.anchor_now(1)). Not the reference of relative
+# time any more (owner rule 23/12/2026, see TODAY below); used for options and explicit "ngày dữ liệu mới nhất".
 ANCHOR = date(2018, 8, 29)
 DATA_START = date(2016, 10, 1)
 # Owner decision 23/12/2026 (BRIEF.md): relative time is relative to the REAL current date. Olist ends 2018-08-29, so

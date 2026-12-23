@@ -98,3 +98,37 @@ def test_acceptable_readings_and_parts():
     merged = merge_parts(parts)
     g2 = {"columns": ["orders", "gmv"], "rows": [[3, 10.0]]}
     assert compare_tables(g2, merged)["match"]
+
+
+def test_null_and_unknown_group_labels():
+    g = {"columns": ["category", "n"], "rows": [["unknown", 5], ["bed", 3]]}
+    p = {"columns": ["category", "n"], "rows": [[None, 5], ["bed", 3]]}
+    assert compare_tables(g, p)["match"]
+
+
+def test_case_and_trim_of_labels():
+    g = {"columns": ["source", "n"], "rows": [["ERP", 10], ["POS", 10], ["WEB", 10]]}
+    p = {"columns": ["he_thong", "n"], "rows": [["erp ", 10], ["pos", 10], ["Web", 10]]}
+    assert compare_tables(g, p)["match"]
+
+
+def test_period_keys_quarter_and_year():
+    g = {"columns": ["quarter", "v"], "rows": [["2017-01-01", 1.0], ["2017-04-01", 2.0]]}
+    p = {"columns": ["q", "v"], "rows": [["2017-Q1", 1.0], ["Q2/2017", 2.0]]}
+    assert compare_tables(g, p)["match"]
+    gy = {"columns": ["year", "v"], "rows": [["2017-01-01T00:00:00", 1.0], ["2018-01-01", 2.0]]}
+    py = {"columns": ["nam", "v"], "rows": [[2017, 1.0], [2018.0, 2.0]]}
+    assert compare_tables(gy, py)["match"] and compare_tables(py, gy)["match"]
+
+
+def test_booleans_as_numbers():
+    g = {"columns": ["is_late", "n"], "rows": [[True, 7], [False, 93]]}
+    p = {"columns": ["late", "n"], "rows": [[1, 7], [0, 93]]}
+    assert compare_tables(g, p)["match"]
+
+
+def test_renamed_derived_labels_are_a_diagnostic_not_a_match():
+    g = {"columns": ["bucket", "n"], "rows": [["0-7", 40], ["8-14", 35], ["15+", 25]]}
+    p = {"columns": ["nhom", "n"], "rows": [["dưới 1 tuần", 40], ["1-2 tuần", 35], ["trên 2 tuần", 25]]}
+    r = compare_any([g], [("result", p)], None)
+    assert not r["match"] and r["relabel_match"]["rename"]["dưới 1 tuần"] == "0-7"
