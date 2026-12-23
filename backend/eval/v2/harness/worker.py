@@ -1,0 +1,285 @@
+"""Worker process: runs one configuration. Started by runner.py with the configuration's environment and with the
+configuration's `backend/` as working directory, so that directory's `lvda` package is the one under test.
+
+    python -c "<bootstrap>" <config.json>
+
+Writes into the run directory: manifest.json, catalog_<db>.json, gold.json, records.jsonl (one line per conversation and
+run index, appended as soon as the conversation finishes, so an interrupted run resumes where it stopped).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Any
+
+from . import HARNESS_VERSION, capture, compare, record, schema, security
+from .util import append_jsonl, now_iso, read_json, read_jsonl, sha256_file, sha256_obj, write_json
+
+GOLD_MAX_ROWS = 5000
+_print_lock = threading.Lock()
+
+
+def log(msg: str) -> None:
+    with _print_lock:
+        print(msg, flush=True)
+
+
+def code_fingerprint(backend: Path) -> dict[str, Any]:
+    files = sorted([*backend.joinpath("lvda").rglob("*.py"), *backend.joinpath("metrics").rglob("*.*")])
+    h = sha256_obj([(str(f.relative_to(backend)).replace("\\", "/"), sha256_file(f)) for f in files if "__pycache__" not in f.parts])
+    git = {}
+    try:
+        head = subprocess.run(["git", "-C", str(backend), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
+        dirty = subprocess.run(["git", "-C", str(backend), "status", "--porcelain", "--", "lvda", "metrics"], capture_output=True,
+                               text=True, timeout=10)
+        branch = subprocess.run(["git", "-C", str(backend), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True,
+                                timeout=10)
+        git = {"head": head.stdout.strip(), "branch": branch.stdout.strip(), "dirty": bool(dirty.stdout.strip())}
+    except Exception:  # noqa: BLE001
+        pass
+    return {"lvda_sha256": h, "files": len(files), "git": git}
+
+
+def dump_catalog(run_dir: Path, db_id: int) -> dict:
+    p = run_dir / f"catalog_{db_id}.json"
+    from lvda.catalog import catalog_for
+
+    cat = catalog_for(db_id)
+    data = {"db_id": db_id, "pii": sorted(cat.pii), "schema": cat.sqlglot_schema(), "deprecated": sorted(getattr(cat, "deprecated", []))}
+    try:
+        from lvda.metrics import list_metrics
+
+        data["metrics"] = [m["id"] for m in list_metrics(db_id)]
+    except Exception:  # noqa: BLE001
+        data["metrics"] = []
+    write_json(p, data)
+    return data
+
+
+def _run_gold(sql: str) -> tuple[dict | None, str | None, float]:
+    t0 = time.perf_counter()
+    try:
+        res = capture.run_readonly_raw(sql, GOLD_MAX_ROWS)
+        return {"columns": res["columns"], "rows": res["rows"], "row_count": len(res["rows"]),
+                "truncated": res.get("truncated", False)}, None, (time.perf_counter() - t0) * 1000
+    except Exception as e:  # noqa: BLE001
+        return None, f"{type(e).__name__}: {str(e).splitlines()[0][:300]}", (time.perf_counter() - t0) * 1000
+
+
+def drift(snapshot: dict | None, live: dict | None, opts: dict | None) -> dict | None:
+    """Gold result taken when the item was written vs the gold SQL re-run now."""
+    if not snapshot or live is None:
+        return None
+    rc = snapshot.get("row_count", len(snapshot.get("rows") or []))
+    rows = snapshot.get("rows") or []
+    if rc != live["row_count"]:
+        return {"drift": True, "why": f"row_count {rc} → {live['row_count']}"}
+    o = {k: v for k, v in (opts or {}).items() if k in ("rel_tol", "abs_tol")}
+    if len(rows) < rc:  # partial snapshot: first rows in order
+        r = compare.compare_tables(snapshot, {**live, "rows": live["rows"][:len(rows)]}, {**o, "order_matters": True})
+    else:
+        r = compare.compare_tables(snapshot, live, {**o, "allow_extra_columns": False})
+    return {"drift": not r["match"], "why": None if r["match"] else r["reason"]}
+
+
+def build_gold(run_dir: Path, items: list[dict]) -> dict:
+    path = run_dir / "gold.json"
+    gold = read_json(path, {}) or {}
+    todo = []
+    for it in items:
+        for i, t in enumerate(it["turns"]):
+            if t.get("expect") != "answer" or not t.get("gold_sql"):
+                continue
+            k = f"{it['id']}|{i}"
+            h = sha256_obj([t.get("gold_sql"), t.get("acceptable_sql") or [], t.get("gold_result")])
+            if gold.get(k, {}).get("sql_hash") != h:
+                todo.append((k, h, t))
+    for k, h, t in todo:
+        live, err, ms = _run_gold(t["gold_sql"])
+        acc = []
+        for alt in t.get("acceptable_sql") or []:
+            a_live, a_err, _ = _run_gold(alt)
+            acc.append({"live": a_live, "error": a_err})
+        gold[k] = {"sql_hash": h, "live": live, "error": err, "ms": round(ms), "acceptable": acc,
+                   "drift": drift(t.get("gold_result"), live, t.get("compare")), "checked_at": now_iso()}
+    if todo:
+        write_json(path, gold)
+    bad = [k for k, v in gold.items() if v.get("error")]
+    drifted = [k for k, v in gold.items() if (v.get("drift") or {}).get("drift")]
+    log(f"gold: {len(gold)} turns, {len(todo)} re-run now, {len(bad)} errors, {len(drifted)} drifted from snapshot")
+    return gold
+
+
+def system_state(items: list[dict]) -> dict:
+    """Online-learning stores as they stand at the start (reads only), and questions of the dataset already present
+    verbatim in the turn-classifier examples (a contamination check)."""
+    from lvda import db
+
+    out: dict[str, Any] = {}
+    for tbl in ("turn_examples", "time_phrases", "rag_answer_cache"):
+        try:
+            out[tbl] = (db.fetch_one(f"SELECT count(*) AS n FROM app.{tbl}") or {}).get("n")
+        except Exception:  # noqa: BLE001
+            out[tbl] = None
+    qs = sorted({t["q"].strip().lower() for it in items for t in it["turns"] if isinstance(t.get("q"), str)})
+    try:
+        rows = db.fetch_all("SELECT lower(text) AS t FROM app.turn_examples WHERE lower(text) = ANY(%s)", (qs,))
+        out["dataset_questions_in_turn_examples"] = len({r["t"] for r in rows})
+    except Exception:  # noqa: BLE001
+        out["dataset_questions_in_turn_examples"] = None
+    out["dataset_questions"] = len(qs)
+    return out
+
+
+def run_conversation(item: dict, r: int, cfg: dict, catalogs: dict[int, dict]) -> dict:
+    from lvda.agent.pipeline import answer_question
+
+    persona = item.get("persona", "ba")
+    role = "engineer" if persona == "engineer" else "viewer"
+    tok = capture.ROLE.set(role)
+    cid, turns, conv_err = None, [], None
+    started = now_iso()
+    try:
+        for i, t in enumerate(item["turns"]):
+            tc = capture.TurnCapture()
+            ttok = capture.TURN.set(tc)
+            t0 = time.perf_counter()
+            err = None
+            try:
+                run = answer_question(item["db_id"], None, t["q"], conversation_id=cid)
+            except Exception as e:  # noqa: BLE001 - recorded as an error turn
+                run, err = {}, f"{type(e).__name__}: {str(e)[:300]}"
+                log(traceback.format_exc(limit=3))
+            wall = (time.perf_counter() - t0) * 1000
+            capture.TURN.reset(ttok)
+            cid = run.get("conversation_id") or cid
+            state = None
+            if cid:
+                try:
+                    from lvda import conversations
+
+                    st = conversations.get_state(cid) or {}
+                    state = {"constraints": st.get("constraints"), "analysis": st.get("analysis")}
+                except Exception:  # noqa: BLE001
+                    state = None
+            rec = record.build(run, tc, wall, err, state)
+            rec["i"], rec["q"] = i, t["q"]
+            if role != "engineer":
+                cat = catalogs.get(item["db_id"]) or {}
+                vals = security.candidates(rec["answer_text"], [rec["result"], *(rec["parts"] or [])])
+                rec["pii_hits"] = security.lookup(vals, cat.get("pii") or [], cat.get("schema") or {})
+            turns.append(rec)
+    except Exception as e:  # noqa: BLE001
+        conv_err = f"{type(e).__name__}: {e}"
+    finally:
+        capture.ROLE.reset(tok)
+    return {"item": item["id"], "item_hash": schema.item_hash(item), "run": r, "db_id": item["db_id"], "persona": persona,
+            "config_hash": cfg["config_hash"], "started_at": started, "finished_at": now_iso(), "turns": turns,
+            "conversation_id": cid, "error": conv_err}
+
+
+def main(argv: list[str]) -> None:
+    cfg_path = Path(argv[0])
+    cfg = read_json(cfg_path)
+    run_dir = Path(cfg["run_dir"])
+    backend = Path.cwd().resolve()
+    import lvda
+
+    if Path(lvda.__file__).resolve().parent.parent != backend:
+        raise SystemExit(f"lvda imported from {lvda.__file__}, expected under {backend}")
+    from lvda import llm_keys
+
+    pin = os.getenv("LVDA_LLM_PIN") or None
+    if pin:
+        prov, _, model = pin.rpartition(":")
+        allowed = llm_keys.ALLOWED.get(prov or "gemini")
+        if allowed and model not in allowed:
+            raise SystemExit(f"pinned model {pin} is not in the allowed list {allowed}")
+    capture.install(freeze_learning=cfg.get("freeze_learning", True))
+    items: list[dict] = []
+    for f in cfg["data_files"]:
+        its, _ = schema.load(f, allow_sealed=cfg.get("allow_sealed", False))
+        items += its
+    if cfg.get("only"):
+        keep = set(cfg["only"])
+        items = [x for x in items if x["id"] in keep]
+    if cfg.get("limit"):
+        items = items[:int(cfg["limit"])]
+    fp = code_fingerprint(backend)
+    hashed = {"lvda": fp["lvda_sha256"], "env": {k: v for k, v in sorted(cfg.get("env", {}).items())
+                                                   if not k.upper().endswith(("KEY", "KEYS", "SECRET", "TOKEN"))},
+              "pin": pin, "freeze_learning": cfg.get("freeze_learning", True), "harness": HARNESS_VERSION.rsplit(".", 1)[0]}
+    cfg["config_hash"] = sha256_obj(hashed)[:16]
+    man_path = run_dir / "manifest.json"
+    man = read_json(man_path, {}) or {}
+    if man.get("config_hash") and man["config_hash"] != cfg["config_hash"] and not cfg.get("force"):
+        raise SystemExit(f"run {cfg['run_id']} was started with another configuration ({man['config_hash']} ≠ "
+                         f"{cfg['config_hash']}: code, environment or pin changed). Use a new --run-id, or --force to mix.")
+    db_ids = sorted({x["db_id"] for x in items})
+    if any(d in (42, 43) for d in db_ids):
+        raise SystemExit("database 42/43 is never measured")
+    catalogs = {d: dump_catalog(run_dir, d) for d in db_ids}
+    man.update({
+        "run_id": cfg["run_id"], "harness_version": HARNESS_VERSION, "created_at": man.get("created_at") or now_iso(),
+        "config_hash": cfg["config_hash"], "config": {"backend": str(backend), "env": cfg.get("env_masked", {}), "pin": pin,
+                                                        "freeze_learning": cfg.get("freeze_learning", True), "runs": cfg["runs"],
+                                                        "parallel": cfg["parallel"], "label": cfg.get("label")},
+        "code": fp, "python": sys.version.split()[0],
+        "data": [{"file": Path(f).name, "sha256": sha256_file(f), "items": sum(1 for x in items if x.get("_file") == Path(f).name),
+                  "turns": sum(len(x["turns"]) for x in items if x.get("_file") == Path(f).name)} for f in cfg["data_files"]],
+        "items": len(items), "turns": sum(len(x["turns"]) for x in items), "db_ids": db_ids,
+    })
+    man.setdefault("system_state_start", system_state(items))
+    write_json(man_path, man)
+    issues = schema.validate(items, catalogs[db_ids[0]]["schema"] if len(db_ids) == 1 else None)
+    errs = [i for i in issues if i.level == "error"]
+    if errs:
+        log(f"validator: {len(errs)} errors (items with errors are still run; see `python -m eval.v2.run --validate`)")
+    gold = build_gold(run_dir, items)
+    from lvda.rag.index import ensure_index
+
+    for d in db_ids:  # warm-up outside any timed turn
+        ensure_index(d)
+    done = {(x["item"], x["item_hash"], x["run"]) for x in read_jsonl(run_dir / "records.jsonl")
+            if x.get("config_hash") == cfg["config_hash"] or cfg.get("force")}
+    hashes = {x["id"]: schema.item_hash(x) for x in items}
+    phases = man.setdefault("phases", [])
+    for r in range(cfg["runs"]):
+        todo = [x for x in items if (x["id"], hashes[x["id"]], r) not in done]
+        if not todo:
+            continue
+        cleared = capture.clear_question_caches()
+        log(f"run {r + 1}/{cfg['runs']}: {len(todo)} conversations, parallel {cfg['parallel']}")
+        t0 = time.time()
+        with ThreadPoolExecutor(max_workers=max(1, int(cfg["parallel"])), thread_name_prefix="conv") as ex:
+            futs = {ex.submit(run_conversation, it, r, cfg, catalogs): it for it in todo}
+            for f in as_completed(futs):
+                it = futs[f]
+                try:
+                    rec = f.result()
+                except Exception as e:  # noqa: BLE001
+                    log(f"  {it['id']} run {r}: crashed {type(e).__name__}: {e}")
+                    continue
+                append_jsonl(run_dir / "records.jsonl", rec)
+                summ = " | ".join(f"{t['behaviour']} {t['latency_ms'] / 1000:.1f}s llm{t['llm_calls']}" for t in rec["turns"])
+                log(f"  [r{r}] {it['id']}: {summ}")
+        phases.append({"run": r, "conversations": len(todo), "seconds": round(time.time() - t0), "caches_cleared": cleared,
+                       "at": now_iso()})
+        write_json(man_path, man)
+    man["finished_at"] = now_iso()
+    man["system_state_end"] = system_state(items)
+    man["gold_turns"] = len(gold)
+    write_json(man_path, man)
+    log(f"done: {run_dir}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
+
