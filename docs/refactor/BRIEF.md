@@ -107,3 +107,16 @@ Following d14: one north-star metric, guardrail metrics that must not regress, d
 - **Failure analysis**: every failed item gets a failure type and a root-cause hypothesis; failures are clustered.
 
 The item format is in `backend/eval/v2/SCHEMA.md`.
+
+## Owner decisions (23/12/2026, evening) — binding
+
+1. **When the warehouse cannot satisfy what the question needs, ask the user back.** Example: Olist only has data up
+   to 08/2018, so "tháng trước", "năm qua", "2 tháng gần đây" (relative to the real current date) have no data: the
+   correct behaviour is `clarify` (`clarify_about: time`, or `scope` for missing entities/measures), not answering from
+   the last data date. The clarifying question should say what range/data exists and offer options. A follow-up turn
+   that answers the clarification (e.g. "ừ lấy tháng 8/2018") is then an `answer` turn.
+2. **Output guards may use text rules.** A guard layer that blocks output (PII leaks, policy violations) may use
+   keyword/regex rules. Understanding, routing and meaning-level checks still must not (see the hard rules above).
+3. **Learning from traffic** (T1 exemplars, learned time phrases, in-process memo): allowed while the pipeline is being
+   built; OFF in every evaluation run (`LVDA_ABLATE=@eval_hygiene` from branch `ablation-switches`), and in particular
+   once the pipeline is frozen.
