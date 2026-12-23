@@ -36,12 +36,12 @@
     "split_seed": 20262122,
     "files": {
       "olist_dev.jsonl": {
-        "sha256": "789a71adf7df7b6ea0f0694e8bb9da706d37cccbd3c6dc5d31a79292125427c7",
+        "sha256": "227f231095a6d30c8bb1a54f391bd990dcf61a07adddfd35569cc1b718d9f81c",
         "conversations": 168,
         "turns": 192
       },
       "olist_test.jsonl": {
-        "sha256": "1c1423471e9971631319d34d2d61ec5fa230b85cbaba5798cdfb6ab65099243d",
+        "sha256": "cc526e9e740a76451315cc0682204108cb312e63a51e9389b7239a17f3d5a70e",
         "conversations": 108,
         "turns": 124
       }
