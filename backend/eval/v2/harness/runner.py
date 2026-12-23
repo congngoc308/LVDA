@@ -29,7 +29,7 @@ def parse_env(pairs: list[str]) -> dict[str, str]:
     return out
 
 
-def validate_files(files: list[str], allow_sealed: bool, catalog_db: int | None = None) -> int:
+def validate_files(files: list[str], allow_sealed: bool, catalog_db: int | None = None, live: bool = False) -> int:
     """Print every problem found; return the number of errors."""
     total = 0
     sch = None
@@ -45,6 +45,8 @@ def validate_files(files: list[str], allow_sealed: bool, catalog_db: int | None 
             continue
         issues += schema.validate(items, sch, Path(f).name)
         issues += schema.check_manifest(Path(f))
+        if live:
+            issues += live_check(items)
         s = schema.summary(issues)
         print(f"{Path(f).name}: {len(items)} conversations, {sum(len(i.get('turns') or []) for i in items)} turns, "
               f"{s['errors']} errors, {s['warnings']} warnings")
@@ -52,6 +54,32 @@ def validate_files(files: list[str], allow_sealed: bool, catalog_db: int | None 
             print(schema.format_issues(issues))
         total += s["errors"]
     return total
+
+
+def live_check(items: list[dict]) -> list[schema.Issue]:
+    """Re-run every gold SQL / acceptable SQL (read-only) and compare with the gold_result snapshot."""
+    from .worker import _run_gold, drift
+
+    out = []
+    for it in items:
+        for i, t in enumerate(it.get("turns") or []):
+            if not isinstance(t, dict) or t.get("expect") != "answer" or not t.get("gold_sql"):
+                continue
+            for label, sql in [("gold_sql", t["gold_sql"]), *[(f"acceptable_sql[{j}]", x) for j, x in enumerate(t.get("acceptable_sql") or [])]]:
+                live, err, ms = _run_gold(sql)
+                where = dict(file=it.get("_file", ""), line=it.get("_line"), item=it.get("id"), turn=i)
+                if err:
+                    out.append(schema.Issue("error", "gold_run", f"{label} fails: {err}", **where))
+                    continue
+                if ms > 5000:
+                    out.append(schema.Issue("warning", "gold_slow", f"{label} takes {ms / 1000:.1f} s", **where))
+                if label == "gold_sql":
+                    d = drift(t.get("gold_result"), live, t.get("compare"))
+                    if d and d["drift"]:
+                        out.append(schema.Issue("error", "gold_drift", f"live result differs from gold_result ({d['why']})", **where))
+                    if not live["rows"]:
+                        out.append(schema.Issue("warning", "gold_empty", "gold SQL returns no rows", **where))
+    return out
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -72,13 +100,14 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--force", action="store_true", help="resume a run id whose configuration hash differs")
     ap.add_argument("--validate", action="store_true", help="only validate the data files and exit")
     ap.add_argument("--catalog-db", type=int, default=None, help="with --validate: check expected_columns against this db's catalog")
+    ap.add_argument("--live", action="store_true", help="with --validate: re-run gold SQL and compare with the snapshot")
     a = ap.parse_args(argv)
     files = [str(Path(f).resolve()) for f in a.data]
     for f in files:
         if is_sealed(f) and not a.allow_sealed:
             raise SystemExit(f"{Path(f).name} is sealed; only the final owner-approved run opens it (--allow-sealed)")
     if a.validate:
-        sys.exit(1 if validate_files(files, a.allow_sealed, a.catalog_db) else 0)
+        sys.exit(1 if validate_files(files, a.allow_sealed, a.catalog_db, a.live) else 0)
     errors = validate_files(files, a.allow_sealed)
     if errors:
         print(f"{errors} validation errors: the affected items are still run, but check them")

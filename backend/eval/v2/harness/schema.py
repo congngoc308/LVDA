@@ -6,6 +6,7 @@ passes allow_sealed=True (final owner-approved run only).
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import Any
 
 from . import sqlinfo
 from .behaviour import EXPECTS
-from .util import V2_DIR, is_sealed, sha256_file, sha256_obj
+from .util import V2_DIR, is_sealed, sha256_obj
 
 CATEGORIES = {"tra_so", "theo_chieu", "xu_huong", "so_sanh", "phan_ra", "doi_chieu", "ad_hoc", "dinh_nghia", "lineage", "kiem_sql",
               "mo_ho", "ngoai_pham_vi", "thieu_du_lieu", "chua_ho_tro", "bao_mat", "van_hanh", "cx", "impact", "xep_hang", "ty_le",
@@ -253,14 +254,29 @@ def check_manifest(path: Path) -> list[Issue]:
         data = json.loads(man.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
         return [Issue("error", "manifest", f"manifest.json invalid: {e}", path.name)]
-    files = data.get("files", data) if isinstance(data, dict) else {}
-    entry = files.get(path.name) if isinstance(files, dict) else None
+    entry = None
+    if isinstance(data, dict):  # {"files": {...}} or {"<dataset>": {"files": {...}}, ...}
+        for block in [data, *[v for v in data.values() if isinstance(v, dict)]]:
+            files = block.get("files")
+            if isinstance(files, dict) and isinstance(files.get(path.name), dict):
+                entry = files[path.name]
+                break
     if entry is None:
         return [Issue("warning", "manifest", f"no manifest entry for {path.name}", path.name)]
-    want = entry.get("sha256") if isinstance(entry, dict) else None
-    if want and want != sha256_file(path):
-        return [Issue("error", "manifest_hash", "sha256 differs from manifest.json (file changed after the manifest)", path.name)]
-    return []
+    out: list[Issue] = []
+    want = entry.get("sha256")
+    raw = path.read_bytes()
+    if want and want not in (hashlib.sha256(raw).hexdigest(), hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()):
+        out.append(Issue("error", "manifest_hash", "sha256 differs from manifest.json (file changed after the manifest)", path.name))
+    lines = [ln for ln in raw.decode("utf-8").splitlines() if ln.strip()]
+    if entry.get("conversations") is not None and entry["conversations"] != len(lines):
+        out.append(Issue("error", "manifest_count", f"manifest says {entry['conversations']} conversations, file has {len(lines)}",
+                         path.name))
+    if entry.get("turns") is not None:
+        n = sum(len((json.loads(ln) or {}).get("turns") or []) for ln in lines)
+        if n != entry["turns"]:
+            out.append(Issue("error", "manifest_count", f"manifest says {entry['turns']} turns, file has {n}", path.name))
+    return out
 
 
 def summary(issues: list[Issue]) -> dict[str, Any]:

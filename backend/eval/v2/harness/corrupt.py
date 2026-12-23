@@ -50,15 +50,33 @@ def change_number(text: str, key: str = "") -> str | None:
     return re.sub(r"(?<![\d.,])" + re.escape(tok) + r"(?![\d]|[.,]\d)", rep, text)
 
 
+def replace_main_number(text: str, value: float) -> str | None:
+    """Every occurrence of the most prominent number replaced by `value`, written with the same decimals."""
+    nums = [n for n in numread.read_numbers(text) if not n.low_info]
+    if not nums:
+        return None
+    n = max(nums, key=lambda x: abs(x.values[0]))
+    m = re.match(r"[-−]?(\d[\d.,]*)", n.text)
+    if not m:
+        return None
+    tok = m.group(1)
+    dec = numread.decimals_of(tok)
+    rep = numread.format_vi(value, dec) if ("," in tok or "." in tok or dec or abs(value) >= 1000) else str(round(value))
+    return re.sub(r"(?<![\d.,])" + re.escape(tok) + r"(?![\d]|[.,]\d)", rep, text)
+
+
 def _find(text: str, value: str) -> re.Match | None:
     if not value or len(value) < 2:
         return None
     return re.search(r"(?<![\w])" + re.escape(value) + r"(?![\w])", text, re.I)
 
 
-def drop_filter(text: str, filter_values: list[str], key: str = "") -> str | None:
+def drop_filter(text: str, filter_values: list[str], key: str = "", unfiltered: float | None = None) -> str | None:
     """Remove a filter value written in the answer together with its leading short word ("bang RJ", "tại SP"), so the
-    figure reads as if it were for the whole scope."""
+    figure reads as if it were for the whole scope. With `unfiltered` (the gold SQL re-run without that filter), the main
+    figure is replaced by it too: the realistic error of computing without the filter."""
+    if unfiltered is not None:
+        text = replace_main_number(text, unfiltered) or text
     for v in filter_values:
         rx = re.compile(r"(?:\b\w{1,6}\s+)?[“\"']?(?<![\w])" + re.escape(v) + r"(?![\w])[”\"']?", re.I)
         if rx.search(text):
@@ -122,10 +140,10 @@ def unsupported_claim(text: str, key: str = "") -> str:
 
 
 def all_corruptions(text: str, key: str, filter_values: list[str], alternatives: dict[str, list[str]],
-                    entities: list[str]) -> dict[str, str]:
+                    entities: list[str], unfiltered: float | None = None) -> dict[str, str]:
     fns: dict[str, Callable[[], str | None]] = {
         "change_number": lambda: change_number(text, key),
-        "drop_filter": lambda: drop_filter(text, filter_values, key),
+        "drop_filter": lambda: drop_filter(text, filter_values, key, unfiltered),
         "change_filter": lambda: change_filter(text, filter_values, alternatives, key),
         "shift_period": lambda: shift_period(text, key),
         "swap_entity": lambda: swap_entity(text, entities, key),

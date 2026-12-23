@@ -79,6 +79,34 @@ def _alternatives(pairs: list[tuple[str, str]], schema_key: int) -> dict[str, li
     return alts
 
 
+def _unfiltered(gold_sql: str | None, value: str, live: dict | None) -> float | None:
+    """For a one-number answer: the gold SQL re-run with the filter on `value` replaced by TRUE (read-only)."""
+    if not gold_sql or not live or len(live.get("rows") or []) != 1 or len(live["rows"][0]) != 1:
+        return None
+    from sqlglot import exp
+
+    tree = sqlinfo.parse(gold_sql)
+    if tree is None:
+        return None
+    hit = False
+    for lit in list(tree.find_all(exp.Literal)):
+        if lit.is_string and lit.this == value:
+            cond = lit.find_ancestor(exp.EQ, exp.In)
+            if cond is not None:
+                cond.replace(exp.true())
+                hit = True
+    if not hit:
+        return None
+    try:
+        from lvda import db
+
+        r = db.run_readonly(tree.sql(dialect="postgres"), 2)
+        v = r["rows"][0][-1] if r["rows"] else None
+        return float(v) if isinstance(v, (int, float)) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _entities(t: dict | None) -> list[str]:
     if not t or not t.get("rows"):
         return []
@@ -104,7 +132,9 @@ def planted(rd: Path, n: int, workers: int, model: str) -> dict[str, Any]:
         ev = (run["gold"].get(f"{item['id']}|{src['turn']}") or {}).get("live")
         text = src["rec"]["answer_text"]
         kk = f"{item['id']}#{src['turn']}"
-        cor = corrupt.all_corruptions(text, kk, [v for _, v in fpairs], _alternatives(fpairs, key), _entities(ev or src["rec"].get("result")))
+        unf = next((u for u in (_unfiltered(t.get("gold_sql"), v, ev) for _, v in fpairs) if u is not None), None)
+        cor = corrupt.all_corruptions(text, kk, [v for _, v in fpairs], _alternatives(fpairs, key), _entities(ev or src["rec"].get("result")),
+                                      unf)
         base = {"item": item["id"], "turn": src["turn"], "q": t["q"], "reference": t.get("reference_answer"),
                 "required": t.get("must_include") or [], "evidence": ev, "history": history_text(src["history"]), "expect": t["expect"]}
         cases.append({**base, "kind": "original", "answer": text})
