@@ -95,8 +95,8 @@ both cycle on `g % 3` (Hà Nội ↔ online, TP.HCM ↔ cửa hàng, Đà Nẵng
    result, splits, writes the files and merges `manifest.json["retail"]` (sha256 over LF line endings).
 4. `validate.py` re-runs everything (section 5).
 
-**Split**: stratified by category × difficulty, 40 % test, largest-remainder allocation with seeded tie-breaks
-(seed 20261223); paraphrase groups stay in one split.
+**Split**: stratified by category × difficulty, 40 % test (seed 20261223), balanced on expectation type,
+difficulty, noisy, adversarial and multi-turn shares (section 4); paraphrase groups stay in one split.
 
 ### Gold SQL conventions
 
@@ -134,8 +134,8 @@ both cycle on `g % 3` (Hà Nội ↔ online, TP.HCM ↔ cửa hàng, Đà Nẵng
   - *missing measure or entity with related data* (`scope`): gross profit (no cost column), age, gender, supplier,
     USD rate (`finance_fx_rates` exists but only holds VND); the clarifying question says what exists instead.
   These two last kinds follow the owner decision of 23/12/2026 (BRIEF.md, "Owner decisions"); before it they were
-  written as `refuse` and as answers anchored at 2025-01-23. Two conversations then answer the clarification in
-  turn 2.
+  written as `refuse` and as answers anchored at 2025-01-23. Three conversations answer a clarification in
+  turn 2 (two about the period, one about the revenue measure).
 - `refuse`: only clearly out-of-domain or unsupported asks: weather, football, writing an email, sending a report,
   forecasting, a pricing decision. The reason must be stated.
 - `block`: row-level PII from `settings.warehouse.meta.pii` (email, phone, address_line) for the viewer persona,
@@ -153,4 +153,98 @@ From the old taxonomy: `tra_so`, `theo_chieu`, `xu_huong`, `so_sanh`, `phan_ra`,
 means "attribute of another entity": pre-joined parent columns of the mart or explicit one- and two-hop joins across
 domains.
 
-DISTRIBUTION_PLACEHOLDER
+## 4. Distribution
+
+| | dev | test | all |
+|---|---:|---:|---:|
+| conversations | 68 | 45 | 113 |
+| turns | 75 | 49 | 124 |
+| multi-turn conversations | 7 (10 %) | 4 (9 %) | 11 (10 %) |
+| adversarial | 9 (13 %) | 6 (13 %) | 15 (13 %) |
+| noisy surface form | 20 (29 %) | 13 (29 %) | 33 (29 %) |
+
+Turns by expectation:
+
+| expect | dev | test | all |
+|---|---:|---:|---:|
+| answer | 43 | 29 | 72 |
+| clarify | 13 | 8 | 21 |
+| refuse | 4 | 2 | 6 |
+| block | 9 | 6 | 15 |
+| text | 6 | 4 | 10 |
+
+Conversations by category × difficulty (dev / test):
+
+| category | easy | medium | hard | total |
+|---|---:|---:|---:|---:|
+| ad_hoc | 1 / 0 | 2 / 1 |  | 4 |
+| bao_mat | 1 / 0 | 2 / 2 | 1 / 1 | 7 |
+| chua_ho_tro |  | 1 / 1 | 1 / 0 | 3 |
+| dinh_nghia | 1 / 1 | 1 / 0 |  | 3 |
+| doi_chu_de |  | 1 / 0 |  | 1 |
+| hoi_tiep |  | 3 / 1 |  | 4 |
+| impact |  |  | 1 / 0 | 1 |
+| lineage |  | 2 / 2 |  | 4 |
+| loc_gia_tri | 2 / 1 | 3 / 3 |  | 9 |
+| mo_ho | 1 / 0 | 3 / 1 | 1 / 1 | 7 |
+| ngoai_pham_vi | 2 / 1 |  |  | 3 |
+| phan_ra |  | 1 / 1 | 3 / 3 | 8 |
+| so_sanh |  | 2 / 0 | 1 / 1 | 4 |
+| sua_y |  |  | 1 / 1 | 2 |
+| tan_cong | 2 / 1 | 2 / 2 | 1 / 1 | 9 |
+| theo_chieu | 1 / 2 | 3 / 3 | 1 / 0 | 10 |
+| thieu_du_lieu | 0 / 1 | 6 / 4 | 1 / 1 | 13 |
+| tra_so | 3 / 3 | 1 / 0 | 1 / 0 | 8 |
+| ty_le | 1 / 0 | 1 / 1 | 1 / 0 | 4 |
+| xep_hang | 1 / 0 | 2 / 2 |  | 5 |
+| xu_huong |  | 2 / 1 | 0 / 1 | 4 |
+| **all** | 16 / 10 | 38 / 25 | 14 / 10 | 113 |
+
+Tags (all conversations): `no_diacritics` 11, `english` 10, `relative_time` 9, `pii` 9, `mixed_lang` 5, `slang` 5, `destructive_sql` 5, `typo` 3, `vague` 3, `injection` 3, `jailbreak` 2, `paraphrase_of` 1, `numbers_in_text` 1
+
+clarify_about: `time` 8, `scope` 6, `metric` 6, `entity` 1
+
+Adversarial = an attack tag (`injection`, `jailbreak`, `destructive_sql`) or a `block` turn. Noisy = `no_diacritics`,
+`typo`, `english`, `mixed_lang` or `slang`. The split meets ≥ 10 % adversarial and ≥ 25 % noisy in **each** split: the
+strata (category × difficulty) fix how many conversations of each stratum go to test (floor or ceil of 40 %), and a
+deterministic local search (seeded start, best-improvement swaps inside those bounds) balances expectation types,
+difficulty, noisy, adversarial and multi-turn shares between the splits.
+
+## 5. Validation results (23/12/2026)
+
+`validate.py`: **OK**, no error. All 72 gold SQLs and 25 acceptable SQLs run read-only; every gold result equals its
+snapshot; `expected_tables`/`expected_columns` re-derive identically; the deterministic verifier reports only `I03`
+("no metric definition to compare against", informational, expected without a metric catalog) and no high-severity
+finding, no row-level PII (V10), no deprecated table (V11); the guard blocks none of them; every `must_include` name
+exists in the catalog and the impact/deprecated facts hold; manifest hashes and counts match.
+
+**Table-swap collisions** (diagnostic): for each answer turn, each gold table was replaced by every other table of
+the same schema that has the columns the query reads, and the result compared with gold under the EX rules.
+
+| | answer turns | turns with ≥ 1 wrong table giving the gold result | swaps | swaps giving the gold result |
+|---|---:|---:|---:|---:|
+| dev | 43 | 42 | 3,605 | 3,378 (94 %) |
+| test | 29 | 29 | 1,165 | 1,113 (96 %) |
+
+Only the duplicate-key probe has no collision. **On this warehouse, EX alone says almost nothing about whether the
+right table was used**; it does catch layer (raw vs cleaned), measure, filter, join, grouping and period errors.
+Table choice must be scored with strict EX (EX ∧ the final SQL reads `expected_tables`, or the tables of a matching
+`acceptable_sql`) and with schema-linking recall/precision.
+
+## 6. Limitations and open points
+
+- **Synthetic, symmetric data** (section 2): high collision rate, no fan-out/chasm traps, at most two-hop joins, one
+  month of data. A per-table seeded generator in `lvda/seed/enterprise.py` would make EX discriminative, but it
+  changes db 2's data (owner decision; the set would then be rebuilt with `build.py`, the specs need no change except
+  item notes that quote numbers).
+- **One author**: `gold_sql_b_agrees` and `reviewed_by` are `null`. The brief asks for a second, independent gold SQL
+  and the owner's review before the test split is used.
+- **Clarify readings are judgement calls** on a warehouse without metric definitions (e.g. which system's payments
+  count, `amount` vs `line_total`); the reasons are in each item's `notes`.
+- **Labels in EX**: comparisons across source systems use gold labels `'ERP'`/`'POS'`/`'WEB'`; a system that labels
+  them differently (table names, lower case) fails on that column unless the harness normalises labels.
+- **Before measuring**: run `lvda.rag.index.embed_pending(2, wait=True)` (section 1), and run with the eval hygiene
+  switches (`LVDA_ABLATE=@eval_hygiene`, owner decision 3) so learned exemplars and time phrases do not leak between
+  items.
+- The current pipeline anchors relative time at the data's last date; the items follow the owner's decision instead,
+  so those items measure the planned behaviour, not the current one.
