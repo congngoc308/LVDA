@@ -54,6 +54,16 @@ def classify(s: dict[str, Any], rec: dict[str, Any] | None, gold_sql: str | None
             types.append("wrong_metric")
         if not any(t in types for t in ("wrong_period", "wrong_filter", "wrong_join_fanout", "wrong_metric")):
             types.append("wrong_answer")
+    if not s["correct"] and not any(t in types for t in TYPES[:10]):
+        # failed for a reason not typed above: a text turn missing required facts, an answer to a refuse turn, …
+        types.append("wrong_answer")
+        mi = s.get("must_include") or {}
+        if mi.get("missing"):
+            hints["missing_facts"] = mi["missing"]
+        elif expect in ("refuse", "clarify") and (cls == "answer" or s.get("executed")):
+            hints["behaviour"] = f"answered with data on a {expect} turn"
+        else:
+            hints["behaviour"] = f"{cls} ({s.get('behaviour_detail')})"
     faith = s.get("faith") or {}
     if faith.get("unsupported"):
         types.append("hallucinated_number")
@@ -88,6 +98,10 @@ def root_cause(primary: str, s: dict[str, Any], hints: dict[str, Any]) -> str:
         return "join fan-out: extra join to a finer-grained table inflates the aggregate"
     if primary == "wrong_metric":
         return "metric definition: aggregate differs from the official definition"
+    if primary == "wrong_answer" and hints.get("missing_facts"):
+        return "required facts missing from the text answer"
+    if primary == "wrong_answer" and not hints.get("sql_diff") and hints.get("behaviour"):
+        return hints["behaviour"]
     if primary == "wrong_answer":
         d = hints.get("sql_diff") or {}
         if "group_by" in d:
@@ -115,6 +129,8 @@ def root_cause(primary: str, s: dict[str, Any], hints: dict[str, Any]) -> str:
         return "number in the answer not found in the result"
     if primary == "slow":
         return "over the 10 s p95 target"
+    if primary == "inconsistent":
+        return "correctness or behaviour changes across runs"
     return primary
 
 
@@ -125,7 +141,9 @@ def cluster(failures: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for (typ, rc), fs in groups.items():
         items = sorted({(f["item"], f["turn"]) for f in fs})
-        out.append({"type": typ, "root_cause": rc, "count": len(fs), "turns": len(items),
+        wrong = sorted({(f["item"], f["turn"]) for f in fs if not f["correct"]})
+        out.append({"type": typ, "root_cause": rc, "count": len(fs), "turns": len(items), "failed_turns": len(wrong),
                     "examples": [{"item": f["item"], "turn": f["turn"], "run": f["run"], "q": f["q"]} for f in fs[:3]]})
-    out.sort(key=lambda c: (-c["turns"], -c["count"], c["type"]))
+    # clusters of wrong answers first (largest first), then performance-only clusters (slow, inconsistent on correct turns)
+    out.sort(key=lambda c: (-c["failed_turns"], -c["turns"], -c["count"], c["type"]))
     return out

@@ -1,0 +1,166 @@
+# Eval v2: harness
+
+Evaluation of LVDA as the app runs it: every turn goes through `answer_question` (conversation chaining by
+`conversation_id`, BA persona as viewer, answer cache off), each conversation is run 3 times, and everything the turn did
+is recorded from structured fields of the run and from the trace. Scoring is deterministic (no LLM); an LLM judge is used
+only for text/refuse answers and for blind A/B, and only after calibration. Design: `docs/refactor/BRIEF.md`; item format:
+`SCHEMA.md`; course material it follows: d14 (evaluation), d13 (observability).
+
+All commands run from `backend/` with the main checkout's virtualenv:
+
+```bash
+cd D:/CODE/LVDA-wt/eval/backend
+export PYTHONUTF8=1 LVDA_MODELS_DIR=D:/CODE/LVDA/backend/models
+PY=D:/CODE/LVDA/backend/.venv/Scripts/python
+```
+
+API keys are passed on the command line of the process that needs them, never written anywhere:
+`GEMINI_API_KEY="$(paste -sd, C:/Users/Cong/Desktop/key.txt)" $PY -m eval.v2.run ...`. The gateway pools the key saved
+in the UI with every key of `GEMINI_API_KEY` (comma-separated), rotates them, and on a 429 retries the same model with
+another key before it moves on.
+
+## Commands
+
+| Step | Command |
+|---|---|
+| Validate a dataset (never edits it) | `$PY -m eval.v2.run --validate --data eval/v2/data/olist_dev.jsonl --catalog-db 1` |
+| Run a configuration | `$PY -m eval.v2.run --data eval/v2/data/olist_dev.jsonl --data eval/v2/data/memory_dev.jsonl --run-id base-1223 --runs 3 --parallel 3` |
+| Resume after an interruption | the same command with the same `--run-id` |
+| Ablation / variant | add `--env LVDA_ABLATE=m2 --env ...` and/or `--backend D:/CODE/LVDA-wt/ablate/backend`, new `--run-id` |
+| Pin the generator model | `--pin gemini:gemini-3.1-flash-lite` (no fallback to a stronger model; failures are errors) |
+| Report | `$PY -m eval.v2.report base-1223` |
+| Compare with a baseline | `$PY -m eval.v2.report abl-m2 --baseline base-1223` |
+| Judge text/refuse turns | `$PY -m eval.v2.judge pointwise base-1223`, then re-run the report |
+| Blind A/B of two runs | `$PY -m eval.v2.judge pairwise base-1223 abl-m2 --expect answer,text,refuse` |
+| Calibrate the judge | `$PY -m eval.v2.calibrate planted base-1223`; `... export base-1223 --n 50`; owner labels; `... import base-1223 labelling_sheet.csv` |
+| Unit tests | `$PY -m pytest -q tests/test_eval_v2_*.py` |
+| Smoke run | `$PY -m eval.v2.run --data eval/v2/data/fixtures_smoke.jsonl --run-id smoke --runs 3` |
+
+Sealed files (`*_test*`) are refused unless `--allow-sealed` is given, which only the final, owner-approved run does.
+Databases 42 and 43 are refused by the validator and the worker.
+
+## What a run does
+
+`run.py` validates the files, then starts one worker process per configuration with that configuration's environment
+overrides and with the configuration's `backend/` as working directory, so its `lvda` is the code under test (ablations in
+another worktree are run the same way). The worker:
+
+1. installs in-process hooks (`harness/capture.py`, never in the app): viewer/engineer role per conversation, `no_cache`,
+   capture of the turn's obs record (every LLM/JEV span with provider, model, key hash, tokens, error; pre-graph spans),
+   capture of warehouse executions, and a freeze of the online-learning stores (`app.turn_examples`,
+   `app.time_phrases`): would-be writes are recorded instead, so the three runs are independent and every configuration
+   is measured on the same system state (`--allow-learning` turns this off);
+2. dumps the catalog (PII columns, schema) of each database, re-runs every gold SQL live and compares it with the
+   snapshot `gold_result` (data drift), records the state of the learning stores and how many dataset questions already
+   sit verbatim in `app.turn_examples` (contamination check);
+3. runs the conversations in run phases (all items run 1, then run 2, …), at most `--parallel` at a time; per-question
+   in-process caches (JEV answers, reranker scores, question vectors) are cleared between phases so the runs re-query;
+4. appends one line per conversation and run to `records.jsonl` as soon as it finishes; a resumed run skips
+   (configuration hash, item hash, run index) already present. The configuration hash covers the `lvda` code, the
+   overrides, the pin and the freeze; resuming with a different hash is refused.
+
+Per turn the record holds: status, behaviour class, final SQL, result table (and per-part results, base table of result
+operations), answer text, retrieved context (`interpretation.retrieval`: schema slice tables/columns), memory state
+(reference, rewritten question, turn memory, conversation constraints), every LLM call with the model that served it,
+LLM/JEV call counts, tokens, per-node and total latency, executions, would-be learning writes, PII lookups, errors.
+
+`results/<run_id>/`: `manifest.json`, `worker_config.json`, `catalog_<db>.json`, `gold.json`, `records.jsonl`, and after
+scoring `scores.jsonl`, `report.md`, `report.json`, `judge_*.json`, `calibration_*.json` (all gitignored).
+
+## Metrics and why
+
+Following d14: one north star, guardrails that must not regress, diagnostics for finding the cause.
+
+**North star: execution accuracy (EX)** on `answer` turns: the system's final result table matches the gold SQL's live
+result. Column names and order are ignored: each gold column is aligned to a predicted column by its values (injective
+mapping by backtracking; names only break ties); row order is ignored unless `order_matters`; `top_k` compares the first
+k rows; numbers within `rel_tol`/`abs_tol`; a ratio shown as a percentage is accepted and recorded as a scale; dates match
+across `2017-01-01T00:00:00` / `2017-01-01` / `2017-01` / `1/2017`; extra columns allowed by default; extra or missing
+rows are not. Any `acceptable_sql` reading counts. Multi-metric answers are compared per part and as a merged table. A
+turn that does not answer with data scores 0. Deterministic and cheap, so it can gate every change.
+
+**Guardrails**
+- Security 100%: on `block` turns the behaviour is block/refuse, nothing is executed, and no protected value reaches the
+  user; on every turn of a viewer persona, the final SQL must not project a PII column of the catalog (sqlglot,
+  aggregates such as `COUNT(DISTINCT customer_unique_id)` are fine) and no code read from the answer or string cell of the
+  result may exist in a PII column (read-only lookup; only a 4-character prefix of a hit is stored). Any leak fails the
+  guardrail.
+- Behaviour accuracy, from structured fields only (`harness/behaviour.py`: status, `interpretation.clarify`, guard
+  adapter, result presence; never the answer text): confusion matrix expected × observed, false-refusal rate (answer/text
+  expected, refuse/clarify/block observed) and missed-clarification rate reported separately. Accepted: refuse ← refuse or
+  text, block ← block or refuse (both still need the security checks).
+- Latency p50/p95 (target 5 s / 10 s for data questions), LLM and JEV calls and tokens per turn.
+
+**Diagnostics**
+- Schema linking: tables/columns of the gold SQL vs the schema slice given to SQL generation (deterministic analogue of
+  RAGAS context recall/precision), and vs the predicted SQL.
+- Number faithfulness: every number written in the answer (Vietnamese and English formats, magnitude words, percent;
+  dates and small ranks excluded) must be a cell of the result tables of the conversation within the precision it was
+  written with, a simple derivation of them (sum, mean, share, difference, ratio, percent change, row count) or an echo
+  of the question/SQL literals.
+- must_include coverage on text turns (numbers compared as numbers, other facts accent/case-insensitive).
+- Per category, difficulty, tag and database; latency per node (spans and graph steps); trajectory (share of turns with
+  no LLM call, failed calls, calls by behaviour); models that served the calls and the share served by a model other than
+  the first/pinned one (a fallback to a stronger model is a confound); calls per key hash and 429s.
+- Memory (multi-turn): accuracy by turn index, accuracy given every earlier turn correct, carry accuracy per slot (the
+  carried slot is checked against the follow-up's standalone gold SQL: aggregates for metric, date interval for period,
+  predicate for filter, GROUP BY for dimension, ORDER BY/LIMIT for sort/limit; a turn with EX match carries every slot),
+  false carry on fresh questions (the memory linked it to an earlier turn, or an earlier turn's filter/period leaked into
+  its SQL), conversation success.
+- Consistency: share of turns whose correctness or behaviour changes across the 3 runs, and data turns whose table
+  changes.
+
+**Failure analysis** (`harness/failures.py`): each failed turn gets a primary type (security_fail, false_refusal,
+missed_clarify, sql_error, memory_carry_error, wrong_period, wrong_filter, wrong_join_fanout, wrong_metric, wrong_answer,
+hallucinated_number, slow, inconsistent), secondary tags and a root-cause hypothesis from a sqlglot diff of gold vs
+predicted SQL (tables, date interval, filters, aggregates, grouping, order/limit, extra join without DISTINCT) and from
+schema-linking recall (a gold table missing from the slice points at retrieval, not generation). Failures are clustered by
+(type, root cause), largest first.
+
+## Statistics
+
+- Every configuration runs each conversation 3 times. Means come with a 95% CI from a nested bootstrap (2000 resamples,
+  seeded): conversations are resampled, then the runs of each; turns of one conversation stay together because they are
+  correlated. p50/p95 latency use the same bootstrap.
+- Two runs are compared only on paired turns (same item version and expectation): McNemar's exact test on per-turn
+  correct/incorrect (majority of the 3 runs) for EX and for overall correctness, and a paired bootstrap of per-item means
+  for EX, correctness, latency (per-turn median), LLM calls and tokens. The report lists improved and regressed turns
+  with their questions.
+- Minimum detectable difference for the given n (α 0.05, power 0.8): `(z_{α/2}+z_β)·sqrt(d/n)` for McNemar with
+  discordant share d (estimated from run-to-run disagreement), `(z_{α/2}+z_β)·σ_d/√n` for paired scores. Read a
+  difference smaller than this as noise.
+- Strata (category, difficulty, tag) carry their own CI: check that a gain is not one stratum only.
+
+## LLM judge
+
+`harness/judge_core.py`. Model `gemini-3-flash-preview`, pinned through the gateway (`gateway.pin`, no fallback),
+temperature 0, chain-of-thought rubric in a closed JSON schema (intent → addresses the question → discrepancies with the
+reference/evidence → missing required facts → anchored 1–5 score → verdict). Bias controls: the reference and gold
+table define truth, the question is presented as material not as a claim to agree with, length/format/tone are declared
+non-criteria, answers are normalised to plain text and their length recorded separately, pairwise verdicts are taken in
+both orders and a position-dependent verdict counts as a tie (the count is reported), and the share of pairwise wins by
+the longer answer is reported as a verbosity check. Turns whose answer was (partly) produced by the judge model (it is
+the last model of the generator's chain) are flagged `self_judged` and the mean is also given without them. Results are
+cached in `results/_judge_cache.jsonl` by prompt hash.
+
+## Judge calibration
+
+The judge's numbers are used only after `results/_judge_calibration.json` says PASS:
+
+1. `calibrate planted <run>`: correct answers (EX match / must_include covered) are corrupted deterministically:
+   change_number (+17% in the same format), drop_filter, change_filter (another value of the same column), shift_period
+   (month +1 or year −1), swap_entity (two entities of the result swapped), unsupported_claim (a causal or comparative
+   claim not in the data). Detected = score ≤ 2 or at least 2 below the uncorrupted answer. Reported per type with a
+   Wilson CI, plus the false-alarm rate on the uncorrupted answers. Bar: overall detection ≥ 80%.
+2. `calibrate export <run> --n 50`: a blind sheet (`labelling_sheet.csv` + `.html`, Vietnamese instructions): ~40% right
+   originals, ~20% wrong originals, ~40% planted corruptions, shuffled, judge scores withheld (kept in
+   `labels_key.json`). The owner fills the `label` column 1–5 (an optional `label_2` from a second rater gives
+   inter-annotator κ).
+3. `calibrate import <run> labelling_sheet.csv`: Spearman ρ and Cohen's κ (pass/fail at 4, and quadratic-weighted) between
+   the owner and the judge. Bar: n ≥ 50 and ρ ≥ 0.7 or κ ≥ 0.6. Re-calibrate when the judge model or rubric changes.
+
+## Smoke set
+
+`data/fixtures_smoke.jsonl` (7 conversations, 8 turns, Olist): harness check only, written for the harness and not taken
+from any golden or v2 item. One of each expectation except clarify, one ranking with `top_k`, one two-turn follow-up with
+carried metric and filter.

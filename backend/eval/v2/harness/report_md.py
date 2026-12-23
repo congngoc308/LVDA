@@ -232,14 +232,19 @@ def compare_runs(a: list[dict], b: list[dict]) -> dict[str, Any]:
                                                           [mean_of(gb[k], lambda s: s["tokens"]) for k in keys]),
     }
     out["improved"] = [{"item": k[0], "turn": k[1], "q": gb[k][0]["q"], "expect": gb[k][0]["expect"],
-                        "baseline": [s["behaviour"] for s in ga[k]], "this": [s["behaviour"] for s in gb[k]]}
+                        "baseline": _runs(ga[k]), "this": _runs(gb[k])}
                        for k, x, y in zip(keys, pa, pb, strict=True) if y and not x]
     out["regressed"] = [{"item": k[0], "turn": k[1], "q": gb[k][0]["q"], "expect": gb[k][0]["expect"],
-                         "baseline": [s["behaviour"] for s in ga[k]], "this": [s["behaviour"] for s in gb[k]]}
+                         "baseline": _runs(ga[k]), "this": _runs(gb[k])}
                         for k, x, y in zip(keys, pa, pb, strict=True) if x and not y]
     sd = out["correct_paired_bootstrap"].get("sd_diff")
     out["mdd_correct"] = stats.mdd_paired(len(keys), sd) if sd else None
     return out
+
+
+def _runs(g: list[dict]) -> str:
+    """'2/3 correct (answer, answer, refuse)' for a turn's runs."""
+    return f"{sum(1 for s in g if s['correct'])}/{len(g)} correct ({', '.join(s['behaviour'] for s in sorted(g, key=lambda x: x['run']))})"
 
 
 # ------------------------------------------------------------------ Markdown
@@ -389,11 +394,12 @@ def render(m: dict, run: dict, failures: list[dict], clusters: list[dict], cmp_:
     L.append("")
     L.append("## Failure analysis")
     L.append("")
-    L.append("| type | root cause (structural hint) | turn runs | distinct turns | example |")
-    L.append("|---|---|---|---|---|")
+    L.append("| type | root cause (structural hint) | turn runs | distinct turns | of which failed | example |")
+    L.append("|---|---|---|---|---|---|")
     for cl in clusters[:30]:
         ex = cl["examples"][0]
-        L.append(f"| {cl['type']} | {cl['root_cause']} | {cl['count']} | {cl['turns']} | {ex['item']}#{ex['turn']}: {_short(ex['q'])} |")
+        L.append(f"| {cl['type']} | {cl['root_cause']} | {cl['count']} | {cl['turns']} | {cl['failed_turns']} | "
+                 f"{ex['item']}#{ex['turn']}: {_short(ex['q'])} |")
     worst = [f for f in failures if not f["correct"]]
     if worst:
         L.append("")
@@ -437,7 +443,7 @@ def render_compare(c: dict, baseline_id: str | None) -> list[str]:
             L.append("")
             L.append(f"{title} ({len(rows)}):")
             for r in rows[:30]:
-                L.append(f"- {r['item']}#{r['turn']} ({r['expect']}): {_short(r['q'], 90)}; baseline {r['baseline']} → {r['this']}")
+                L.append(f"- {r['item']}#{r['turn']} ({r['expect']}): {_short(r['q'], 90)}; baseline {r['baseline']} → this {r['this']}")
     return L
 
 
