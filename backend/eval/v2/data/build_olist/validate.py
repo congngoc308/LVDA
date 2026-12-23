@@ -255,7 +255,7 @@ def main() -> int:
     manifest = json.loads((DATA / "manifest.json").read_text(encoding="utf-8")).get("olist", {})
     for name in ("dev", "test"):
         f = f"olist_{name}.jsonl"
-        sha = hashlib.sha256((DATA / f).read_bytes()).hexdigest()
+        sha = hashlib.sha256((DATA / f).read_bytes().replace(b"\r\n", b"\n")).hexdigest()  # checkout may add CR
         if manifest.get("files", {}).get(f, {}).get("sha256") != sha:
             errors.append(f"manifest sha256 mismatch for {f}")
     executed = 0 if "--no-sql" in sys.argv else check_sql(allc, errors, warnings)

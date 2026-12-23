@@ -3,7 +3,7 @@
 Single-turn and two-turn questions on the Olist warehouse (database id 1), in the item format of
 `backend/eval/v2/SCHEMA.md`. Author: agent `eval-olist`, 23/12/2026, version `v2.0`. `olist_test.jsonl` is sealed:
 only its author reads it, and only the final owner-approved run uses it. Hashes and counts are in `manifest.json`
-(key `olist`).
+(key `olist`); sha256 is taken over the UTF-8 file with LF line ends (a Windows checkout with autocrlf adds CR: strip it before hashing).
 
 ## How the items were made
 
