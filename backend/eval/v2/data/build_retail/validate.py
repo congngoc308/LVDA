@@ -216,7 +216,7 @@ def manifest_check(errors: list[str]) -> None:
         errors.append("manifest.json has no 'retail' entry")
         return
     for sp, p in FILES.items():
-        body = p.read_bytes()
+        body = p.read_bytes().replace(b"\r\n", b"\n")  # hash is over LF line endings (git may check out CRLF)
         lines = [json.loads(x) for x in body.decode("utf-8").splitlines() if x.strip()]
         want = {"sha256": hashlib.sha256(body).hexdigest(), "conversations": len(lines),
                 "turns": sum(len(c["turns"]) for c in lines)}

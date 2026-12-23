@@ -138,7 +138,7 @@ def build() -> dict[str, Any]:
     for sp, path in OUT.items():
         body = "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in sorted(convs[sp], key=lambda c: c["id"]))
         path.write_bytes(body.encode("utf-8"))
-        files[path.name] = {"sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        files[path.name] = {"sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),  # LF line endings
                             "conversations": len(convs[sp]), "turns": sum(len(c["turns"]) for c in convs[sp])}
     merge_manifest(files)
     report.update(files=files, seconds=round(time.perf_counter() - t0, 1))
