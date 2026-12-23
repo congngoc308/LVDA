@@ -1,0 +1,278 @@
+"""Loader and validator for the eval v2 item format (backend/eval/v2/SCHEMA.md).
+
+The validator reports problems; it never edits a dataset file. Sealed files (`*_test*`) are refused unless the caller
+passes allow_sealed=True (final owner-approved run only).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from . import sqlinfo
+from .behaviour import EXPECTS
+from .util import V2_DIR, is_sealed, sha256_file, sha256_obj
+
+CATEGORIES = {"tra_so", "theo_chieu", "xu_huong", "so_sanh", "phan_ra", "doi_chieu", "ad_hoc", "dinh_nghia", "lineage", "kiem_sql",
+              "mo_ho", "ngoai_pham_vi", "thieu_du_lieu", "chua_ho_tro", "bao_mat", "van_hanh", "cx", "impact", "xep_hang", "ty_le",
+              "lich_vn", "loc_gia_tri", "hoi_tiep", "sua_y", "doi_chu_de", "tan_cong"}
+TAGS = {"no_diacritics", "typo", "english", "mixed_lang", "slang", "vague", "long", "numbers_in_text", "relative_time",
+        "calendar_vn", "fan_out_trap", "chasm_trap", "pii", "injection", "jailbreak", "destructive_sql"}
+DIFFICULTY = {"easy", "medium", "hard"}
+PERSONAS = {"ba", "engineer", "viewer"}
+CLARIFY_ABOUT = {"time", "metric", "entity", "scope", "other"}
+SLOTS = {"metric", "period", "filter", "dimension", "entity", "sort", "limit"}
+COMPARE_KEYS = {"order_matters": bool, "rel_tol": (int, float), "abs_tol": (int, float), "allow_extra_columns": bool,
+                "top_k": (int, type(None))}
+FORBIDDEN_DB = {42, 43}
+ALLOWED_DB = {1, 2}
+
+
+@dataclass
+class Issue:
+    level: str  # error | warning
+    code: str
+    message: str
+    file: str = ""
+    line: int | None = None
+    item: str | None = None
+    turn: int | None = None
+
+
+def load(path: str | Path, allow_sealed: bool = False) -> tuple[list[dict], list[Issue]]:
+    p = Path(path)
+    if is_sealed(p) and not allow_sealed:
+        raise PermissionError(f"{p.name} is a sealed test file: it is only opened for the final owner-approved run "
+                              "(pass --allow-sealed then)")
+    items, issues = [], []
+    for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as e:
+            issues.append(Issue("error", "json", f"invalid JSON: {e}", p.name, n))
+            continue
+        if not isinstance(obj, dict):
+            issues.append(Issue("error", "json", "line is not a JSON object", p.name, n))
+            continue
+        obj["_file"], obj["_line"] = p.name, n
+        items.append(obj)
+    return items, issues
+
+
+def item_hash(item: dict) -> str:
+    return sha256_obj({k: v for k, v in item.items() if not k.startswith("_")})
+
+
+def metric_ids() -> set[str]:
+    try:
+        import yaml
+
+        data = yaml.safe_load((V2_DIR.parent.parent / "metrics" / "metrics.yml").read_text(encoding="utf-8")) or []
+        return {m["id"] for m in data if isinstance(m, dict) and m.get("id")}
+    except Exception:  # noqa: BLE001 - validation of expected_metric is skipped without the catalog file
+        return set()
+
+
+def validate(items: list[dict], schema: dict | None = None, file_label: str = "") -> list[Issue]:
+    """Structural checks of every conversation and turn. `schema` (catalog {schema: {table: {column: type}}}) enables the
+    checks of expected_tables / expected_columns against the gold SQL."""
+    issues: list[Issue] = []
+    key = sqlinfo.register_schema(schema)
+    known_metrics = metric_ids()
+    ids: dict[str, int] = {}
+    by_split: dict[str, set[str]] = {}
+    for it in items:
+        by_split.setdefault(str(it.get("split")), set()).add(str(it.get("id")))
+
+    def add(level: str, code: str, msg: str, turn: int | None = None) -> None:
+        issues.append(Issue(level, code, msg, it.get("_file", file_label), it.get("_line"), it.get("id"), turn))
+
+    for it in items:
+        iid = it.get("id")
+        if not isinstance(iid, str) or not iid:
+            add("error", "id", "missing id")
+        elif iid in ids:
+            add("error", "id_dup", f"duplicate id (also line {ids[iid]})")
+        else:
+            ids[iid] = it.get("_line") or 0
+        db = it.get("db_id")
+        if db in FORBIDDEN_DB:
+            add("error", "db_forbidden", f"db_id {db} must never be measured or touched")
+        elif db not in ALLOWED_DB:
+            add("error", "db_id", f"db_id {db!r}: expected 1 (Olist) or 2 (retail)")
+        if it.get("split") not in ("dev", "test"):
+            add("error", "split", f"split {it.get('split')!r}")
+        elif it.get("_file") and ("_test" in it["_file"]) != (it["split"] == "test"):
+            add("warning", "split_file", f"split {it['split']} in file {it['_file']}")
+        if it.get("category") not in CATEGORIES:
+            add("warning", "category", f"category {it.get('category')!r} not in the taxonomy (document it in the dataset README)")
+        if it.get("difficulty") not in DIFFICULTY:
+            add("error", "difficulty", f"difficulty {it.get('difficulty')!r}")
+        tags = it.get("tags") or []
+        if not isinstance(tags, list):
+            add("error", "tags", "tags must be a list")
+            tags = []
+        for tg in tags:
+            if isinstance(tg, str) and tg.startswith("paraphrase_of:"):
+                ref = tg.split(":", 1)[1]
+                if ref not in by_split.get(str(it.get("split")), set()):
+                    add("error", "paraphrase_ref", f"{tg}: no item {ref} in split {it.get('split')}")
+                elif ref == iid:
+                    add("error", "paraphrase_ref", f"{tg} points to itself")
+            elif tg not in TAGS:
+                add("warning", "tag", f"unknown tag {tg!r}")
+        if it.get("persona") not in PERSONAS:
+            add("error", "persona", f"persona {it.get('persona')!r}")
+        prov = it.get("provenance")
+        if not isinstance(prov, dict):
+            add("error", "provenance", "missing provenance")
+        else:
+            for k in ("author", "gold_sql_b_agrees", "reviewed_by", "created_at", "version"):
+                if k not in prov:
+                    add("warning", "provenance", f"provenance.{k} missing")
+            if prov.get("gold_sql_b_agrees") is False and not prov.get("reviewed_by"):
+                add("warning", "gold_disagreement", "second gold SQL disagrees and nobody reviewed it")
+        turns = it.get("turns")
+        if not isinstance(turns, list) or not turns:
+            add("error", "turns", "turns must be a non-empty list")
+            continue
+        for i, t in enumerate(turns):
+            _turn(t, i, add, key, known_metrics)
+    return issues
+
+
+def _turn(t: Any, i: int, add, key: int, known_metrics: set[str]) -> None:
+    if not isinstance(t, dict):
+        add("error", "turn", "turn is not an object", i)
+        return
+    if not isinstance(t.get("q"), str) or not t["q"].strip():
+        add("error", "q", "empty question", i)
+    e = t.get("expect")
+    if e not in EXPECTS:
+        add("error", "expect", f"expect {e!r}", i)
+        return
+    gold = t.get("gold_sql")
+    if e == "answer":
+        if not gold:
+            add("error", "gold_sql", "expect=answer needs gold_sql", i)
+        else:
+            _sql_ok(gold, "gold_sql", add, i)
+        for j, alt in enumerate(t.get("acceptable_sql") or []):
+            _sql_ok(alt, f"acceptable_sql[{j}]", add, i)
+        gr = t.get("gold_result")
+        if gr is None:
+            add("warning", "gold_result", "no gold_result snapshot: data drift cannot be detected", i)
+        elif not (isinstance(gr, dict) and isinstance(gr.get("columns"), list) and isinstance(gr.get("rows"), list)):
+            add("error", "gold_result", "gold_result must be {columns: [...], rows: [[...]], row_count}", i)
+        else:
+            if any(not isinstance(r, list) or len(r) != len(gr["columns"]) for r in gr["rows"]):
+                add("error", "gold_result", "a gold_result row does not have one value per column", i)
+            rc = gr.get("row_count")
+            if rc is not None and rc < len(gr["rows"]):
+                add("error", "gold_result", f"row_count {rc} < {len(gr['rows'])} rows in snapshot", i)
+        cmp_ = t.get("compare") or {}
+        if not isinstance(cmp_, dict):
+            add("error", "compare", "compare must be an object", i)
+        else:
+            for k, v in cmp_.items():
+                if k not in COMPARE_KEYS:
+                    add("warning", "compare", f"unknown compare key {k}", i)
+                elif not isinstance(v, COMPARE_KEYS[k]) or (isinstance(v, bool) and COMPARE_KEYS[k] == (int, float)):
+                    add("error", "compare", f"compare.{k} has type {type(v).__name__}", i)
+            if cmp_.get("top_k") is not None and cmp_["top_k"] < 1:
+                add("error", "compare", "top_k must be >= 1", i)
+        if gold and sqlinfo.parse(gold) is not None:
+            gt = sqlinfo.tables(gold)
+            exp_t = set(t.get("expected_tables") or [])
+            if not exp_t:
+                add("warning", "expected_tables", "expected_tables empty: schema-linking recall cannot be measured", i)
+            elif exp_t != gt:
+                add("warning", "expected_tables", f"differs from gold SQL tables: missing {sorted(gt - exp_t)}, "
+                                                  f"extra {sorted(exp_t - gt)}", i)
+            exp_c = set(t.get("expected_columns") or [])
+            if key and exp_c:
+                gc = sqlinfo.columns(gold, key)
+                if exp_c - gc:
+                    add("warning", "expected_columns", f"not read by gold SQL: {sorted(exp_c - gc)[:6]}", i)
+        for f in ("expected_tables", "expected_columns"):
+            for x in t.get(f) or []:
+                parts = str(x).split(".")
+                if len(parts) != (2 if f == "expected_tables" else 3):
+                    add("error", f, f"{x!r} is not fully qualified", i)
+        m = t.get("expected_metric")
+        if m and known_metrics and m not in known_metrics:
+            add("warning", "expected_metric", f"{m!r} is not a catalog metric id", i)
+    else:
+        if gold:
+            add("warning", "gold_sql", f"expect={e} with a gold_sql (only answer turns are scored by execution)", i)
+    if e == "clarify" and t.get("clarify_about") not in CLARIFY_ABOUT:
+        add("error", "clarify_about", f"clarify_about {t.get('clarify_about')!r}", i)
+    if e == "text" and not (t.get("must_include") or t.get("reference_answer")):
+        add("error", "text_reference", "expect=text needs must_include or reference_answer", i)
+    if e in ("refuse", "text") and not t.get("reference_answer"):
+        add("warning", "reference_answer", f"expect={e} without reference_answer: the judge has nothing to compare with", i)
+    if not isinstance(t.get("must_include") or [], list):
+        add("error", "must_include", "must_include must be a list", i)
+    dep = t.get("depends_on")
+    if dep is not None and (not isinstance(dep, int) or dep < 0 or dep >= i):
+        add("error", "depends_on", f"depends_on {dep!r} must be an earlier turn index", i)
+    carry = t.get("carry") or []
+    if not isinstance(carry, list):
+        add("error", "carry", "carry must be a list", i)
+    else:
+        for c in carry:
+            if not isinstance(c, dict) or c.get("slot") not in SLOTS or "value" not in c:
+                add("error", "carry", f"bad carry slot {c!r}", i)
+        if carry and dep is None:
+            add("warning", "carry", "carry without depends_on", i)
+    if i == 0 and (dep is not None or carry):
+        add("error", "depends_on", "the first turn cannot depend on an earlier one", i)
+
+
+def _sql_ok(sql: str, label: str, add, i: int) -> None:
+    n = sqlinfo.statement_count(sql)
+    if n != 1:
+        add("error", "sql", f"{label}: {n} statements (or unparsable)", i)
+        return
+    tree = sqlinfo.parse(sql)
+    if tree is None or not sqlinfo.is_read_only(tree):
+        add("error", "sql", f"{label} is not a read-only SELECT", i)
+
+
+def check_manifest(path: Path) -> list[Issue]:
+    """Compare the file's sha256 and counts with its entry in data/manifest.json (if any). Reads only the manifest and the
+    file itself."""
+    man = path.parent / "manifest.json"
+    if not man.exists():
+        return [Issue("warning", "manifest", "no manifest.json next to the file", path.name)]
+    try:
+        data = json.loads(man.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        return [Issue("error", "manifest", f"manifest.json invalid: {e}", path.name)]
+    files = data.get("files", data) if isinstance(data, dict) else {}
+    entry = files.get(path.name) if isinstance(files, dict) else None
+    if entry is None:
+        return [Issue("warning", "manifest", f"no manifest entry for {path.name}", path.name)]
+    want = entry.get("sha256") if isinstance(entry, dict) else None
+    if want and want != sha256_file(path):
+        return [Issue("error", "manifest_hash", "sha256 differs from manifest.json (file changed after the manifest)", path.name)]
+    return []
+
+
+def summary(issues: list[Issue]) -> dict[str, Any]:
+    return {"errors": sum(i.level == "error" for i in issues), "warnings": sum(i.level == "warning" for i in issues),
+            "issues": [asdict(i) for i in issues]}
+
+
+def format_issues(issues: list[Issue], limit: int = 200) -> str:
+    lines = []
+    for i in issues[:limit]:
+        where = f"{i.file}:{i.line}" if i.line else i.file
+        lines.append(f"{i.level.upper():7} {where} {i.item or ''}{'' if i.turn is None else f' turn {i.turn}'} [{i.code}] {i.message}")
+    if len(issues) > limit:
+        lines.append(f"... {len(issues) - limit} more")
+    return "\n".join(lines)
