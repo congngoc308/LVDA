@@ -131,3 +131,5 @@ The item format is in `backend/eval/v2/SCHEMA.md`.
    accepted (`acceptable_sql`).
 9. **Ambiguous references** ("bang kia" after two states were named): `clarify` (`entity`), even when one reading is
    more likely.
+10. **Capabilities the assistant does not have** (forecasting, scheduling, exports, writes, ML, …): `refuse`, but the
+    reply must suggest what the assistant can do instead (e.g. show the historical trend instead of a forecast).
