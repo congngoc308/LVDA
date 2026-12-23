@@ -23,8 +23,8 @@ another key before it moves on.
 
 | Step | Command |
 |---|---|
-| Validate a dataset (never edits it) | `$PY -m eval.v2.run --validate --data eval/v2/data/olist_dev.jsonl --catalog-db 1` |
-| Run a configuration | `$PY -m eval.v2.run --data eval/v2/data/olist_dev.jsonl --data eval/v2/data/memory_dev.jsonl --run-id base-1223 --runs 3 --parallel 2 --env LVDA_ABLATE=@eval_hygiene` |
+| Validate a dataset (never edits it) | `$PY -m eval.v2.run --validate --data eval/v2/data/olist_dev.jsonl --catalog-db 1 --live` (`--live` re-runs gold SQL against the snapshot) |
+| Run a configuration | `$PY -m eval.v2.run --data eval/v2/data/olist_dev.jsonl --data eval/v2/data/memory_dev.jsonl --run-id base-1223 --runs 3 --parallel 2` |
 | Resume after an interruption | the same command with the same `--run-id` |
 | Ablation / variant | add `--env LVDA_ABLATE=m2 --env ...` and/or `--backend D:/CODE/LVDA-wt/ablate/backend`, new `--run-id` |
 | Pin the generator model | `--pin gemini:gemini-3.1-flash-lite` (no fallback to a stronger model; failures are errors) |
@@ -36,11 +36,13 @@ another key before it moves on.
 | Unit tests | `$PY -m pytest -q tests/test_eval_v2_*.py` |
 | Smoke run | `$PY -m eval.v2.run --data eval/v2/data/fixtures_smoke.jsonl --run-id smoke --runs 3` |
 
-Use `--env LVDA_ABLATE=@eval_hygiene` on every run, the baseline included (switch of the `ablation-switches` branch:
-`learning,memo`, the system stops learning from its own traffic and memoising decisions in-process). The harness
-already freezes the learning stores and clears per-question caches between run phases; the switch also covers
-memoisation inside a run, and a baseline measured without it is not comparable with variants measured with it.
-Keep `--parallel` at 2–3: each worker loads the ONNX models once and memory on this machine is tight.
+Learning from traffic is off in every evaluation run (owner decision, BRIEF): the runner sets
+`LVDA_ABLATE=@eval_hygiene` (`learning,memo`, the switch of the `ablation-switches` branch) unless the run passes its
+own `LVDA_ABLATE` (then `@eval_hygiene` is appended if it does not already switch learning off), and the worker also
+freezes the learning stores and clears per-question caches between run phases. The value is part of the configuration
+hash and of the manifest; the report warns when a run had learning on, when the pipeline still attempted learning
+writes, and when dataset questions already sit in `app.turn_examples`. `--allow-learning` is for pipeline building
+only. Keep `--parallel` at 2–3: each worker loads the ONNX models once and memory on this machine is tight.
 
 Sealed files (`*_test*`) are refused unless `--allow-sealed` is given, which only the final, owner-approved run does.
 Databases 42 and 43 are refused by the validator and the worker.

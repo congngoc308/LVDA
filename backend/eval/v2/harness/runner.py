@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--data", action="append", required=True, help="dataset JSONL (repeatable)")
     ap.add_argument("--run-id", default=None, help="results/<run-id>/ (default: timestamp); reuse it to resume")
     ap.add_argument("--runs", type=int, default=3, help="runs per conversation (default 3)")
-    ap.add_argument("--parallel", type=int, default=3, help="conversations in flight (default 3)")
+    ap.add_argument("--parallel", type=int, default=2, help="conversations in flight (default 2; memory is tight)")
     ap.add_argument("--env", action="append", default=[], help="KEY=VALUE override for this configuration (repeatable)")
     ap.add_argument("--pin", default=None, help="pin the generator model, e.g. gemini:gemini-3.1-flash-lite (no fallback)")
     ap.add_argument("--backend", default=str(BACKEND_DIR), help="backend/ whose lvda is evaluated (another worktree for variants)")
