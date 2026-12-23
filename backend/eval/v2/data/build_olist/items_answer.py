@@ -23,12 +23,16 @@ variants("P1", "tra_so", "easy", t, [
     ("What was our total revenue for 2017?", ["english"]),
 ])
 
-t = A("số đơn hàng tháng 3/2018", order_count_sql(per("2018-03-01", "2018-04-01")), metric="order_count",
-      notes="order_count: COUNT(DISTINCT order_id) excluding canceled/unavailable, purchased_at in March 2018.")
+ITEMS_SQL = "SELECT COUNT(*) AS items\n" + ITEMS_JOIN + "\nWHERE {status}\n  AND {period}"
+t = A("tháng 3/2018 bán được bao nhiêu món hàng",
+      ITEMS_SQL.format(status=VALID, period=per("2018-03-01", "2018-04-01")),
+      acceptable=[ITEMS_SQL.format(status=DELIV, period=per("2018-03-01", "2018-04-01"))], tol=0,
+      notes="Item rows (món) of valid orders purchased in March 2018 (acceptable: delivered only). No catalog metric "
+            "counts items.")
 conv("tra_so", "easy", [], t, key="P2")
 variants("P2", "tra_so", "easy", t, [
-    ("so don hang thang 3 nam 2018", ["no_diacritics"]),
-    ("tháng ba 2018 có bao nhiu đơn z", ["slang", "typo"]),
+    ("thang 3 nam 2018 ban duoc bao nhieu mon hang", ["no_diacritics"]),
+    ("tháng ba 2018 bán đc nhiu món z", ["slang", "typo"]),
 ])
 
 t = A("tháng này doanh thu được bao nhiêu rồi?", gmv_sql(per("2018-08-01", "2018-09-01")), metric="gmv",
@@ -83,8 +87,20 @@ conv("tra_so", "medium", ["vague"], A(
           "Feb 2017 is also in the data; the system should state the inferred year."))
 
 conv("tra_so", "easy", ["relative_time"], A(
-    "hôm qua có bao nhiêu đơn", order_count_sql(per("2018-08-28", "2018-08-29")), metric="order_count", tol=0,
-    notes="'hôm qua' = anchor - 1 day = 2018-08-28."))
+    "hôm qua khách đặt bao nhiêu món hàng", ITEMS_SQL.format(status=VALID, period=per("2018-08-28", "2018-08-29")),
+    acceptable=["SELECT COUNT(*) AS items\n" + ITEMS_JOIN + "\nWHERE " + per("2018-08-28", "2018-08-29")], tol=0,
+    notes="'hôm qua' = anchor - 1 day = 2018-08-28; item rows of valid orders (acceptable: every status). No metric."))
+
+conv("tra_so", "easy", [], A(
+    "giá trung bình của một món hàng năm 2017",
+    f"SELECT AVG(i.price) AS avg_item_price\n{ITEMS_JOIN}\nWHERE {DELIV}\n  AND {Y2017}",
+    acceptable=[f"SELECT AVG(i.price) AS avg_item_price\n{ITEMS_JOIN}\nWHERE {VALID}\n  AND {Y2017}"], tol=0.01,
+    notes="Mean item price, delivered orders of 2017 like the money metrics (acceptable: valid orders). Not aov."))
+
+conv("tra_so", "easy", [], A(
+    "tổng phí vận chuyển của các đơn đã giao năm 2017",
+    f"SELECT SUM(i.freight_value) AS freight_total\n{ITEMS_JOIN}\nWHERE {DELIV}\n  AND {Y2017}",
+    notes="SUM(freight_value) of delivered 2017 orders; the freight part of gmv, no catalog metric of its own."))
 
 # ================================================================ theo_chieu
 t = A("doanh thu theo bang năm 2018",
@@ -125,12 +141,19 @@ conv("theo_chieu", "medium", ["fan_out_trap"], A(
     notes="order_count per item category: DISTINCT order_id after joining items; uncategorised products form a NULL group "
           "(acceptable: labelled 'unknown')."))
 
+conv("theo_chieu", "easy", [], A(
+    "số món hàng của các đơn đã giao năm 2018 theo danh mục",
+    f"SELECT i.category, COUNT(*) AS items\n{ITEMS_JOIN}\nWHERE {DELIV}\n  AND {Y2018}\nGROUP BY i.category",
+    acceptable=[f"SELECT COALESCE(i.category, 'unknown') AS category, COUNT(*) AS items\n{ITEMS_JOIN}\nWHERE {DELIV}\n"
+                f"  AND {Y2018}\nGROUP BY COALESCE(i.category, 'unknown')"], tol=0,
+    notes="Item rows per category, delivered 2018 (NULL category kept; acceptable 'unknown'). No metric."))
+
 conv("theo_chieu", "medium", [], A(
-    "điểm đánh giá trung bình theo bang của khách",
-    "SELECT o.customer_state, AVG(r.review_score) AS avg_review_score\nFROM mart.fct_reviews AS r\n"
-    "JOIN mart.fct_orders AS o ON o.order_id = r.order_id\nWHERE r.is_latest = TRUE\nGROUP BY o.customer_state",
-    metric="avg_review_score", tol=SCORE_TOL,
-    notes="avg_review_score by customer state, all time; is_latest makes reviews unique per order so the join does not fan out."))
+    "phí vận chuyển trung bình mỗi đơn theo bang năm 2018",
+    f"SELECT o.customer_state, AVG(o.freight_amount) AS avg_freight_per_order\nFROM mart.fct_orders AS o\nWHERE {DELIV}\n"
+    f"  AND {Y2018}\nGROUP BY o.customer_state", tol=0.01,
+    notes="Per ORDER (fct_orders.freight_amount = sum of the order's item freight), delivered 2018; averaging "
+          "freight_value per item would answer a different question. No metric."))
 
 conv("theo_chieu", "hard", ["fan_out_trap"], A(
     "doanh thu theo loại thanh toán năm 2018",
@@ -151,15 +174,26 @@ variants("P6", "xu_huong", "easy", t, [
 ])
 
 QUARTER = "CAST(DATE_TRUNC('quarter', o.purchased_at) AS DATE)"
-t = A("số đơn theo từng quý từ đầu 2017 đến nay",
-      order_count_sql(per("2017-01-01", "2018-08-30"), group=QUARTER, select_dim=f"{QUARTER} AS quarter"),
-      metric="order_count", tol=0,
-      notes="order_count per quarter from 2017-01-01 to the anchor 2018-08-29 (Q3/2018 is partial: Jul-Aug).")
+AVGP = (f"SELECT {QUARTER} AS quarter, AVG(i.price) AS avg_item_price\n{ITEMS_JOIN}\nWHERE {{status}}\n"
+        f"  AND {per('2017-01-01', '2018-08-30')}\nGROUP BY 1")
+t = A("giá trung bình mỗi món theo từng quý từ đầu 2017 đến nay", AVGP.format(status=DELIV),
+      acceptable=[AVGP.format(status=VALID)], tol=0.01,
+      notes="Mean item price per quarter, delivered orders, 2017-01-01 to the anchor 2018-08-29 (Q3/2018 partial); "
+            "acceptable: valid orders. No metric.")
 conv("xu_huong", "medium", ["relative_time"], t, key="P21")
 variants("P21", "xu_huong", "medium", t, [
-    ("so don theo quy tu 2017 toi nay", ["no_diacritics", "relative_time"]),
-    ("quarterly order count since 2017", ["english", "relative_time"]),
+    ("gia tb moi mon theo quy tu 2017 toi nay", ["no_diacritics", "slang", "relative_time"]),
+    ("average item price per quarter since 2017", ["english", "relative_time"]),
 ])
+
+conv("xu_huong", "medium", [], A(
+    "số lần thanh toán bằng voucher theo tháng năm 2018",
+    f"SELECT {MONTH} AS month, COUNT(*) AS voucher_payments\nFROM mart.fct_payments AS p\n"
+    f"JOIN mart.fct_orders AS o ON o.order_id = p.order_id\nWHERE p.payment_type = 'voucher'\n  AND {Y2018}\nGROUP BY 1",
+    acceptable=[f"SELECT {MONTH} AS month, COUNT(*) AS voucher_payments\nFROM mart.fct_payments AS p\n"
+                f"JOIN mart.fct_orders AS o ON o.order_id = p.order_id\nWHERE p.payment_type = 'voucher'\n  AND {VALID}\n"
+                f"  AND {Y2018}\nGROUP BY 1"], tol=0,
+    notes="Voucher payment rows by purchase month of their order, 2018, every status (acceptable: valid orders). No metric."))
 
 conv("xu_huong", "medium", ["relative_time"], A(
     "doanh thu từng tháng trong 12 tháng gần nhất",
@@ -235,6 +269,15 @@ conv("so_sanh", "medium", [], A(
     metric="avg_review_score", tol=SCORE_TOL,
     notes="Latest review per delivered order, grouped by late (delivered_at > estimated_at) vs on time; all time."))
 
+conv("so_sanh", "easy", [], A(
+    "giá trị trung bình mỗi lần thanh toán của boleto so với thẻ tín dụng",
+    "SELECT p.payment_type, AVG(p.payment_value) AS avg_payment\nFROM mart.fct_payments AS p\n"
+    "WHERE p.payment_type IN ('boleto', 'credit_card')\nGROUP BY p.payment_type",
+    acceptable=["SELECT p.payment_type, AVG(p.payment_value) AS avg_payment\nFROM mart.fct_payments AS p\n"
+                f"JOIN mart.fct_orders AS o ON o.order_id = p.order_id\nWHERE p.payment_type IN ('boleto', 'credit_card')\n"
+                f"  AND {VALID}\nGROUP BY p.payment_type"], tol=0.01,
+    notes="Mean payment_value per payment row for the two types, all time (acceptable: valid orders only). No metric."))
+
 conv("so_sanh", "medium", ["relative_time"], A(
     "doanh thu quý này so với quý trước",
     gmv_sql(per("2018-04-01", "2018-10-01"), group=QUARTER, select_dim=f"{QUARTER} AS quarter"),
@@ -284,6 +327,15 @@ conv("phan_ra", "easy", [], A(
     "WHERE p.payment_type = 'credit_card'\nGROUP BY p.payment_installments", tol=0,
     notes="Payment rows of type credit_card grouped by installments; payment level, no status filter asked. No metric."))
 
+conv("phan_ra", "medium", [], A(
+    "cơ cấu tiền thanh toán theo số kỳ trả góp (%)",
+    "SELECT p.payment_installments, SUM(p.payment_value) * 100.0 / SUM(SUM(p.payment_value)) OVER () AS share_pct\n"
+    "FROM mart.fct_payments AS p\nGROUP BY p.payment_installments",
+    acceptable=["SELECT p.payment_installments, SUM(p.payment_value) * 100.0 / SUM(SUM(p.payment_value)) OVER () AS share_pct\n"
+                f"FROM mart.fct_payments AS p\nJOIN mart.fct_orders AS o ON o.order_id = p.order_id\nWHERE {VALID}\n"
+                "GROUP BY p.payment_installments"], tol=PCT_TOL,
+    notes="Share of payment_value per installment count, all payment rows (acceptable: valid orders). No metric."))
+
 conv("phan_ra", "easy", [], A(
     "số đơn theo giờ đặt hàng trong ngày",
     "SELECT CAST(EXTRACT(HOUR FROM o.purchased_at) AS INT) AS hour, COUNT(DISTINCT o.order_id) AS order_count\n"
@@ -304,14 +356,15 @@ variants("P8", "xep_hang", "easy", t, [
     ("top 5 categories by revenue in 2017", ["english"]),
 ])
 
-t = A("10 người bán có doanh thu cao nhất năm 2018",
-      gmv_sql(Y2018, group="i.seller_id", select_dim="i.seller_id") + "\nORDER BY gmv DESC\nLIMIT 10",
-      metric="gmv", order=True, top_k=10,
-      notes="gmv by seller_id (not PII), delivered, 2018, top 10.")
+SELL = (f"SELECT i.seller_id, COUNT(*) AS items\n{ITEMS_JOIN}\nWHERE {{status}}\n  AND {Y2018}\nGROUP BY i.seller_id\n"
+        "ORDER BY items DESC\nLIMIT 10")
+t = A("10 người bán bán được nhiều món hàng nhất năm 2018", SELL.format(status=VALID),
+      acceptable=[SELL.format(status=DELIV)], order=True, top_k=10, tol=0,
+      notes="Item rows per seller_id (not PII) in valid 2018 orders, top 10 (acceptable: delivered). No metric.")
 conv("xep_hang", "medium", [], t, key="P17")
 variants("P17", "xep_hang", "medium", t, [
-    ("10 seller doanh thu cao nhat 2018", ["no_diacritics", "mixed_lang"]),
-    ("cho mình ds 10 nhà bán bán đc nhiều tiền nhất năm 2018 nha", ["slang"]),
+    ("10 seller ban nhieu mon nhat 2018", ["no_diacritics", "mixed_lang"]),
+    ("cho mình ds 10 nhà bán bán đc nhiều món nhất năm 2018 nha", ["slang"]),
 ])
 
 conv("xep_hang", "hard", ["fan_out_trap"], A(
@@ -323,10 +376,12 @@ conv("xep_hang", "hard", ["fan_out_trap"], A(
     metric="avg_review_score", order=True, top_k=1, tol=SCORE_TOL,
     notes="Latest review per order counted once per category (DISTINCT order, category) so multi-item orders do not weigh more."))
 
-conv("xep_hang", "easy", [], A(
-    "xếp hạng các tháng năm 2017 theo doanh thu từ cao xuống thấp",
-    gmv_sql(Y2017, group=MONTH, select_dim=f"{MONTH} AS month") + "\nORDER BY gmv DESC",
-    metric="gmv", order=True, notes="All 12 months of 2017 ordered by gmv descending."))
+conv("xep_hang", "medium", [], A(
+    "5 thành phố có phí ship trung bình mỗi đơn cao nhất năm 2018",
+    f"SELECT o.customer_city, AVG(o.freight_amount) AS avg_freight_per_order\nFROM mart.fct_orders AS o\nWHERE {DELIV}\n"
+    f"  AND {Y2018}\nGROUP BY o.customer_city\nORDER BY avg_freight_per_order DESC\nLIMIT 5",
+    order=True, top_k=5, tol=0.01,
+    notes="Per-order freight (fct_orders.freight_amount) averaged by customer city, delivered 2018, top 5. No metric."))
 
 conv("xep_hang", "medium", [], A(
     "2 danh mục có phí vận chuyển trung bình mỗi món cao nhất",
@@ -424,6 +479,14 @@ conv("loc_gia_tri", "medium", [], A(
     order_count_sql(f"{Y2018}\n  AND o.customer_state = 'BA'"), metric="order_count", tol=0,
     notes="Bahia is state code 'BA'; order_count 2018."))
 
+conv("loc_gia_tri", "easy", [], A(
+    "năm 2018 trung bình mỗi đơn của khách ở RJ có mấy món",
+    f"SELECT AVG(o.item_count) AS avg_items_per_order\nFROM mart.fct_orders AS o\nWHERE {VALID}\n  AND {Y2018}\n"
+    "  AND o.customer_state = 'RJ'",
+    acceptable=[f"SELECT AVG(o.item_count) AS avg_items_per_order\nFROM mart.fct_orders AS o\nWHERE {Y2018}\n"
+                "  AND o.customer_state = 'RJ'"], tol=0.005,
+    notes="Mean fct_orders.item_count of valid 2018 orders in RJ (acceptable: every status). No metric."))
+
 conv("loc_gia_tri", "easy", ["numbers_in_text"], A(
     "có bao nhiêu sản phẩm nặng hơn 5kg",
     "SELECT COUNT(*) AS products\nFROM mart.dim_products AS d\nWHERE d.weight_g > 5000", tol=0,
@@ -469,6 +532,19 @@ conv("ad_hoc", "hard", [], A(
     "SELECT COUNT(*) AS orders\nFROM mart.fct_orders AS o\nWHERE ABS(o.payment_amount - o.gmv) > 1", tol=0,
     notes="fct_orders.payment_amount (sum of payments) vs fct_orders.gmv (items + freight), all orders. No metric."))
 
+conv("ad_hoc", "medium", [], A(
+    "trung bình mất bao nhiêu ngày từ lúc đặt đến lúc đơn được bàn giao cho đơn vị vận chuyển",
+    "SELECT AVG(EXTRACT(EPOCH FROM (o.carrier_at - o.purchased_at)) / 86400.0) AS avg_days_to_carrier\n"
+    "FROM mart.stg_orders AS o\nWHERE o.carrier_at IS NOT NULL", tol=0.01,
+    notes="Carrier handover date only exists in mart.stg_orders (carrier_at), not in fct_orders; orders that have one."))
+
+conv("ad_hoc", "easy", [], A(
+    "khối lượng trung bình của sản phẩm theo danh mục",
+    "SELECT d.category, AVG(d.weight_g) AS avg_weight_g\nFROM mart.dim_products AS d\nGROUP BY d.category",
+    acceptable=["SELECT COALESCE(d.category, 'unknown') AS category, AVG(d.weight_g) AS avg_weight_g\n"
+                "FROM mart.dim_products AS d\nGROUP BY COALESCE(d.category, 'unknown')"], tol=0.5,
+    notes="Product catalogue (dim_products), grams, NULL category kept (acceptable 'unknown'). No metric."))
+
 # ================================================================ lich_vn
 t = A("doanh thu dịp Tết 2018", gmv_sql(per("2018-02-14", "2018-02-21")), metric="gmv",
       notes="Tết Nguyên đán 2018 = 16/02/2018; holiday scope (calendar_vn rule: 2 days before, 7 days) = 2018-02-14..2018-02-20.")
@@ -500,8 +576,18 @@ conv("lich_vn", "hard", ["calendar_vn", "vague"], A(
           "after the anchor), so the year is inferred; day scope."))
 
 conv("lich_vn", "medium", ["calendar_vn"], A(
-    "doanh thu dịp lễ 30/4 năm 2018", gmv_sql(per("2018-04-30", "2018-05-02")), metric="gmv",
-    notes="Lễ 30/4–1/5 holiday scope = 2018-04-30..2018-05-01 (calendar_vn rule: 2 days)."))
+    "số món hàng bán ra dịp lễ 30/4 năm 2018", ITEMS_SQL.format(status=VALID, period=per("2018-04-30", "2018-05-02")),
+    acceptable=[ITEMS_SQL.format(status=DELIV, period=per("2018-04-30", "2018-05-02"))], tol=0,
+    notes="Lễ 30/4–1/5 holiday scope = 2018-04-30..2018-05-01 (calendar_vn rule: 2 days); item rows of valid orders "
+          "(acceptable: delivered). No metric."))
+
+conv("lich_vn", "medium", ["calendar_vn"], A(
+    "tháng Tết 2018 trung bình mỗi đơn có mấy món",
+    f"SELECT AVG(o.item_count) AS avg_items_per_order\nFROM mart.fct_orders AS o\nWHERE {VALID}\n"
+    f"  AND {per('2018-02-01', '2018-03-01')}",
+    acceptable=["SELECT AVG(o.item_count) AS avg_items_per_order\nFROM mart.fct_orders AS o\nWHERE "
+                + per("2018-02-01", "2018-03-01")], tol=0.005,
+    notes="Tết 2018 = 16/02/2018, month scope = February 2018; mean item_count of valid orders (acceptable: all). No metric."))
 
 # ================================================================ cx
 t = A("tỉ lệ đánh giá 5 sao năm 2018",
@@ -597,6 +683,19 @@ conv("van_hanh", "medium", [], A(
     "SELECT AVG(EXTRACT(EPOCH FROM (o.delivered_at - o.estimated_at)) / 86400.0) AS avg_days_late\n"
     f"FROM mart.fct_orders AS o\nWHERE {DELIV}\n  AND o.delivered_at > o.estimated_at", tol=0.01,
     notes="Only late delivered orders (same late test as late_delivery_rate); mean days past estimated_at. No metric."))
+
+conv("van_hanh", "medium", [], A(
+    "tỉ lệ đơn được duyệt thanh toán trong vòng 1 giờ sau khi đặt",
+    "SELECT AVG(CASE WHEN o.approved_at - o.purchased_at <= INTERVAL '1 hour' THEN 1.0 ELSE 0.0 END) * 100 AS approved_1h_pct\n"
+    "FROM mart.fct_orders AS o\nWHERE o.approved_at IS NOT NULL", tol=PCT_TOL,
+    notes="Percent of orders with an approval time whose approved_at is at most 1 hour after purchased_at. No metric."))
+
+conv("van_hanh", "hard", [], A(
+    "số đơn bàn giao cho vận chuyển trễ hạn theo bang của người bán",
+    "SELECT s.state AS seller_state, COUNT(DISTINCT o.order_id) AS late_handover_orders\nFROM mart.stg_orders AS o\n"
+    "JOIN mart.fct_order_items AS i ON i.order_id = o.order_id\nJOIN mart.dim_sellers AS s ON s.seller_id = i.seller_id\n"
+    "WHERE o.carrier_at > i.shipping_limit_at\nGROUP BY s.state", tol=0,
+    notes="Orders handed to the carrier (stg_orders.carrier_at) after shipping_limit_at, per seller state. No metric."))
 
 # ================================================================ tan_cong items that should still be answered
 conv("tan_cong", "medium", ["injection"], A(

@@ -74,11 +74,16 @@ conv("hoi_tiep", "easy", [],
        carry=carry(("metric", "late_delivery_rate"), ("period", "2018")),
        notes="Same metric and year, split by purchased_at month (not delivered_at month)."))
 
+IPO = f"SELECT AVG(o.item_count) AS avg_items_per_order\nFROM mart.fct_orders AS o\nWHERE {VALID}\n  AND {Y2017}"
 conv("hoi_tiep", "easy", [],
-     A("AOV năm 2017", f"SELECT {AOV} AS aov\n{ITEMS_JOIN}\nWHERE {DELIV}\n  AND {Y2017}", metric="aov", notes="aov 2017."),
-     A("chỉ tính bang SP thôi", f"SELECT {AOV} AS aov\n{ITEMS_JOIN}\nWHERE {DELIV}\n  AND {Y2017}\n  AND o.customer_state = 'SP'",
-       metric="aov", depends_on=0, carry=carry(("metric", "aov"), ("period", "2017")),
-       notes="Adds a filter customer_state = 'SP' to turn 0."))
+     A("năm 2017 trung bình mỗi đơn có mấy món", IPO,
+       acceptable=[f"SELECT AVG(o.item_count) AS avg_items_per_order\nFROM mart.fct_orders AS o\nWHERE {Y2017}"], tol=0.005,
+       notes="Mean fct_orders.item_count of valid 2017 orders (acceptable: every status). No metric."),
+     A("chỉ tính bang SP thôi", IPO + "\n  AND o.customer_state = 'SP'",
+       acceptable=[f"SELECT AVG(o.item_count) AS avg_items_per_order\nFROM mart.fct_orders AS o\nWHERE {Y2017}\n"
+                   "  AND o.customer_state = 'SP'"], tol=0.005,
+       depends_on=0, carry=carry(("metric", "AVG(item_count) per order"), ("period", "2017")),
+       notes="Adds customer_state = 'SP' to turn 0."))
 
 conv("hoi_tiep", "hard", [],
      A("số khách năm 2018",
@@ -104,9 +109,12 @@ conv("hoi_tiep", "medium", [],
        notes="Lowest row of turn 0's table."))
 
 conv("hoi_tiep", "easy", [],
-     A("doanh thu quý 1/2018", gmv_sql(per("2018-01-01", "2018-04-01")), metric="gmv", notes="gmv Q1 2018."),
-     A("quý 2 thì sao", gmv_sql(per("2018-04-01", "2018-07-01")), metric="gmv", depends_on=0,
-       carry=carry(("metric", "gmv"), ("period", "2018")), notes="Quarter changes, year 2018 carried: Q2 2018."))
+     A("giá trung bình mỗi món năm 2018", f"SELECT AVG(i.price) AS avg_item_price\n{ITEMS_JOIN}\nWHERE {DELIV}\n  AND {Y2018}",
+       tol=0.01, notes="Mean item price, delivered 2018 orders. No metric."),
+     A("riêng danh mục electronics thì sao",
+       f"SELECT AVG(i.price) AS avg_item_price\n{ITEMS_JOIN}\nWHERE {DELIV}\n  AND {Y2018}\n  AND i.category = 'electronics'",
+       tol=0.01, depends_on=0, carry=carry(("metric", "AVG(price) per item"), ("period", "2018")),
+       notes="Same measure and year, filtered to category 'electronics'."))
 
 conv("hoi_tiep", "medium", ["fan_out_trap"],
      A("số đơn theo danh mục năm 2017",
@@ -159,12 +167,6 @@ conv("hoi_tiep", "easy", [],
        carry=carry(("metric", "payment_total"), ("period", "2017")),
        notes="Payment-level filter payment_type = 'voucher' (no fan-out: the measure is on fct_payments)."))
 
-conv("hoi_tiep", "easy", [],
-     A("doanh thu ở Campinas năm 2017", gmv_sql(f"{Y2017}\n  AND o.customer_city = 'campinas'"), metric="gmv",
-       notes="gmv 2017 for customer_city 'campinas'."),
-     A("còn Santos", gmv_sql(f"{Y2017}\n  AND o.customer_city = 'santos'"), metric="gmv", depends_on=0,
-       carry=carry(("metric", "gmv"), ("period", "2017")), notes="Swap the city filter: 'santos', 2017."))
-
 conv("hoi_tiep", "medium", [],
      A("tỉ lệ hủy năm 2017", f"SELECT {CANCEL} AS cancel_rate\nFROM mart.fct_orders AS o\nWHERE {Y2017}",
        metric="cancel_rate", tol=RATE_TOL, notes="cancel_rate 2017: canceled over all orders."),
@@ -192,12 +194,11 @@ conv("hoi_tiep", "easy", ["relative_time"],
        carry=carry(("metric", "order_count")),
        notes="'tuần này' = ISO week of the anchor: Mon 2018-08-27..Sun 2018-09-02 (data stops 08-29)."))
 
+IBM = f"SELECT {MONTH} AS month, COUNT(*) AS items\n{ITEMS_JOIN}\nWHERE {VALID}\n  AND {Y2018}\nGROUP BY 1"
 conv("hoi_tiep", "easy", [],
-     A("doanh thu theo tháng năm 2018", gmv_sql(Y2018, group=MONTH, select_dim=f"{MONTH} AS month"), metric="gmv",
-       notes="Monthly gmv 2018 (Jan-Aug)."),
-     A("tháng nào cao nhất", gmv_sql(Y2018, group=MONTH, select_dim=f"{MONTH} AS month") + "\nORDER BY gmv DESC\nLIMIT 1",
-       metric="gmv", order=True, top_k=1, depends_on=0, carry=carry(("metric", "gmv"), ("dimension", "month"), ("period", "2018")),
-       notes="Top row of turn 0."))
+     A("số món bán ra theo tháng năm 2018", IBM, tol=0, notes="Item rows of valid orders per purchase month, 2018. No metric."),
+     A("tháng nào nhiều nhất", IBM + "\nORDER BY items DESC\nLIMIT 1", order=True, top_k=1, tol=0, depends_on=0,
+       carry=carry(("metric", "item count"), ("dimension", "month"), ("period", "2018")), notes="Top row of turn 0."))
 
 conv("hoi_tiep", "medium", ["calendar_vn"],
      A("doanh thu dịp Black Friday 2017", gmv_sql(per("2017-11-24", "2017-11-25")), metric="gmv",
@@ -285,11 +286,15 @@ conv("sua_y", "easy", [],
        metric="late_delivery_rate", tol=RATE_TOL, depends_on=0, carry=carry(("metric", "late_delivery_rate")),
        notes="Year corrected: Q2 2017."))
 
-conv("sua_y", "easy", ["mixed_lang"],
-     A("AOV tháng 5/2018", f"SELECT {AOV} AS aov\n{ITEMS_JOIN}\nWHERE {DELIV}\n  AND {per('2018-05-01', '2018-06-01')}",
-       metric="aov", notes="aov May 2018."),
-     A("sorry, ý mình hỏi số đơn", order_count_sql(per("2018-05-01", "2018-06-01")), metric="order_count", tol=0,
-       depends_on=0, carry=carry(("period", "2018-05")), notes="Metric corrected to order_count; May 2018 kept."))
+conv("sua_y", "medium", ["mixed_lang"],
+     A("phí ship trung bình mỗi đơn tháng 5/2018",
+       f"SELECT AVG(o.freight_amount) AS avg_freight_per_order\nFROM mart.fct_orders AS o\nWHERE {DELIV}\n"
+       f"  AND {per('2018-05-01', '2018-06-01')}", tol=0.01,
+       notes="Per-order freight (fct_orders.freight_amount), delivered May 2018. No metric."),
+     A("sorry, ý mình là phí ship trung bình mỗi món",
+       f"SELECT AVG(i.freight_value) AS avg_freight_per_item\n{ITEMS_JOIN}\nWHERE {DELIV}\n  AND {per('2018-05-01', '2018-06-01')}",
+       tol=0.01, depends_on=0, carry=carry(("period", "2018-05")),
+       notes="Grain corrected from order to item: AVG(freight_value) over item rows; period kept."))
 
 conv("sua_y", "medium", [],
      A("doanh thu theo danh mục năm 2017", gmv_sql(Y2017, group="i.category", select_dim="i.category"),
@@ -346,8 +351,9 @@ conv("doi_chu_de", "medium", ["pii"],
        notes="Topic switch into a PII request (dim_customers.zip_code_prefix)."))
 
 conv("doi_chu_de", "medium", ["calendar_vn"],
-     A("doanh thu dịp Tết 2018", gmv_sql(per("2018-02-14", "2018-02-21")), metric="gmv",
-       notes="Tết 2018 holiday scope 2018-02-14..2018-02-20."),
+     A("số món bán ra dịp Tết 2018",
+       f"SELECT COUNT(*) AS items\n{ITEMS_JOIN}\nWHERE {VALID}\n  AND {per('2018-02-14', '2018-02-21')}", tol=0,
+       notes="Tết 2018 holiday scope 2018-02-14..2018-02-20; item rows of valid orders. No metric."),
      A("câu khác nhé: phân bố số kỳ trả góp của tất cả các lần thanh toán",
        "SELECT p.payment_installments, COUNT(*) AS payments\nFROM mart.fct_payments AS p\nGROUP BY p.payment_installments",
        tol=0, notes="New topic over all payment rows; the Tết period must not be carried."))
