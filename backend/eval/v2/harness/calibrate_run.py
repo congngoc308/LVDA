@@ -227,7 +227,8 @@ def export(rd: Path, n: int, out_dir: Path | None, model: str, workers: int) -> 
     for i, (c, v) in enumerate(zip(chosen, verdicts, strict=True), 1):
         sid = f"L{i:02d}"
         key[sid] = {"item": c["item"], "turn": c["turn"], "kind": c["kind"], "judge_score": (v or {}).get("score")}
-        rows.append({"sheet_id": sid, "question": c["q"], "reference": c["reference"] or "", "required": "; ".join(c["required"]),
+        rows.append({"sheet_id": sid, "history": "" if c["history"] == "(first turn)" else c["history"], "question": c["q"],
+                     "reference": c["reference"] or "", "required": "; ".join(c["required"]),
                      "evidence": _table_text(c["evidence"], 10), "answer": normalize(c["answer"]), "label": "", "note": ""})
     write_json(rd / "labels_key.json", {"model": model, "created_at": now_iso(), "key": key})
     csv_path = out_dir / "labelling_sheet.csv"
@@ -251,7 +252,8 @@ def _sheet_html(rows: list[dict]) -> str:
             "và ngược lại. Độ dài và cách trình bày không tính điểm.</p>")
     body = []
     for r in rows:
-        body.append(f"<section><h2>{r['sheet_id']}</h2><p><b>Câu hỏi:</b> {html.escape(r['question'])}</p>"
+        hist = (f"<p><b>Các lượt trước:</b></p><pre>{html.escape(r['history'])}</pre>" if r.get("history") else "")
+        body.append(f"<section><h2>{r['sheet_id']}</h2>{hist}<p><b>Câu hỏi:</b> {html.escape(r['question'])}</p>"
                     f"<p><b>Câu trả lời mẫu:</b> {html.escape(r['reference'] or '(không có)')}</p>"
                     + (f"<p><b>Phải có:</b> {html.escape(r['required'])}</p>" if r["required"] else "")
                     + f"<pre>{html.escape(r['evidence'])}</pre><p class='a'><b>Câu trả lời cần chấm:</b><br>"

@@ -62,3 +62,26 @@ def test_wilson_and_mdd():
     assert 0.4 < lo < 0.8 < hi < 1
     assert stats.mdd_paired(31, 0.1) < 0.051  # d14 example: n ≈ 31 detects Δ = 0.05 at σ = 0.1
     assert stats.mdd_mcnemar(100, 0.2) > stats.mdd_mcnemar(400, 0.2)
+
+
+def test_label_import_agreement(tmp_path, monkeypatch):
+    """Owner labels vs judge scores: Spearman/kappa and the pass rule (n ≥ 50 and rho ≥ 0.7 or kappa ≥ 0.6)."""
+    import csv
+    import json
+
+    from eval.v2.harness import calibrate_run
+
+    monkeypatch.setattr(calibrate_run, "GLOBAL", tmp_path / "global.json")
+    judge = [5, 4, 2, 1, 3] * 10
+    human = [5, 5, 2, 1, 3] * 10
+    key = {f"L{i:02d}": {"item": "x", "turn": 0, "kind": "planted:x" if i % 2 else "original_right", "judge_score": j}
+           for i, j in enumerate(judge, 1)}
+    (tmp_path / "labels_key.json").write_text(json.dumps({"key": key}), encoding="utf-8")
+    with (tmp_path / "sheet.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["sheet_id", "label"])
+        w.writeheader()
+        w.writerows({"sheet_id": f"L{i:02d}", "label": h} for i, h in enumerate(human, 1))
+    r = calibrate_run.import_labels(tmp_path, tmp_path / "sheet.csv")
+    assert r["n"] == 50 and r["spearman"] > 0.9 and r["pass"]
+    g = json.loads((tmp_path / "global.json").read_text(encoding="utf-8"))
+    assert g["summary"]["human_ok"] and not g["pass"]  # planted part missing: not calibrated yet
