@@ -472,8 +472,10 @@ def resolve_followup(st: dict[str, Any], memory: dict[str, Any] | None, standalo
         return {"mode": "none", "rewritten": st["question_norm"], "flags": []}
     exclude = cues.flag(st["question_raw"], "exclude")
     if (exclude if exclude is not None else COMPLEX.search(a)) or (starts and not has_slot and not has_metric):
+        from lvda import ablate
+
         gw = get_gateway()
-        if gw.available("fast"):
+        if gw.available("fast") and not ablate.on("followup_rewrite_llm"):
             prev = {k: memory.get(k) for k in ("question", "metric_name", "time_label", "dimension_label", "filters")}
             try:
                 r = gw.chat_json("fast", "rewrite_followup",

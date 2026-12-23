@@ -26,7 +26,7 @@ from typing import Annotated, Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
-from lvda import config, db
+from lvda import ablate, config, db
 from lvda.agent import chart, metric_sql
 from lvda.agent.nlu import DIMENSIONS
 from lvda.catalog import catalog_for
@@ -119,16 +119,17 @@ def n_turn(st: AskState) -> dict:
     from lvda.rag import guards
 
     blocked = None if ctx.get("metric_id") else guards.check(ctx["database_id"], q, ctx["role"], prev)
+    rules = not ablate.on("t1_rules")  # tắt các luật chặn trước T1 (trừ bộ chặn an toàn): câu đi thẳng vào phân loại
     if blocked:
         # dữ liệu cá nhân, lệnh đổi cách làm việc, ép sửa số: trả lời ngay, không đi tiếp pipeline số liệu
         r = {"label": "guard", "p": 1.0, "adapter": f"rules:{blocked['kind']}", "stage": "local", "guard": blocked}
-    elif not ctx.get("metric_id") and turn.has_prev(prev) and (op := resultops.detect(ctx["database_id"], q, prev)):
+    elif rules and not ctx.get("metric_id") and turn.has_prev(prev) and (op := resultops.detect(ctx["database_id"], q, prev)):
         # “bang nào trên 10%”, “tháng nào tăng mạnh nhất”, “SP thì sao”: tính trên bảng vừa trả, không chạy lại truy vấn
         r = {"label": "result_op", "p": 1.0, "adapter": f"rules:{op['op']}", "stage": "local", "op": op}
-    elif not ctx.get("metric_id") and engineer.is_def_question(ctx["database_id"], q, prev):
+    elif rules and not ctx.get("metric_id") and engineer.is_def_question(ctx["database_id"], q, prev):
         # “có gồm voucher không”, “payment_total khác gì”, “aov có bằng gmv chia số đơn không”: trả lời từ định nghĩa
         r = {"label": "metric_def", "p": 1.0, "adapter": "rules:definition", "stage": "local"}
-    elif not ctx.get("metric_id") and (dep := engineer.deprecated_table(ctx["database_id"], q, prev)):
+    elif rules and not ctx.get("metric_id") and (dep := engineer.deprecated_table(ctx["database_id"], q, prev)):
         # bảng đã ngừng dùng: trả lời từ catalog (còn ai dùng, bảng nào thay), không chạy số liệu trên bảng cũ
         r = {"label": "guard", "p": 1.0, "adapter": "rules:deprecated", "stage": "local",
              "guard": {"status": "replied", "kind": "deprecated", "answer": dep}}
@@ -139,16 +140,16 @@ def n_turn(st: AskState) -> dict:
     elif ctx.get("metric_id"):
         r = {"label": "data", "p": 1.0, "adapter": "user", "stage": "user"}
         reading = _read(st, need_label=False, kind="data", steps=steps)
-    elif (fixed := turn.correction(q, prev)) is not None:
+    elif rules and (fixed := turn.correction(q, prev)) is not None:
         # sửa ý câu trước: chạy lại pipeline số liệu trên câu đã ghép, không đọc lại câu trả lời cũ
         r = {"label": "data", "p": 1.0, "adapter": "rules:correction", "stage": "local", "rewritten": fixed}
         if (prev or {}).get("request_id"):
             timeparse.forget(prev["request_id"])  # cách hiểu thời gian học ở lượt bị sửa có thể chính là chỗ sai
         reading = _read(st, need_label=False, kind="data", steps=steps, text=fixed)
-    elif (cal_ans := replies.calendar_question(ctx["database_id"], q)) is not None:
+    elif rules and (cal_ans := replies.calendar_question(ctx["database_id"], q)) is not None:
         # hỏi về chính một dịp ("trung thu có bao nhiêu ngày"): trả lời từ lịch, 0 LLM
         r = {"label": "calendar", "p": 1.0, "adapter": "rules:calendar", "stage": "local", "answer": cal_ans}
-    elif turn.has_prev(prev) and replies.either(q):
+    elif rules and turn.has_prev(prev) and replies.either(q):
         # "đây là A hay B": hỏi kết quả vừa có là cách hiểu nào → trả lời thẳng một vế (không chạy lại số liệu)
         r = {"label": "explain", "p": 1.0, "adapter": "rules:either", "stage": "local"}
     else:
@@ -544,7 +545,8 @@ def n_m1(st: AskState) -> dict:
         return {"cache": {"hit": None, "skipped": True}, "trace": [_step("M1 cache", t0, kind="cache", skipped=True)]}
     vers = m1_cache.versions(ctx["database_id"])
     # vector cache nhúng trên bản không dấu: BGE-M3 nhạy với dấu, còn cache phải coi "doanh thu gộp" = "doanh thu gop"
-    cvec = onnx_models.embed_one(st["canonical"])
+    # (tắt tầng ngữ nghĩa: không nhúng, chỉ tra tầng chính xác và negative cache)
+    cvec = None if ablate.on("cache_semantic") else onnx_models.embed_one(st["canonical"])
     lk = m1_cache.lookup(ctx["database_id"], st["canonical"], cvec, vers, ctx["perm_group"])
     cache = {"key": lk["key"], "versions": vers, "hit": lk["hit"], "tier": lk["tier"], "cvec": cvec}
     detail: dict[str, Any] = {"tier": lk["tier"] or "miss", "candidates": lk.get("semantic_candidates", [])}
@@ -710,7 +712,8 @@ def n_m3(st: AskState) -> dict:
                        sql_notes=["Dựng SQL tất định từ định nghĩa chỉ số (0 gọi LLM)"])
             detail.update(sql_compiled=True, filters=[f"{f['column']}={f['value']}" for f in allowed])
     if mm["route"] == "rag":  # M5.0b chọn miền nghiệp vụ trước khi mở các nhánh truy xuất
-        domains, dinfo = retrieve.choose_domains(ctx["database_id"], st["rewritten_question"])
+        domains, dinfo = ((None, {"filtered": False, "ablated": True}) if ablate.on("domain_pick")
+                          else retrieve.choose_domains(ctx["database_id"], st["rewritten_question"]))
         out["ctx"] = {**ctx, "domains": domains}
         detail["domains"] = dinfo
     out["trace"] = [_step("M3 khớp chỉ số chuẩn", t0, kind="tool", **detail)]
@@ -727,9 +730,14 @@ def after_m3(st: AskState):
         return "m11"
     if r == "clarify":
         return "clarify_metric"
-    return [Send("m5_branch", {"ctx": st["ctx"], "kind": k, "mode": mode, "question_ascii": st["question_ascii"],
-                               "qvec": st.get("qvec")}) for k in retrieve.KINDS for mode in ("keyword", "vector")] + \
-        [Send("m9a", st)]
+    if ablate.on("m5_parallel"):
+        # một lượt truy xuất lai trên mọi chỉ mục (từ khóa + vector) thay cho 10 nhánh song song
+        sends = [Send("m5_branch", {"ctx": st["ctx"], "kind": "*", "mode": "hybrid", "question_ascii": st["question_ascii"],
+                                    "qvec": st.get("qvec")})]
+    else:
+        sends = [Send("m5_branch", {"ctx": st["ctx"], "kind": k, "mode": mode, "question_ascii": st["question_ascii"],
+                                    "qvec": st.get("qvec")}) for k in retrieve.KINDS for mode in ("keyword", "vector")]
+    return sends + ([] if ablate.on("examples") else [Send("m9a", st)])
 
 
 def n_clarify_metric(st: AskState) -> dict:
@@ -742,8 +750,11 @@ def n_clarify_metric(st: AskState) -> dict:
 def n_m5_branch(p: dict) -> dict:
     t0 = time.perf_counter()
     ctx = p["ctx"]
-    rows = retrieve.search_index(ctx["database_id"], p["kind"], p["mode"], p["question_ascii"], p.get("qvec"), ctx["perm"],
-                                 ctx.get("domains"))
+    if p["kind"] == "*":  # ablation m5_parallel: một truy vấn lai cho mọi chỉ mục
+        rows = retrieve.search_all(ctx["database_id"], p["question_ascii"], p.get("qvec"), ctx["perm"], ctx.get("domains"))
+    else:
+        rows = retrieve.search_index(ctx["database_id"], p["kind"], p["mode"], p["question_ascii"], p.get("qvec"), ctx["perm"],
+                                     ctx.get("domains"))
     return {"raw_hits": rows, "trace": [_step(f"M5 {p['kind']}/{p['mode']}", t0, kind="tool", hits=len(rows),
                                               top=[r["key"] for r in rows[:3]])]}
 
@@ -949,8 +960,11 @@ def n_m7(st: AskState) -> dict:
     trust = {c["key"]: float(c["trust"]) for c in st["candidates"].get("table", [])}
     measures = {c["key"] for c in st["candidates"].get("column", []) if c["meta"].get("role") == "measure"}
     keep = {t["table"] for t in st["schema_slice"]["tables"]}
-    jp = plan.plan_joins(st["schema_slice"], cat, trust, {m for m in measures if m.rsplit(".", 1)[0] in keep},
-                         st["rewritten_question"])
+    if ablate.on("steiner"):  # chỉ liệt kê khóa nối khai báo giữa các bảng của slice, không cây Steiner, không gợi ý bẫy
+        jp = plan.direct_joins(st["schema_slice"], cat)
+    else:
+        jp = plan.plan_joins(st["schema_slice"], cat, trust, {m for m in measures if m.rsplit(".", 1)[0] in keep},
+                             st["rewritten_question"])
     return {"join_plan": jp, "trace": [_step("M7 join & grain", t0, kind="tool", edges=[e["on"] for e in jp["edges"]],
                                              fanout=bool(jp["fanout"]), chasm=bool(jp["chasm"]), hints=jp["hints"][:3],
                                              **({"picks": jp["picks"]} if jp.get("picks") else {}))]}
@@ -959,7 +973,9 @@ def n_m7(st: AskState) -> dict:
 def n_m8(st: AskState) -> dict:
     t0 = time.perf_counter()
     cat = catalog_for(st["ctx"]["database_id"])
-    v = plan.link_values(st, st["schema_slice"], cat, st["ctx"]["perm"], st["rewritten_question"])
+    # tắt liên kết giá trị: chỉ còn giá trị cá nhân → tham số :pN (bộ chặn an toàn), không gắn giá trị thường vào cột
+    src = {**st, "value_mentions": [m for m in st.get("value_mentions", []) if m["pii"]]} if ablate.on("value_linking") else st
+    v = plan.link_values(src, st["schema_slice"], cat, st["ctx"]["perm"], st["rewritten_question"])
     con = st.get("concept")
     if con:
         have = {(x["column"], x["value"]) for x in v["value_links"]}
@@ -1002,7 +1018,7 @@ def n_m10(st: AskState) -> dict:
                     problems=g["problems"], missing_data=g.get("missing_data")), "role": role}
     tried = st.get("missing_tried") or []
     if g.get("missing_data") and (not repair or repair.get("kind") == "widen") and int(st.get("missing_retry") or 0) < 2 \
-            and g["missing_data"] not in tried:
+            and g["missing_data"] not in tried and not ablate.on("widen"):
         # LLM kết luận thiếu dữ liệu chỉ dựa trên các bảng truy xuất được: tìm thêm bảng theo chính thứ nó nói là thiếu (“doanh
         # thu”, “doanh số”…) rồi thử lại. Vòng đầu nó có thể gọi tên một phép tính (“tỷ lệ tăng trưởng”) nên tìm hụt, vòng sau mới
         # gọi đúng dữ liệu cần (“doanh thu”): cho tìm thêm lần hai khi thứ được nói là thiếu đã khác. Không có gì mới thì từ chối
@@ -1116,7 +1132,11 @@ def n_m11(st: AskState) -> dict:
             cls["kind"] = "rule"
         elif cls["kind"] == "rule":
             cls["kind"] = "logic"  # sửa bằng luật chỉ dựng lại được SQL của chỉ số; câu tự viết thì nhờ model sửa
+        if cls["kind"] == "missing" and ablate.on("corrective_retrieval"):
+            cls["kind"] = "logic"  # không nạp thêm bảng: nhờ model sửa trên schema đang có
         stop = None if cls["kind"] == "rule" else _fix_stop(st, v)  # sửa bằng luật không tốn LLM, luôn cho chạy
+        if cls["kind"] == "rule" and ablate.on("rule_fix"):
+            stop = "ablated"  # không sửa bằng luật: SQL Đỏ chạy kèm cờ Đỏ như khi hết vòng sửa
         if stop is None:
             out["repair"] = {**cls, "findings": findings}
             out["rounds"] = rounds + 1
@@ -1238,7 +1258,8 @@ def n_m12(st: AskState) -> dict:
             "trace": [_step("M12 cổng EXPLAIN", t0, kind="tool", **gate)]}
     ref_sql = None
     mm = st.get("metric_match") or {}
-    if metric_path and mm.get("metric"):
+    no_ref = ablate.on("reconcile")
+    if metric_path and mm.get("metric") and not no_ref:
         interp = {"time": mm["slots"].get("time"), "dimension": mm["slots"].get("dimension"), "top": mm["slots"].get("top")}
         ref_sql = metric_sql.reference_sql(mm["metric"], interp)
         if st.get("extra_filters"):
@@ -1255,7 +1276,7 @@ def n_m12(st: AskState) -> dict:
         recon = reconcile(result, rres) if rres else {"status": "error", "error": rerr}
         recon["reference_sql"] = ref_sql
     elif metric_path:
-        recon = {"status": "same_sql"}
+        recon = {"status": "skipped"} if no_ref else {"status": "same_sql"}
     compare = None
     tc = st["time_ctx"].get("compare")
     if result and metric_path and tc and mm.get("metric"):
@@ -1348,7 +1369,7 @@ def _coverage(st: AskState, result: dict) -> dict:
                 "trace": [_step("M12 kiểm phủ kỳ: kỳ hỏi trước ngày đầu của dữ liệu", t0, kind="tool",
                                 tables={t: str(v[0]) for t, v in early.items()})]}
     tc = st.get("time_ctx") or {}
-    if g and tm and not tc.get("reanchored") and "time_from_basis" not in (st.get("flags") or []) and _fix_budget_ok(st) \
+    if g and tm and not tc.get("reanchored") and "time_from_basis" not in (st.get("flags") or []) and _rewrite_ok(st) \
             and _relative(st, tm):
         # “2 tháng gần đây”, “mới nhất”: mốc là ngày mới nhất của warehouse, nhưng bảng câu hỏi dùng dừng sớm hơn. Tính lại kỳ
         # theo ngày mới nhất của chính bảng đó rồi viết lại SQL, thay vì trả “không có dữ liệu”
@@ -1365,7 +1386,7 @@ def _coverage(st: AskState, result: dict) -> dict:
                 _step("M12 tính lại kỳ theo bảng được dùng", t0, kind="tool", tables=names, until=d, time=new["label"])])
     sl = st.get("schema_slice") or {}
     stale = {**(sl.get("stale") or {}), **{t: d.strftime("%d/%m/%Y") for t, d in g.items()}}
-    rounds_left = _fix_budget_ok(st)
+    rounds_left = _rewrite_ok(st)
     label = tm["label"] if tm else "điều kiện này"
     src = understand.pick(st.get("reading"), "source")
     alt = [src] if src and src not in g and not retrieve.gaps(cat, [src], tm["start"] if tm else "") else []
@@ -1419,7 +1440,12 @@ M12_RULES = {"E01", "E02", "E03", "E04"}
 
 def _can_rewrite(st: AskState) -> bool:
     """SQL do LLM viết và còn vòng sửa (SQL của chỉ số chuẩn không viết lại)."""
-    return st.get("sql_source") in ("llm", "fix") and _fix_budget_ok(st)
+    return st.get("sql_source") in ("llm", "fix") and _rewrite_ok(st)
+
+
+def _rewrite_ok(st: AskState) -> bool:
+    """Còn được viết lại SQL sau EXPLAIN / sau khi chạy (E01–E04): còn vòng sửa và lớp này không bị tắt (ablation)."""
+    return _fix_budget_ok(st) and not ablate.on("exec_rewrite")
 
 
 def _rewrite(st: AskState, rule: str, msg: str, **out: Any) -> dict:
@@ -2052,6 +2078,8 @@ def _to_run(st: dict[str, Any], thread_id: str, rid: str, t_all: float) -> dict[
                       "cache_hits": int(bool((run.get("interpretation") or {}).get("cache"))),
                       "llm_calls": len(llm_steps), "latency_ms": round((time.perf_counter() - t_all) * 1000), "steps": trace,
                       "engine": "langgraph"})
+    if ablate.label():
+        run["usage"]["ablate"] = ablate.label()  # lớp nào đang tắt (LVDA_ABLATE): bộ đánh giá ghi kèm kết quả
     run["_state"] = {"canonical": st.get("canonical"), "cache": st.get("cache"), "qvec": st.get("qvec"), "rewritten": st.get("rewritten_question"),
                      "slots": mm.get("slots"), "values": st.get("values"), "sql_source": st.get("sql_source"),
                      "negative": out.get("negative_cache")}

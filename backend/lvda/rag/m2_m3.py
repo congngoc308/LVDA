@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 
-from lvda import config
+from lvda import ablate, config
 from lvda.agent import metric_sql
 from lvda.agent.nlu import DIMENSIONS
 from lvda.rag import decision
@@ -161,6 +161,12 @@ def resolve_metric(st: dict[str, Any], metrics: list[dict[str, Any]], forced_id:
     elif not strong and understand.is_none(reading, "metric"):
         return {"metric_id": None, "p": reading["fields"]["metric"]["p"], "zone": "low", "adapter": "jev-reading",  # type: ignore[index]
                 "ranked": [], "alternatives": [], "route": "rag", "why": "phiếu hiểu: không chỉ số nào khớp"}
+    elif ablate.on("metric_choice"):
+        # không chọn chỉ số bằng cross-encoder (+JEV): tên chỉ số khớp từ điển của warehouse thì dùng, không thì đường ad-hoc
+        if not strong:
+            return {"metric_id": None, "p": 0.0, "zone": "low", "adapter": "ablated", "ranked": [], "alternatives": [],
+                    "route": "rag", "why": "ablation metric_choice: không có tên chỉ số trong từ điển"}
+        chosen, p, zone, adapter, ranked = max(prior, key=prior.get), 1.0, "high", "lexicon", []
     else:
         # M3.1 top-5: ứng viên từ điển (Aho-Corasick) + tìm lai trên thẻ chỉ số (tầng 1), rồi mới rerank
         top5 = list(dict.fromkeys([h["id"] for h in strong] + _metric_search(st, set(by_id))))[:5]

@@ -399,10 +399,13 @@ def _resolve(database_id: int, cid: str | None, question: str, cs: list[dict[str
         if jr == "meta":
             out["others"] = [{"turn": c["no"], "run_id": c["id"], "question": c["question"]} for c in cands[1:3]]
         return out
+    from lvda import ablate
+
     try:
         from lvda.rag.gateway import GatewayUnavailable
 
-        r = _ask_llm(question, cs, cands, conversations.get_summary(cid), active, analysis)
+        # ablation memory_llm: không gọi LLM, đi đúng đường “không có LLM” (ứng viên điểm cao nhất khi JEV chắc là câu nối tiếp)
+        r = None if ablate.on("memory_llm") else _ask_llm(question, cs, cands, conversations.get_summary(cid), active, analysis)
     except GatewayUnavailable as e:
         import logging
 
@@ -461,7 +464,9 @@ def _resolve(database_id: int, cid: str | None, question: str, cs: list[dict[str
 def _first_turn(cid: str, question: str) -> dict[str, Any] | None:
     """Lượt đầu nói phạm vi cho các câu sau (“từ giờ chỉ xét bang SP. Doanh thu 2018?”): ghi ràng buộc và chạy câu đã viết
     ràng buộc vào. Chỉ gọi LLM khi JEV chắc câu đặt phạm vi; câu đầu thường không gọi LLM."""
-    if not _jev_scope(question):
+    from lvda import ablate
+
+    if ablate.on("memory_llm") or not _jev_scope(question):
         # chỉ gọi LLM khi JEV chắc câu đặt phạm vi: JEV chưa chắc mà vẫn gọi thì gần như mọi câu đầu tốn một lần LLM
         # (log 17/12: 4,6–13 s cho “doanh thu 2 tháng gần đây”, lúc Gemini 503 còn chạy qua ba model)
         return None

@@ -21,7 +21,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from lvda import config
+from lvda import ablate, config
 
 log = logging.getLogger("lvda.rag.cues")
 
@@ -178,7 +178,7 @@ def prefetch(text: str) -> None:
     """Gọi JEV ở luồng nền ngay đầu lượt hỏi, chạy song song với bộ nhớ hội thoại, nạp chỉ mục…: bước đầu tiên cần tín hiệu
     chỉ còn chờ phần còn lại của lần gọi."""
     c = _ctx.get()
-    if not c or _k(text) not in c.get("texts", set()):
+    if not c or _k(text) not in c.get("texts", set()) or ablate.jev_off("cues"):
         return
     futures, key = c.setdefault("futures", {}), (_k(text), id(c.get("prev")))
     if key not in futures:  # pipeline đã gọi cho đúng câu và lượt trước này thì graph dùng lại
@@ -188,7 +188,7 @@ def prefetch(text: str) -> None:
 def read(text: str) -> dict[str, dict[str, Any]] | None:
     """Các trường của câu (một lần gọi JEV, nhớ theo câu và lượt trước). None khi không có JEV hoặc JEV lỗi."""
     c = _ctx.get() or {}
-    if not text or _k(text) not in c.get("texts", set()):
+    if not text or _k(text) not in c.get("texts", set()) or ablate.jev_off("cues"):
         return None
     fut = (c.get("futures") or {}).get((_k(text), id(c.get("prev"))))
     if fut is not None:

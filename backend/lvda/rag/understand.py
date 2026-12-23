@@ -26,7 +26,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date
 from typing import Any
 
-from lvda import config
+from lvda import ablate, config
 from lvda.rag import decision
 
 SHAPES = {
@@ -233,7 +233,7 @@ def plan_questions(database_id: int, text: str, *, need_label: bool, kind: str |
 def read(database_id: int, text: str, prev: dict[str, Any] | None, *, need_label: bool, kind: str | None,
          labels: dict[str, str], perm: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Gọi JEV một lần. Trả phiếu {fields: {tên: {value, p, ranked}}, ms, tokens, cost_usd, asked} hoặc None."""
-    if not decision.jev_available():
+    if not decision.jev_available() or ablate.jev_off("reading"):
         return None
     from lvda.rag.m0 import normalize
 
@@ -259,7 +259,7 @@ def prefetch(database_id: int, text: str, prev: dict[str, Any] | None, perm: dic
     """Bắn phiếu hiểu ngay đầu lượt, ở luồng nền, chạy song song với bộ nhớ hội thoại (Day13: bước dài không phụ thuộc nhau thì
     chạy song song). Hỏi đủ mọi trường (need_label, chưa biết loại) để T1 dùng lại được cho bất kỳ loại câu nào; phần chuẩn
     bị tốn nhất (tìm bảng, cột, giá trị ứng viên) vì vậy không còn nằm trên đường găng."""
-    if not decision.jev_available():
+    if not decision.jev_available() or ablate.jev_off("reading"):
         return
     from lvda.rag.turn import labels_for
 
@@ -272,7 +272,7 @@ def take(text: str, prev: dict[str, Any] | None, perm: dict[str, Any]) -> Future
     """Lần đọc đoán trước dùng được cho câu này: cùng câu, cùng quyền xem, và phiếu có kèm lượt trước khi graph có lượt trước
     (graph không nối lượt nào thì phiếu đọc kèm lượt gần nhất vẫn dùng được: nhãn cần lượt trước bị T1 lọc theo bộ nhãn)."""
     s = _spec.get()
-    if not s or s["key"] != _spec_key(text) or s["perm"] != dict(perm):
+    if not s or s["key"] != _spec_key(text) or s["perm"] != dict(perm) or ablate.jev_off("reading"):
         return None
     if prev and not s["prev"]:
         # phiếu đọc không kèm lượt trước thì thiếu các nhãn hỏi về lượt trước. Kèm một lượt trước KHÁC lượt graph nối (bộ nhớ

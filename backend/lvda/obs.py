@@ -126,12 +126,16 @@ def finish(run: dict[str, Any] | None = None, *, error: str | None = None) -> No
     _req.set(None)
     total = round((time.perf_counter() - rec["t0"]) * 1000)
     usage = (run or {}).get("usage") or {}
+    from lvda import ablate
+
     line = {"ts": round(rec["wall"], 3), "rid": rec["rid"], "question": rec["question"], "total_ms": total,
             "status": (run or {}).get("status"), "error": error, "llm_calls": usage.get("llm_calls"),
             "over_budget": total > (rec["deadline"] - rec["t0"]) * 1000,
             "spans": sorted(rec["spans"], key=lambda s: s["at_ms"]),
             "graph": [{k: s.get(k) for k in ("step", "ms", "kind", "adapter", "model", "provider") if s.get(k) is not None}
                       for s in usage.get("steps") or []]}
+    if ablate.label():
+        line["ablate"] = ablate.label()
     try:
         with _file_lock:
             TRACE_FILE.parent.mkdir(parents=True, exist_ok=True)

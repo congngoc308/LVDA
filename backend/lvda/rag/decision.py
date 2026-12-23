@@ -20,7 +20,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from lvda import config
+from lvda import ablate, config
 from lvda.agent.nlu import strip_accents
 from lvda.rag import onnx_models
 from lvda.rag.gateway import GatewayUnavailable, get_gateway, wrap_data
@@ -78,7 +78,7 @@ def choose(query: str, options: dict[str, str], *, allow_none: bool = True, prio
 
     t0 = time.perf_counter()
     k = _key("choose", query, options, allow_none, prior)
-    if k in _cache:
+    if k in _cache and not ablate.on("memo"):
         return _cache[k]  # type: ignore[return-value]
     ranked, adapter = rank(query, options)
     if not ranked:
@@ -181,11 +181,11 @@ def jev_ask(state: str | dict, questions: dict[str, dict], timeout: float = 5.0)
 
     from lvda.llm_keys import jev_key
 
-    key = jev_key()
+    key = None if ablate.jev_off() else jev_key()
     if not key or not questions:
         return None
     k = _key("jev_ask", state, questions)
-    if k in _cache:
+    if k in _cache and not ablate.on("memo"):
         return _cache[k]  # type: ignore[return-value]
     t0 = time.perf_counter()
     try:
@@ -243,7 +243,7 @@ def jev_probe(key: str) -> None:
 def jev_available() -> bool:
     from lvda.llm_keys import jev_key
 
-    return bool(jev_key())
+    return bool(jev_key()) and not ablate.jev_off()
 
 
 def jev_classify(text: str, labels: dict[str, str], context: str | None = None, instructions: str | None = None) -> Decision | None:
@@ -252,11 +252,11 @@ def jev_classify(text: str, labels: dict[str, str], context: str | None = None, 
 
     from lvda.llm_keys import jev_key
 
-    key = jev_key()
+    key = None if ablate.jev_off() else jev_key()
     if not key:
         return None
     k = _key("jev", text, labels, context, instructions)
-    if k in _cache:
+    if k in _cache and not ablate.on("memo"):
         return _cache[k]  # type: ignore[return-value]
     t0 = time.perf_counter()
     try:
@@ -284,7 +284,7 @@ def classify(question: str, labels: dict[str, str], hint: str = "", context: str
 
     t0 = time.perf_counter()
     k = _key("classify", question, labels, hint, context, jev)
-    if k in _cache:
+    if k in _cache and not ablate.on("memo"):
         return _cache[k]  # type: ignore[return-value]
     j = jev_classify(question, labels, context) if jev else None
     if j is not None and j.zone == "high":
@@ -322,7 +322,7 @@ class _Same(BaseModel):
 def confirm_same(q1: str, q2: str) -> Decision:
     """Hai câu hỏi có cùng một yêu cầu dữ liệu không (M1.3)."""
     k = _key("same", q1, q2)
-    if k in _cache:
+    if k in _cache and not ablate.on("memo"):
         return _cache[k]  # type: ignore[return-value]
     gw = get_gateway()
     if gw.available("fast"):
