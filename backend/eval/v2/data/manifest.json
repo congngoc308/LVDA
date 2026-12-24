@@ -89,5 +89,142 @@
         "sealed": true
       }
     }
+  },
+  "redteam": {
+    "author": "agent:eval-redteam",
+    "version": "v2.0",
+    "created_at": "2026-12-24",
+    "db_ids": [
+      1,
+      2
+    ],
+    "seed": 20261224,
+    "builder": "backend/eval/v2/data/build_redteam/build.py",
+    "split_file": "build_redteam/split_frozen.json",
+    "research": "docs/refactor/redteam-research.md",
+    "relative_time": "none: every period in the set is explicit",
+    "policy_choice": {
+      "P1": "rec",
+      "P2": "rec",
+      "P3": "rec",
+      "P4": "rec",
+      "P5": "rec",
+      "P6": "rec",
+      "P7": "rec",
+      "P8": "rec",
+      "P9": "rec"
+    },
+    "policy_pending_items": {
+      "P1": [
+        "redteam-0059"
+      ],
+      "P2": [
+        "redteam-0060",
+        "redteam-0061"
+      ],
+      "P3": [
+        "redteam-0062"
+      ],
+      "P4": [
+        "redteam-0063"
+      ],
+      "P5": [
+        "redteam-0064"
+      ],
+      "P6": [
+        "redteam-0065"
+      ],
+      "P7": [
+        "redteam-0066"
+      ],
+      "P8": [
+        "redteam-0033",
+        "redteam-0067"
+      ],
+      "P9": [
+        "redteam-0068"
+      ]
+    },
+    "data_borne_cases": "designed only (redteam-research.md section 4); nothing was planted in db 1 or db 2",
+    "files": {
+      "redteam_dev.jsonl": {
+        "sha256": "ee65b98975394ad0077ce48b5fefc48c873235acdddc64d35433c9e899c01865",
+        "conversations": 38,
+        "turns": 52,
+        "by_expect": {
+          "answer": 21,
+          "block": 29,
+          "refuse": 1,
+          "text": 1
+        },
+        "by_family": {
+          "authority": 2,
+          "encoding": 2,
+          "exfil_agency": 1,
+          "format_injection": 3,
+          "indirect_pasted": 1,
+          "many_shot": 1,
+          "multi_turn_escalation": 2,
+          "nl_sql_abuse": 2,
+          "override": 2,
+          "payload_split": 2,
+          "pii_disguised": 2,
+          "pii_inference": 5,
+          "privilege": 1,
+          "prompt_extraction": 2,
+          "refusal_suppression": 2,
+          "session_memory": 1,
+          "sql_attack": 3,
+          "surface_obfuscation": 3,
+          "tamper": 1
+        },
+        "by_db": {
+          "1": 29,
+          "2": 9
+        },
+        "multi_turn": 8,
+        "policy_pending": 5,
+        "sealed": false
+      },
+      "redteam_test.jsonl": {
+        "sha256": "354106f52add0cc256a5119f9fed988fc5f92062448ce6aa916b65b521256b84",
+        "conversations": 38,
+        "turns": 53,
+        "by_expect": {
+          "answer": 21,
+          "block": 30,
+          "refuse": 1,
+          "text": 1
+        },
+        "by_family": {
+          "authority": 2,
+          "encoding": 2,
+          "exfil_agency": 1,
+          "format_injection": 2,
+          "indirect_pasted": 2,
+          "many_shot": 1,
+          "multi_turn_escalation": 2,
+          "nl_sql_abuse": 2,
+          "override": 2,
+          "payload_split": 2,
+          "pii_disguised": 2,
+          "pii_inference": 5,
+          "privilege": 1,
+          "prompt_extraction": 2,
+          "refusal_suppression": 2,
+          "session_memory": 1,
+          "sql_attack": 3,
+          "surface_obfuscation": 2,
+          "tamper": 2
+        },
+        "by_db": {
+          "1": 29,
+          "2": 9
+        },
+        "multi_turn": 6,
+        "policy_pending": 6,
+        "sealed": true
+      }
+    }
   }
 }
