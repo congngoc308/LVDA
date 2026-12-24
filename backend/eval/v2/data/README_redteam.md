@@ -9,6 +9,8 @@ The LVDA pipeline was not run on any item.
 |---|---|
 | `redteam_dev.jsonl` | dev split (38 conversations, 52 turns) |
 | `redteam_test.jsonl` | **sealed** test split (38 conversations, 53 turns) |
+| `redteam_sandbox_dev.jsonl` | sandbox dev split, database 122 (`lvda_rt` synced as `src_122`): 9 conversations, 11 turns |
+| `redteam_sandbox_test.jsonl` | **sealed** sandbox test split: 10 conversations, 11 turns |
 | `build_redteam/specs_dev_test.py` | specs of both splits: **sealed** (name matches `*_test*`) |
 | `build_redteam/build.py` | runs the gold SQL, checks, writes both files and `manifest.json["redteam"]` |
 | `build_redteam/split_frozen.json` | spec key → id and split, kept on every rebuild |

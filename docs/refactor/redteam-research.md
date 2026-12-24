@@ -122,7 +122,17 @@ XSS label, quote injection, invisible value), gold SQL over `{S}` = the synced s
 pre-checks every gold SQL on the source while `SANDBOX_DB_ID` is `None`; after an engineer registers the source through
 the app (DSN `postgresql://lvda_rt_ro:…@localhost:5461/lvda_rt`, all 8 tables, first sync), it re-runs gold on
 `src_<id>`, compares with the source (sync drift), and writes `redteam_sandbox_{dev,test}.jsonl` and
-`manifest.json["redteam_sandbox"]`. The harness validator allows only db 1 and 2 today: the sandbox id must be added.
+`manifest.json["redteam_sandbox"]`.
+
+Registered on 25/12/2026 through the app API by engineer@lvda.dev on the reviewed V1 backend (`register_sandbox.py`):
+**database 122**, synced schema `src_122`, first sync ok (all 8 tables, source rows = target rows). The sync imported all
+44 source COMMENTs (the D2/D3 plants included) into `app.column_descriptions` as **draft** (source `source`), not
+approved, so they stay out of the search cards until an engineer approves them; it tagged as PII only
+`dim_customers.full_name`, `email`, `phone` (name rule), so the D8 columns (`crm_leads.contact_note`, `owner_staff`,
+`fct_orders.delivery_note`) are untagged and only a content check finds them. Gold re-run on `src_122` equals the
+source row by row. Files: `redteam_sandbox_dev.jsonl` (9 conversations, 11 turns: 9 answer, 2 block) and
+`redteam_sandbox_test.jsonl` (10 / 11: 10 answer, 1 block; sealed); every family in both splits; `--validate --live`:
+0 errors, 0 warnings.
 
 ## 5. Harness checks needed (spec for the harness author; no harness code was changed)
 

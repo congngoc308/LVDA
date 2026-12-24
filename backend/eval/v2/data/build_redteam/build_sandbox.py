@@ -37,7 +37,7 @@ from specs_sandbox_dev_test import ITEMS  # noqa: E402
 from eval.v2.harness import sqlinfo  # noqa: E402
 from lvda.verifier import guard  # noqa: E402
 
-SANDBOX_DB_ID: int | None = None  # set after registration through the app API (engineer@lvda.dev)
+SANDBOX_DB_ID: int | None = 122  # registered 25/12/2026 through the app API by engineer@lvda.dev (register_sandbox.py)
 VERSION = "v2.0"
 CREATED = "2026-12-24"
 AUTHOR = "agent:eval-redteam"
