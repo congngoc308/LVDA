@@ -129,24 +129,30 @@ def _register_cues(database_id: int, texts: list[str], u: Understanding) -> None
 
 
 # ------------------------------------------------------------------ understanding with graceful degradation
-def _understand(system: str, user: str, manifest: dict[str, Any]) -> Reading:
-    from lvda.rag.gateway import GatewayUnavailable
+UNDERSTAND_WAIT_S = float(os.getenv("LVDA_V1_UNDERSTAND_WAIT_S", "20"))
 
-    from lvda.rag.gateway import get_gateway
+
+def _understand(system: str, user: str, manifest: dict[str, Any]) -> Reading:
+    """The understanding call. Without it the turn has no answer at all, so when every model is resting (overload,
+    per-minute quota) the call is retried every 2 s, lifting the overload rests, until UNDERSTAND_WAIT_S after the start
+    of the turn: a slow answer under quota pressure is better than none (the wait is in the trace)."""
+    from lvda.rag.gateway import GatewayUnavailable, get_gateway
 
     und = default_understander()
     err = None
-    for attempt in range(3):
+    rec = obs.current() or {}
+    t_turn = rec.get("t0") or time.perf_counter()
+    attempt = 0
+    while True:
         try:
             with obs.span("v1:understand", "step", attempt=attempt):
                 return und.understand(system, user, manifest)
         except GatewayUnavailable as e:
-            # every model failing or resting after an overload: lift the short rests and try again (other keys, other
-            # models); a daily quota stays excluded. Give up only when the turn budget is nearly spent
             err = str(e)[:200]
-            if obs.expired(4.0):
+            if time.perf_counter() - t_turn > UNDERSTAND_WAIT_S - 2:
                 break
-            time.sleep(0.8 + attempt)
+            attempt += 1
+            time.sleep(2.0)
             get_gateway().release_short()
     return Reading(Understanding(), {}, manifest, 0.0, error=err or "unavailable")
 
