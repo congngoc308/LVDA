@@ -478,11 +478,14 @@ def clarify(database_id: int, c: dict[str, Any]) -> tuple[dict[str, Any], dict[s
                             "period": {k: sp[k] for k in ("start", "end", "label", "grain") if k in sp}})
         text = lead + " Bạn muốn xem kỳ nào?" + (" Ví dụ: " + "; ".join(o["label"] for o in options) + "." if options else "")
     elif about == "scope":
-        miss = c.get("missing") or "dữ liệu này"
+        miss = c.get("missing") or ""
         sug = _clean(c.get("options") or []) or _fallback_suggest(database_id)
         options = [{"id": f"s{i + 1}", "label": s} for i, s in enumerate(sug[:3])]
-        text = (f"Warehouse không có dữ liệu về {miss}, nên mình không tính được con số này. Dữ liệu có từ {rng} và có: "
-                + "; ".join(o["label"] for o in options) + ". Bạn muốn xem số nào?")
+        why = (c.get("why") or "").strip().rstrip(".")
+        lead = f"Warehouse không có dữ liệu về {miss}, nên mình không tính được con số này." if miss else \
+            (why + "." if why else "Warehouse không có dữ liệu cho câu hỏi này.")
+        text = (f"{lead} Dữ liệu có từ {rng}" + (" và có: " + "; ".join(o["label"] for o in options) if options else "")
+                + ". Bạn muốn xem số nào?")
     elif reason == "value_not_found":
         vals = ", ".join(f"“{x['value']}”" for x in c.get("values") or [])
         text = f"Mình không tìm thấy {vals} trong dữ liệu. Bạn kiểm lại tên giúp mình (hoặc chọn một giá trị có trong dữ liệu)."

@@ -109,8 +109,9 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
     cons = [] if u.reset else copy.deepcopy(st.get("constraints") or [])
     if u.reset and st.get("constraints"):
         ev["constraints_removed"] = [c["col"] for c in st["constraints"]]
-    if u.unkeep:
-        gone = _cols(v, u.unkeep)
+    if u.unkeep or u.drop:
+        # dropping a condition that is an active scope removes the scope too: the user asked for it to go
+        gone = _cols(v, u.unkeep + u.drop)
         ev["constraints_removed"] = [c["col"] for c in cons if canonical(v, c["col"]) in gone]
         cons = [c for c in cons if canonical(v, c["col"]) not in gone]
     unresolved: list[dict[str, Any]] = []
@@ -284,7 +285,8 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
     if u.kind == "clarify":
         c = u.clarify
         d.path, d.clarify = "clarify", {"about": (c.about if c else "other"), "reason": "ambiguous_reading",
-                                        "why": (c.why if c else ""), "options": (c.options if c else [])[:4] or u.suggest[:3],
+                                        "why": (c.why if c else ""), "missing": u.missing,
+                                        "options": (c.options if c else [])[:4] or u.suggest[:3],
                                         "partial_frame": _partial(frame)}
         return d
     if unresolved:

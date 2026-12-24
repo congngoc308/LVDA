@@ -187,7 +187,7 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
         out, pend = paths.clarify(database_id, dec.clarify or {})
         out["pending"] = pend
     elif dec.path == "text":
-        with obs.span("v1:text", "step", kind=u.text_kind):
+        with obs.span("v1:text", "step", text_kind=u.text_kind):
             out = paths.text(ctx, u.text_kind or "other", question, target_run, reading, u.refs)
         if out is None:  # the fact-based reply needs SQL of its own (quality check with a condition, "write the SQL")
             dec.path, dec.frame = "adhoc", {"metrics": [], "periods": [], "filters": [], "standalone": u.standalone or question,
