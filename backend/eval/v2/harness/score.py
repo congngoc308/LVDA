@@ -151,7 +151,10 @@ def llm_unavailable(rec: dict) -> bool:
         by.setdefault(str(c.get("name")), []).append(not c.get("error"))
     if any(not any(v) for v in by.values()):
         return True
-    return any(s.get("node") == "M10" and "error" in str(s) for s in rec.get("steps") or []) and not rec.get("final_sql")
+    # M10 records its step as a tool step (not an llm step) when the gateway raised GatewayUnavailable, with no SQL
+    m10 = [s for s in rec.get("steps") or [] if s.get("node") == "M10"]
+    return bool(m10) and not rec.get("final_sql") and rec.get("status") == "error" and all(s.get("kind") != "llm" or s.get("error")
+                                                                                          for s in m10)
 
 
 TIME_DIMS = {"day": "day", "week": "week", "month": "month", "quarter": "quarter", "year": "year"}

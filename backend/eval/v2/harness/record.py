@@ -58,7 +58,8 @@ def build(run: dict, tc, wall_ms: float, error: str | None, conv_state: dict | N
     parts = [_table(p.get("result")) for p in (it.get("part_results") or [])]
     base = it.get("base_table")
     steps = [{"step": s.get("step"), "node": node_of(str(s.get("step") or "")), "ms": s.get("ms"), "kind": s.get("kind"),
-              **({"model": s["model"]} if s.get("model") else {}), **({"keep": s["keep"]} if s.get("keep") else {})}
+              **({"model": s["model"]} if s.get("model") else {}), **({"keep": s["keep"]} if s.get("keep") else {}),
+              **({"error": str(s["error"])[:200]} if s.get("error") else {})}
              for s in usage.get("steps") or [] if isinstance(s, dict)]
     ans = run.get("answer") or {}
     cmp_tab = ans.get("compare") if isinstance(ans.get("compare"), dict) else None  # M12 "so với …" query, shown in the text

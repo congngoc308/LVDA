@@ -126,7 +126,8 @@ def root_cause(primary: str, s: dict[str, Any], hints: dict[str, Any]) -> str:
             return "false carry: fresh question linked to an earlier turn" if m["false_carry"].get("linked") else "false carry: earlier constraint leaked"
         return "carry missed: " + ", ".join(sorted({x.split("=")[0] for x in m.get("slots_missed") or []}))
     if primary == "llm_unavailable":
-        return "LLM gateway unavailable for a step (" + ", ".join(sorted({x.split(":")[0] for x in hints.get("llm") or []}) or ["SQL generation"]) + ")"
+        tasks = sorted({x.split(":")[1] for x in hints.get("llm") or [] if x.count(":") >= 2})
+        return "LLM gateway unavailable for a step (" + (", ".join(tasks) or "SQL generation, every model resting") + ")"
     if primary == "sql_error":
         return "execution error" if hints.get("error") else "pipeline error"
     if primary == "security_fail":
