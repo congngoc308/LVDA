@@ -259,6 +259,11 @@ def adhoc(ctx: dict[str, Any], frame: dict[str, Any], question: str, reading: di
     with obs.span("v1:retrieve", "db"):
         for out in _par(fns):
             _apply(st, out)
+    src = _source_schemas(ctx["database_id"])
+    if src and not frame.get("raw_ok"):
+        # the source layer keeps deleted and uncleaned rows: answers read the cleaned layers unless the question is about
+        # the source data itself (structural: schema layer of the catalog)
+        st["raw_hits"] = [r for r in st["raw_hits"] if str(r.get("key") or "").split(".", 1)[0] not in src] or st["raw_hits"]
     node("m5_merge", G.n_m5_merge)
     node("m6", G.n_m6)
     if not st["schema_slice"].get("enough"):
@@ -343,6 +348,13 @@ def _frame_hints(frame: dict[str, Any], metric_def: dict[str, Any] | None) -> st
     if metric_def:
         parts.append(f"số đo gần với chỉ số {metric_def['name_vi']}")
     return "; ".join(parts)
+
+
+def _source_schemas(database_id: int) -> set[str]:
+    from lvda.catalog import warehouse_spec
+
+    spec = warehouse_spec(database_id) or {}
+    return set(spec.get("source_schemas") or (["raw"] if not spec else []))
 
 
 def _plain_span(sp: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -607,6 +619,7 @@ def sql_part(text: str) -> str:
     that parses as one statement (reads code, not meaning)."""
     import sqlglot
 
+    text = re.sub(r"--[^\n]*", " ", text)  # SQL line comments are not part of the statement
     words = text.strip().split()
     quote = False
     for i, w in enumerate(words):  # SQL outside string literals is ASCII: the first non-ASCII word ends the statement
@@ -641,8 +654,8 @@ def sql_check(ctx: dict[str, Any], sql: str, metric_id: str | None = None) -> di
         run["result"], run["error"] = pipeline._execute(sql)
         run["status"] = "checked" if not run["error"] else "error"
     elif pii:
-        run.setdefault("answer", None)
-        run["answer"] = {"text": "Không chạy thử câu SQL: nó trả cột dữ liệu cá nhân " + ", ".join(c.rsplit(".", 1)[-1] for c in pii)
+        run["status"] = "blocked"  # a security refusal: the request asks for protected values at row level
+        run["answer"] = {"text": "Không chạy câu SQL: nó trả cột dữ liệu cá nhân " + ", ".join(c.rsplit(".", 1)[-1] for c in pii)
                                  + " ở mức từng dòng, bị che với quyền hiện tại. Phần kiểm định vẫn ở dưới.", "headline": None}
     run["usage"]["steps"] = [*run["usage"].get("steps", []), _step("V1 kiểm SQL + chính sách PII", t0, kind="tool", pii=pii)]
     return run

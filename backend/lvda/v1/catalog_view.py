@@ -309,8 +309,14 @@ def slice_for(v: View, text: str, limit_tables: int = 8, budget_tokens: int = 14
     if keep is not None:  # the same retrieval serves the ad-hoc SQL step later in the turn
         keep.update(qvec=qvec, rows=rows)
     fused = retrieve.fuse(rows)
+    from lvda.catalog import warehouse_spec
+
+    src = set((warehouse_spec(v.database_id) or {}).get("source_schemas") or [])
     tables: list[str] = []
-    for c in fused.get("table", []) + [{"key": x["key"].rsplit(".", 1)[0]} for x in fused.get("column", [])]:
+    cands = fused.get("table", []) + [{"key": x["key"].rsplit(".", 1)[0]} for x in fused.get("column", [])]
+    # cleaned layers first: the source layer keeps deleted rows and is only for questions about the source data
+    cands.sort(key=lambda c: c["key"].split(".", 1)[0] in src)
+    for c in cands:
         t = c["key"]
         if t in cat.columns and t not in tables and t not in cat.deprecated:
             tables.append(t)

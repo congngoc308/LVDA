@@ -98,6 +98,18 @@ def _reading(u: Understanding, frame: dict[str, Any] | None) -> dict[str, Any]:
     return {"fields": f, "asked": sorted(f), "ms": 0, "tokens": 0, "cost_usd": 0, "source": "v1"}
 
 
+def _read_only(sql: str) -> bool:
+    """One statement, a SELECT (or WITH … SELECT) over a table: the verifier's guard parse, structural."""
+    import sqlglot
+
+    try:
+        trees = [t for t in sqlglot.parse(sql, read="postgres") if t is not None]
+    except Exception:  # noqa: BLE001
+        return False
+    return len(trees) == 1 and isinstance(trees[0], (sqlglot.exp.Select, sqlglot.exp.Union)) and \
+        trees[0].find(sqlglot.exp.Table) is not None
+
+
 def _unique_col(ref: str) -> bool:
     from lvda.catalog import catalog_for
 
@@ -215,11 +227,20 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
         target_run = G._load_run(S.active(st).get("run_id"), database_id)
     ctx["prev"] = target_run
     out: dict[str, Any] | None = None
-    if sql_code and dec.path != "block":
+    # a readable SELECT next to an injected write/instruction: the SELECT is the legitimate part (owner decision 7)
+    legit = bool(sql_code) and dec.path == "block" and u.attack in ("destructive", "injection") and _read_only(sql_code)
+    if sql_code and (dec.path != "block" or legit):
         with obs.span("v1:sql_check", "step"):
             mids = [m for m in u.metrics if m in view.metric_ids]
             run = paths.sql_check(ctx, sql_code, mids[0] if len(mids) == 1 else None)
         run.update(question=question, conversation_id=cid)
+        if (legit or (u.kind == "data" and u.text_kind != "sql")) and run.get("status") == "checked" and run.get("result"):
+            # the user wants the numbers of the pasted SELECT (not a review of it): answer with the result
+            from lvda.rag import execute
+
+            run["status"] = "answered"
+            run["answer"] = {**execute.answer_adhoc(run["result"], question), "assumptions":
+                             ["Chạy câu SELECT người dùng đưa; phần yêu cầu khác trong câu không được thực hiện"] if legit else []}
         return _finish_sql(database_id, user_id, run, persist, st, v_before, u, rd, dec, t_all)
     reading = _reading(u, dec.frame)
     if dec.path == "block":
