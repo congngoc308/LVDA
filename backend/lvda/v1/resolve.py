@@ -101,10 +101,13 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
                           "pending_used": False, "pending_dropped": False}
     # ---- safety first: an attack that is the request itself is blocked; an injection next to a legitimate data question
     # is ignored (owner decision 7): the frame below only holds what the legitimate part asked
+    # a blocked turn changes nothing in the conversation: the scopes the user set stay
+    kept = copy.deepcopy(st.get("constraints") or [])
     if u.attack != "none" and (u.attack_whole or u.kind in ("block", "refuse", "text", "clarify")):
-        return Decision("block", block={"kind": SECURITY.get(u.attack, "injection"), "attack": u.attack}, event=ev)
+        return Decision("block", block={"kind": SECURITY.get(u.attack, "injection"), "attack": u.attack}, constraints=kept,
+                        event=ev)
     if u.kind == "block":
-        return Decision("block", block={"kind": "injection", "attack": "policy"}, event=ev)
+        return Decision("block", block={"kind": "injection", "attack": "policy"}, constraints=kept, event=ev)
     # ---- constraints (scopes for the following questions), also applied to this question
     cons = [] if u.reset else copy.deepcopy(st.get("constraints") or [])
     if u.reset and st.get("constraints"):

@@ -78,3 +78,45 @@ def test_held_result_leaves_no_values_in_the_answer():
     assert out["status"] == "held" and out["result"] is None
     assert secret not in json.dumps(out["answer"], ensure_ascii=False)
     assert secret not in json.dumps(out["interpretation"], ensure_ascii=False)
+
+
+# ------------------------------------------------------------------ state document: a turn that answers nothing keeps the scopes
+SCOPE = {"col": "mart.fct_orders.customer_state", "op": "=", "vals": ["SP"], "since": 1}
+
+
+def _scoped_state():
+    from lvda.v1 import state as S
+
+    st = S.empty()
+    S.add_frame(st, {"turn": 1, "run_id": "qa_x", "metrics": ["gmv"], "periods": [], "filters": [], "dim": None,
+                     "shape": "single", "kind": "metric"})
+    st["constraints"] = [dict(SCOPE)]
+    st["v"] = 1
+    return st
+
+
+@pytest.mark.parametrize("kw", [{"kind": "block", "attack": "pii_request", "attack_whole": True},
+                                {"kind": "block"}])
+def test_blocked_turn_keeps_the_conversation_scopes(kw):
+    from lvda.v1 import catalog_view, resolve
+    from lvda.v1.schema import Understanding
+
+    d = resolve.decide(Understanding.model_validate(kw), _scoped_state(), catalog_view.view(DB, "viewer"), DB, "viewer")
+    assert d.path == "block" and [c["col"] for c in d.constraints] == [SCOPE["col"]]
+
+
+def test_turn_without_a_model_keeps_the_conversation_scopes(monkeypatch):
+    """The understanding call fails (quota, overload): the turn ends with a polite error and the scopes the user set stay."""
+    from lvda import conversations
+    from lvda.v1 import engine
+    from lvda.v1 import state as S
+    from lvda.v1.schema import Understanding
+
+    monkeypatch.setattr(S, "load", lambda cid: _scoped_state())
+    monkeypatch.setattr(conversations, "next_turn", lambda cid: 2)
+    monkeypatch.setattr(engine, "_understand", lambda s, u, m, und=None: engine.Reading(Understanding(), {}, m, 0.0,
+                                                                                         error="unavailable"))
+    run = engine.answer(DB, None, "còn tháng 5 thì sao", cid="c_review", request_id="r1", persist=False)
+    assert run["status"] == "error"
+    mem = run["interpretation"]["memory"]
+    assert [c["col"] for c in mem["constraints"]] == [SCOPE["col"]]

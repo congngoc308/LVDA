@@ -212,7 +212,8 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
                                                                              "đang quá tải. Bạn gửi lại câu hỏi sau ít phút giúp mình.",
                                                                      "headline": None}, "result": None, "sql": None,
                "attempts": [], "steps": []}
-        dec = resolve.Decision("error")
+        # nothing was understood: the conversation state stays as it was (scopes included), only the version moves
+        dec = resolve.Decision("error", constraints=[dict(c) for c in st.get("constraints") or []])
         return _finish(database_id, user_id, question, cid, request_id, persist, role, st, v_before, u, rd, dec, out, t_all)
     _register_cues(database_id, [question, u.standalone], u)
     with obs.span("v1:resolve", "step") as sp:
