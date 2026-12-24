@@ -320,12 +320,14 @@ export default function DataPage() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className={cx("flex shrink-0 items-center gap-3", focus ? "h-14 border-b border-line px-6" : "mx-auto w-full max-w-[1320px] px-4 pb-1 pt-7 md:px-8")}>
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 text-[13px] text-faint">
+      <header className={cx("flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5", focus ? "min-h-14 border-b border-line px-6 py-2" : "mx-auto w-full max-w-[1320px] px-4 pb-1 pt-7 md:px-8")}>
+        <div className="flex flex-1 items-center gap-2.5 text-[13px] text-faint">
           {(focus || domain || q) && <button onClick={() => nav("/data")} className="whitespace-nowrap text-[14px] font-medium text-ink-2 hover:text-ink">Tất cả bảng</button>}
           {focus && <span className="truncate font-mono text-[13px] text-faint">/ {focus}</span>}
           <SearchBox />
         </div>
+        {/* database đồng bộ từ nguồn ngoài: trạng thái + đồng bộ ngay, cùng hàng với ô tìm kiếm, thay cho nút nạp lại warehouse */}
+        {eng && db.has_source && <SourceBar key={db.id} dbId={db.id} onSynced={onSynced} />}
         {eng && !db.has_source && (
           <button onClick={doReload} disabled={busy}
             className="flex h-8 shrink-0 items-center gap-[7px] whitespace-nowrap rounded-md border border-edge px-3 text-[13px] text-ink hover:bg-hover disabled:opacity-60">
@@ -333,8 +335,6 @@ export default function DataPage() {
           </button>
         )}
       </header>
-      {/* database đồng bộ từ nguồn ngoài: trạng thái + đồng bộ ngay thay cho nút nạp lại warehouse */}
-      {eng && db.has_source && <SourceBar key={db.id} dbId={db.id} onSynced={onSynced} />}
       {(error || reload) && (
         <div className="flex flex-col gap-2 border-b border-line bg-paper px-6 py-2">
           <ErrorNote>{error}</ErrorNote>

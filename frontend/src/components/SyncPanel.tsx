@@ -444,8 +444,9 @@ export function SourceBar({ dbId, onSynced }: { dbId: number; onSynced: () => vo
     return () => clearTimeout(t);
   }, [toast]);
 
-  if (error) return <div className="border-b border-line bg-paper px-6 py-2"><ErrorNote>{error}</ErrorNote></div>;
-  if (!state) return <div className="h-[41px] border-b border-line bg-paper" aria-busy="true" />;
+  // nằm cùng hàng với ô tìm kiếm ở đầu tab Dữ liệu: lỗi và lúc đang tải cũng giữ gọn trong một dòng
+  if (error) return <span role="alert" className="min-w-0 truncate text-[12.5px] text-bad" title={error}>{error}</span>;
+  if (!state) return <span className="h-8" aria-busy="true" />;
   const last = state.runs.find((r) => r.status !== "running");
   const drift = state.tables.filter((t) => t.drift).length;
   const syncNow = async () => {
@@ -455,28 +456,27 @@ export function SourceBar({ dbId, onSynced }: { dbId: number; onSynced: () => vo
   const pct = running ? progressOf(running).pct : 0;
   return (
     <>
-      <div className="relative border-b border-line bg-paper">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-6 py-2 text-[12.5px]">
-          <Database size={14} className="text-muted" />
-          <span><b>{KIND_LABEL[state.kind]}</b> <span className="font-mono text-[12px] text-muted">{state.dsn_masked}</span></span>
-          {running ? (
-            <span className="inline-flex items-center gap-1.5 text-accent"><Loader2 size={13} className="animate-spin" />
-              {running.trigger === "initial" ? "Đang đồng bộ lần đầu" : "Đang đồng bộ"}{running.current_table ? <> bảng <span className="font-mono">{running.current_table}</span></> : "…"}
-              <span className="num text-muted">({Math.max(doneTables, 0)}/{state.tables.length} bảng)</span></span>
-          ) : last ? (
-            <span className="text-muted">Lần cuối {timeAgo(last.finished_at ?? last.started_at)}: <span className={cx(last.status === "ok" ? "text-good" : last.status === "partial" || last.status === "cancelled" ? "text-warn" : "text-bad")}>{STATUS_LABEL[last.status].toLowerCase()}</span>
-              {", "}đọc {num(totals(last).read)} dòng</span>
-          ) : <span className="text-muted">Chưa đồng bộ</span>}
-          <span className="text-muted">{state.paused ? "lịch đang tạm dừng" : SCHEDULES.find(([v]) => v === state.schedule_minutes)?.[1].toLowerCase()}</span>
-          {drift > 0 && !running && <Pill tone="warn">{drift} bảng lệch số dòng</Pill>}
-          <span className="ml-auto flex gap-1.5">
-            {running && <CancelSyncButton dbId={dbId} onDone={reload} />}
-            <Button size="sm" onClick={syncNow} disabled={busy || !!running}><RefreshCcw size={13} /> Đồng bộ ngay</Button>
-            <Button size="sm" variant="ghost" onClick={() => nav(`/sources?id=${dbId}`)}>Chi tiết</Button>
-          </span>
-        </div>
+      <div className="relative flex min-w-0 items-center gap-x-2.5 py-1.5 text-[12.5px]">
+        <Database size={14} className="shrink-0 text-muted" />
+        <span className="flex min-w-[120px] shrink-[4] items-baseline gap-1"><b className="shrink-0">{KIND_LABEL[state.kind]}</b>
+          <span className="min-w-[40px] max-w-[220px] truncate font-mono text-[12px] text-muted" title={state.dsn_masked}>{state.dsn_masked}</span></span>
+        {running ? (
+          <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-accent"><Loader2 size={13} className="animate-spin" />
+            {running.trigger === "initial" ? "Đang đồng bộ lần đầu" : "Đang đồng bộ"}{running.current_table ? <> bảng <span className="font-mono">{running.current_table}</span></> : "…"}
+            <span className="num text-muted">({Math.max(doneTables, 0)}/{state.tables.length} bảng)</span></span>
+        ) : last ? (
+          <span className="min-w-0 truncate text-muted">Lần cuối {timeAgo(last.finished_at ?? last.started_at)}: <span className={cx(last.status === "ok" ? "text-good" : last.status === "partial" || last.status === "cancelled" ? "text-warn" : "text-bad")}>{STATUS_LABEL[last.status].toLowerCase()}</span>
+            {", "}đọc {num(totals(last).read)} dòng</span>
+        ) : <span className="shrink-0 whitespace-nowrap text-muted">Chưa đồng bộ</span>}
+        <span className="shrink-0 whitespace-nowrap text-muted">{state.paused ? "lịch đang tạm dừng" : SCHEDULES.find(([v]) => v === state.schedule_minutes)?.[1].toLowerCase()}</span>
+        {drift > 0 && !running && <span className="shrink-0"><Pill tone="warn">{drift} bảng lệch số dòng</Pill></span>}
+        <span className="flex shrink-0 gap-1.5">
+          {running && <CancelSyncButton dbId={dbId} onDone={reload} />}
+          <Button size="sm" onClick={syncNow} disabled={busy || !!running}><RefreshCcw size={13} /> Đồng bộ ngay</Button>
+          <Button size="sm" variant="ghost" onClick={() => nav(`/sources?id=${dbId}`)}>Chi tiết</Button>
+        </span>
         {running && (
-          <div className="absolute inset-x-0 bottom-0 h-[3px] bg-accent-soft" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Tiến độ đồng bộ">
+          <div className="absolute inset-x-0 -bottom-0.5 h-[2px] bg-accent-soft" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Tiến độ đồng bộ">
             <div className="h-full bg-accent transition-[width] duration-500" style={{ width: `${Math.max(pct, 4)}%` }} />
           </div>
         )}
