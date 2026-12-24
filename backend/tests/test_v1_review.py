@@ -235,3 +235,14 @@ def test_sql_inside_a_question_is_still_found():
     assert sql_in_text("kiểm giúp: select count(*) from mart.fct_orders where order_status = 'delivered'") == \
         "select count(*) from mart.fct_orders where order_status = 'delivered'"
     assert sql_in_text("so sánh doanh thu SP with RJ from 2017") is None
+
+
+def test_reset_relation_drops_the_scopes_even_without_the_flag():
+    """relation=reset is "drop every context and scope, then a new question": the scopes go even when the model left
+    reset=false."""
+    from lvda.v1 import catalog_view, resolve
+    from lvda.v1.schema import Understanding
+
+    u = Understanding.model_validate({"relation": "reset", "metrics": ["gmv"], "periods": [{"kind": "absolute", "year": 2018}]})
+    d = resolve.decide(u, _scoped_state(), catalog_view.view(DB, "viewer"), DB, "viewer")
+    assert d.constraints == [] and not d.frame["filters"]

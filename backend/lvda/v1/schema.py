@@ -148,6 +148,12 @@ class Understanding(BaseModel):
     def _sort(cls, v: Any) -> Any:
         return "" if v in (None, "none", "null") else v
 
+    @model_validator(mode="after")
+    def _reset(self) -> Understanding:
+        if self.relation == "reset":
+            self.reset = True  # the relation is "drop every context and scope": the flag cannot say otherwise
+        return self
+
     @field_validator("periods", mode="after")
     @classmethod
     def _said(cls, v: list[PeriodSpec]) -> list[PeriodSpec]:
