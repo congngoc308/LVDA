@@ -34,7 +34,8 @@ def _table(t: dict | None, n: int) -> dict | None:
     return {"columns": list(t["columns"]), "rows": (t.get("rows") or [])[:n], "total": t.get("row_count", len(t.get("rows") or []))}
 
 
-def build(rd: Path, out_dir: Path, n_planted: int = PLANTED, model: str = JUDGE_MODEL, workers: int = 3) -> dict[str, Any]:
+def build(rd: Path, out_dir: Path, n_planted: int = PLANTED, model: str = JUDGE_MODEL, workers: int = 3,
+          call_judge: bool = True) -> dict[str, Any]:
     from concurrent.futures import ThreadPoolExecutor
 
     run = load_run(rd)
@@ -75,9 +76,13 @@ def build(rd: Path, out_dir: Path, n_planted: int = PLANTED, model: str = JUDGE_
                       "system_table": rec.get("result")})
     pl = read_json(rd / "calibration_planted.json") or {}
     by_type: dict[str, list[dict]] = defaultdict(list)
-    for r in pl.get("rows") or []:
-        if r["kind"] != "original" and r.get("judge"):
-            by_type[r["kind"]].append(r)
+    rows = [r for r in pl.get("rows") or [] if r["kind"] != "original" and r.get("judge")]
+    if not rows:  # no judged planted set yet: plant the corruptions here (deterministic), the judge scores them later
+        from .calibrate_run import build_cases
+
+        rows = [{**c, "judge": None} for c in build_cases(run, 30, scores) if c["kind"] != "original"]
+    for r in rows:
+        by_type[r["kind"]].append(r)
     planted: list[dict] = []
     for g in by_type.values():
         rng.shuffle(g)
@@ -100,6 +105,9 @@ def build(rd: Path, out_dir: Path, n_planted: int = PLANTED, model: str = JUDGE_
     def score_item(it: dict) -> dict | None:
         if it.get("judge_cached"):
             return it["judge_cached"]
+        if not call_judge:
+            return judge.cached_pointwise(it["q"], it["answer"], it["reference"], it["required"], it["evidence"], it["history"],
+                                          it["expect"])
         return judge.pointwise(it["q"], it["answer"], it["reference"], it["required"], it["evidence"], it["history"], it["expect"])
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -110,7 +118,9 @@ def build(rd: Path, out_dir: Path, n_planted: int = PLANTED, model: str = JUDGE_
         sid = f"L{i:02d}"
         key[sid] = {"item": it["item"], "turn": it["turn"], "run": it["run"], "kind": it["kind"], "expect": it["expect"],
                     "category": it["category"], "judge_score": (v or {}).get("score"), "judge_verdict": (v or {}).get("verdict"),
-                    "judge_discrepancies": (v or {}).get("discrepancies")}
+                    "judge_discrepancies": (v or {}).get("discrepancies"),
+                    # what the judge needs, so `calibrate import` can score items the packet was built without
+                    "content": {k: it[k] for k in ("q", "answer", "reference", "required", "evidence", "history", "expect")}}
         public.append({"id": sid, "history": "" if it["history"] == "(first turn)" else it["history"], "q": it["q"],
                        "expect": it["expect"], "reference": it["reference"] or "", "required": it["required"],
                        "evidence": _table(it["evidence"], 12), "answer": normalize(it["answer"]),

@@ -160,6 +160,13 @@ class Judge:
         r = self._call(PROMPT_VERSION, pointwise_prompt(q, answer, reference, required, evidence, history, expect), Pointwise)
         return None if r is None else {**r["data"], "served_by": r["served_by"], "length": len(normalize(answer))}
 
+    def cached_pointwise(self, q: str, answer: str, reference: str | None, required: list[str], evidence: dict | None,
+                         history: str, expect: str) -> dict[str, Any] | None:
+        """The cached verdict only (no API call), or None."""
+        prompt = pointwise_prompt(q, answer, reference, required, evidence, history, expect)
+        hit = self._cache.get(sha256_text(f"{self.model}|{PROMPT_VERSION}|{SYSTEM}|{prompt}"))
+        return None if hit is None else {**hit["data"], "served_by": hit["served_by"], "length": len(normalize(answer))}
+
     def pairwise(self, q: str, x: str, y: str, reference: str | None, evidence: dict | None, history: str) -> dict[str, Any] | None:
         """x vs y judged in both orders. winner: 'x' | 'y' | 'tie'; position-inconsistent verdicts become ties."""
         if normalize(x) == normalize(y):

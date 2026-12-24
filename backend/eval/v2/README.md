@@ -227,7 +227,10 @@ The judge's numbers are used only after `results/_judge_calibration.json` says P
    originals, ~20% wrong originals, ~40% planted corruptions, shuffled, judge scores withheld (kept in
    `labels_key.json`). The owner fills the `label` column 1–5 (an optional `label_2` from a second rater gives
    inter-annotator κ).
-3. `calibrate import <run> labelling_sheet.csv`: Spearman ρ and Cohen's κ (pass/fail at 4, and quadratic-weighted) between
+   For the owner the preferred form is the single page `calibrate packet <run>` (`calibration/label_packet.html`, about
+   45 minutes: 50 items, 1–5 score with keys 1–5, error types matching the judge's discrepancy list, labels kept in the
+   browser and exported as JSON). `--no-judge` builds it without calling the judge; `import` then scores the rest.
+3. `calibrate import <run> labelling_sheet.csv` (or the packet's exported `.json`): Spearman ρ and Cohen's κ (pass/fail at 4, and quadratic-weighted) between
    the owner and the judge. Bar: n ≥ 50 and ρ ≥ 0.7 or κ ≥ 0.6. Re-calibrate when the judge model or rubric changes.
 
 ## Smoke set

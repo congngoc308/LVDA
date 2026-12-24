@@ -129,13 +129,10 @@ def _entities(t: dict | None) -> list[str]:
     return []
 
 
-def planted(rd: Path, n: int, workers: int, model: str) -> dict[str, Any]:
-    from concurrent.futures import ThreadPoolExecutor
-
-    run = load_run(rd)
-    judge = Judge(model, db_id=next(iter({it["db_id"] for it in run["items"].values()}), 1))
+def build_cases(run: dict, n: int, scores: list[dict] | None = None) -> list[dict[str, Any]]:
+    """Originals and their planted corruptions (deterministic, no judge call)."""
     cases = []
-    for src in _sources(run, n):
+    for src in _sources(run, n, scores):
         item = run["items"][src["item"]]
         t = item["turns"][src["turn"]]
         cat = run["catalogs"].get(item["db_id"]) or {}
@@ -151,6 +148,15 @@ def planted(rd: Path, n: int, workers: int, model: str) -> dict[str, Any]:
                 "required": t.get("must_include") or [], "evidence": ev, "history": history_text(src["history"]), "expect": t["expect"]}
         cases.append({**base, "kind": "original", "answer": text})
         cases += [{**base, "kind": k, "answer": v} for k, v in cor.items()]
+    return cases
+
+
+def planted(rd: Path, n: int, workers: int, model: str) -> dict[str, Any]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    run = load_run(rd)
+    judge = Judge(model, db_id=next(iter({it["db_id"] for it in run["items"].values()}), 1))
+    cases = build_cases(run, n)
 
     def one(c):
         v = judge.pointwise(c["q"], c["answer"], c["reference"], c["required"], c["evidence"], c["history"], c["expect"])
@@ -274,7 +280,17 @@ def _sheet_html(rows: list[dict]) -> str:
 
 
 def import_labels(rd: Path, csv_path: Path) -> dict[str, Any]:
-    key = (read_json(rd / "labels_key.json") or {}).get("key") or {}
+    keyfile = read_json(rd / "labels_key.json") or {}
+    key = keyfile.get("key") or {}
+    missing = [k for k, v in key.items() if v.get("judge_score") is None and v.get("content")]
+    if missing:  # the packet was built without calling the judge (quota): score now, cached
+        judge = Judge(keyfile.get("model") or JUDGE_MODEL)
+        for k in missing:
+            c = key[k]["content"]
+            v = judge.pointwise(c["q"], c["answer"], c["reference"], c["required"], c["evidence"], c["history"], c["expect"])
+            if v:
+                key[k].update(judge_score=v["score"], judge_verdict=v["verdict"], judge_discrepancies=v.get("discrepancies"))
+        write_json(rd / "labels_key.json", {**keyfile, "key": key})
     if csv_path.suffix.lower() == ".json":  # export of the HTML labelling packet
         data = read_json(csv_path) or {}
         rows = [{"sheet_id": x.get("sheet_id"), "label": "" if x.get("label") is None else str(x["label"]),
@@ -371,6 +387,8 @@ def main(argv: list[str] | None = None) -> None:
     k.add_argument("--planted", type=int, default=22)
     k.add_argument("--workers", type=int, default=3)
     k.add_argument("--model", default=JUDGE_MODEL)
+    k.add_argument("--no-judge", action="store_true", help="build without calling the judge (cached verdicts only); "
+                   "`import` scores the rest")
     sub.add_parser("report", help="print the calibration status")
     for q in (p, e):
         q.add_argument("--workers", type=int, default=3)
@@ -383,7 +401,7 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "packet":
         from . import packet
 
-        print(packet.build(resolve_run(a.run), Path(a.out), a.planted, a.model, a.workers))
+        print(packet.build(resolve_run(a.run), Path(a.out), a.planted, a.model, a.workers, not a.no_judge))
     elif a.cmd == "import":
         print(import_labels(resolve_run(a.run), Path(a.csv)))
     g = read_json(GLOBAL, {}) or {}
