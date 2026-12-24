@@ -13,8 +13,9 @@
 - Cầu dao theo từng cặp (khóa, model): lỗi tạm thời đầu tiên cho nghỉ ngắn (20 s với 5xx, 30 s với quá giờ), lỗi liên tiếp
   nhân đôi tới trần BUSY_SECONDS / SLOW_SECONDS, một lần thành công đặt lại. Các lỗi cùng một đợt (yêu cầu gửi trước khi cầu
   dao mở) chỉ tính một lần, để một đợt 503 song song không cho cả bảng khóa × model nghỉ vài phút.
-- Không báo "mọi model đang nghỉ" khi chưa gọi: mọi cặp đều đang nghỉ thì thử một lần (half-open) cặp sắp hết nghỉ nhất, nếu
-  ngân sách lượt còn đủ; GatewayUnavailable chỉ sau khi các lần gọi thật đều lỗi.
+- Không báo "mọi model đang nghỉ" khi chưa gọi: mọi cặp đều đang nghỉ (cầu dao hay 429 theo phút) thì thử một lần (half-open)
+  cặp sắp hết nghỉ nhất, nếu ngân sách lượt còn đủ; cặp hết hạn mức ngày thì không bao giờ. GatewayUnavailable chỉ sau khi các
+  lần gọi thật đều lỗi.
 - Timeout mỗi lần gọi LLM_TIMEOUT_S (rút theo ngân sách còn lại của lượt); chưa xong sau LLM_HEDGE_S thì gửi kép sang model kế
   tiếp và lấy kết quả về trước. Mỗi lần gọi ghi một span vào trace của lượt (lvda.obs).
 - Structured output: JSON + kiểm bằng Pydantic, sai lược đồ thì gửi lại kèm lỗi (1 lần).
@@ -89,6 +90,7 @@ class _Quota:
         self.fails = 0
         self.opened_at = 0.0
         self.breaker = False
+        self.daily = False  # nghỉ tới mốc đặt lại hạn mức ngày (_exclude_today, lưu trong database): không bao giờ thử half-open
 
     def available(self, now: float) -> bool:
         while self.minute and now - self.minute[0] > 60:
@@ -252,7 +254,7 @@ class ModelGateway:
             for r in rows:
                 qk = self._qkey(provider, key, r["model"])
                 q = self._quotas.setdefault(qk, _Quota(PROVIDERS[provider]["rpm"], PROVIDERS[provider]["rpd"]))
-                q.blocked_until = max(q.blocked_until, float(r["until"]))
+                q.blocked_until, q.daily = max(q.blocked_until, float(r["until"])), True
                 self._reasons[qk] = r["reason"]
 
     def _save_state(self, provider: str, key: str, model: str, until: float, reason: str) -> None:
@@ -270,7 +272,7 @@ class ModelGateway:
     def _exclude_today(self, provider: str, key: str, model: str, reason: str) -> None:
         """Loại model khỏi danh sách dùng được tới khi hạn mức ngày được đặt lại (lưu lại qua các lần khởi động)."""
         until = next_reset(provider)
-        self._block(provider, key, until - time.time(), model, reason)
+        self._block(provider, key, until - time.time(), model, reason, daily=True)
         self._save_state(provider, key, model, until, reason)
 
     def _trip(self, provider: str, key: str, model: str, slow: bool, sent: float, retry_after: float | None = None) -> float:
@@ -292,35 +294,37 @@ class ModelGateway:
             if retry_after:
                 cool = max(cool, min(retry_after, cap))
             if now + cool > q.blocked_until:
-                q.blocked_until, q.breaker = now + cool, True
+                q.blocked_until, q.breaker, q.daily = now + cool, True, False
                 self._reasons[qk] = reason
             fails = q.fails
         log.info(json.dumps({"gateway": "breaker_open", "provider": provider, "model": model, "key": _key_hash(key)[:8],
                              "fails": fails, "seconds": round(cool, 1), "reason": reason}))
         return cool
 
-    def _ok(self, provider: str, key: str, model: str) -> None:
-        """Cặp (khóa, model) vừa trả lời: đóng cầu dao (đặt lại số lỗi liên tiếp, bỏ thời gian nghỉ của cầu dao)."""
+    def _ok(self, provider: str, key: str, model: str, probe: bool = False) -> None:
+        """Cặp (khóa, model) vừa trả lời: đóng cầu dao (đặt lại số lỗi liên tiếp, bỏ thời gian nghỉ của cầu dao). Lần thử
+        half-open thành công trên cặp đang nghỉ vì hạn mức theo phút (429) cũng bỏ lần nghỉ đó; nghỉ theo ngày thì giữ."""
         qk = self._qkey(provider, key, model)
         with self._lock:
             q = self._quotas.get(qk)
-            if q is None or not (q.fails or q.breaker):
+            if q is None:
                 return
             q.fails = 0
-            if q.breaker:
+            if q.breaker or (probe and not q.daily and q.blocked_until > 0):
                 q.blocked_until, q.breaker = 0.0, False
                 self._reasons.pop(qk, None)
 
     def _soonest(self, pairs: list[tuple[str, str]], used: dict[tuple[str, str], set[str]]) -> tuple[str, str, str] | None:
-        """Half-open: mọi cặp đều đang nghỉ thì chọn cặp có cầu dao sắp hết nghỉ nhất (bằng nhau: theo thứ tự chuỗi, yếu
-        trước), bỏ các khóa đã gửi cho model đó trong lời gọi này. Không bao giờ chọn cặp nghỉ vì hạn mức (429, hết ngày)."""
+        """Half-open: mọi cặp đều đang nghỉ thì chọn cặp sắp hết nghỉ nhất (bằng nhau: theo thứ tự chuỗi, yếu trước), bỏ các
+        khóa đã gửi cho model đó trong lời gọi này. Ứng viên: cầu dao (5xx, quá giờ) và nghỉ vì hạn mức theo phút (429, cửa sổ
+        phút trôi dần nên có thể đã còn chỗ); không bao giờ chọn cặp bị loại tới mốc đặt lại hạn mức ngày."""
         cands = [(p, m, k) for p, m in pairs for k in _keys(p) if k not in used.get((p, m), ())]
         now = time.time()
         with self._lock:
             best: tuple[float, str, str, str] | None = None
             for p, m, k in cands:
                 q = self._quotas.get(self._qkey(p, k, m))
-                if q is None or not q.breaker or q.blocked_until <= now:
+                if q is None or q.daily or q.blocked_until <= now:
                     continue
                 if best is None or q.blocked_until < best[0]:
                     best = (q.blocked_until, p, m, k)
@@ -360,11 +364,11 @@ class ModelGateway:
     def _qkey(provider: str, key: str, model: str) -> str:
         return f"{provider}:{_key_hash(key)}:{model}"
 
-    def _block(self, provider: str, key: str, seconds: float, model: str = "", reason: str = "") -> None:
+    def _block(self, provider: str, key: str, seconds: float, model: str = "", reason: str = "", daily: bool = False) -> None:
         with self._lock:
             q = self._quotas.setdefault(self._qkey(provider, key, model), _Quota(PROVIDERS[provider]["rpm"], PROVIDERS[provider]["rpd"]))
             q.blocked_until = time.time() + seconds
-            q.breaker = False  # nghỉ vì hạn mức (429, hết ngày): không phải cầu dao, không thử half-open
+            q.breaker, q.daily = False, daily  # nghỉ vì hạn mức (429): không phải cầu dao; theo ngày thì không thử half-open
             self._reasons[self._qkey(provider, key, model)] = reason
         log.info(json.dumps({"gateway": "model_skipped", "provider": provider, "model": model, "seconds": round(seconds),
                              "reason": reason}))
@@ -580,7 +584,7 @@ class ModelGateway:
                     # khóa không dùng được model này (không tồn tại, không có quyền, không hỗ trợ chat): bỏ qua 24 giờ
                     self._exclude_today(provider, key, model, "không gọi được model này bằng khóa hiện tại")
                 raise fail(str(r.status_code))  # lỗi vĩnh viễn: sang model kế tiếp
-            self._ok(provider, key, model)  # cặp này trả lời được: đóng cầu dao
+            self._ok(provider, key, model, probe)  # cặp này trả lời được: đóng cầu dao
             body = r.json()
             raw = str(body["choices"][0]["message"]["content"] or "")
             usage = body.get("usage") or {}

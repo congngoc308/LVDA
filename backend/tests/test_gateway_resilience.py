@@ -231,16 +231,39 @@ def test_a_burst_counts_once_but_a_later_failure_escalates(gw):
 
 def test_every_pair_resting_probes_the_one_that_reopens_first(gw, monkeypatch):
     """No pair is available: instead of failing without a call, probe (half-open) the pair whose rest ends soonest.
-    Quota rests (429) are never probed, even when they end sooner."""
+    A pair excluded for the day is never probed, even when its exclusion ends sooner."""
     _cool_all(gw, {(k, m): 100 + 10 * i + j for i, m in enumerate(CHAIN) for j, k in enumerate("ABC")})
     _cool_all(gw, {("B", M2): 40})
-    gw._block("gemini", KEYS["C"], 5, M1, "hết hạn mức theo phút")  # 429 rest, sooner, but quota
+    gw._exclude_today("gemini", KEYS["C"], M1, "hết hạn mức trong ngày")
+    _q(gw, "C", M1).blocked_until = time.time() + 5  # ends sooner, but a daily exclusion
     calls = _transport(monkeypatch, lambda k, m: 200)
     res, spans = _in_turn(lambda: gw.chat_json("fast", "t", "q", _Out))
     assert res.model == M2 and [(k, m) for k, m, _ in calls] == [("B", M2)]
     assert spans[0]["probe"] is True and spans[0]["attempt"] == 1 and "error" not in spans[0]
     assert _q(gw, "B", M2).fails == 0 and _cooling(gw, "B", M2) == 0  # success closes the breaker
     assert gw.model_states("gemini", KEYS["B"], CHAIN)["current"] == M2
+
+
+def test_a_per_minute_quota_rest_can_be_probed(gw, monkeypatch):
+    """Every pair rests and the soonest to reopen is a per-minute 429 rest (the minute window rolls): probe it once; a
+    success lifts that rest. Measured in gw-1224: the remaining 'every model resting' turns all came with a 429 on all six
+    (key, model) pairs within the last minute (concurrent eval processes sharing the keys)."""
+    _cool_all(gw, {(k, m): 100 for m in CHAIN for k in "ABC"})
+    gw._block("gemini", KEYS["C"], 30, M1, "hết hạn mức theo phút")
+    calls = _transport(monkeypatch, lambda k, m: 200)
+    res, spans = _in_turn(lambda: gw.chat_json("fast", "t", "q", _Out))
+    assert res.model == M1 and [(k, m) for k, m, _ in calls] == [("C", M1)] and spans[0]["probe"] is True
+    assert _cooling(gw, "C", M1) == 0
+    # a probe that gets 429 again: the 429 path rests the pair as before, then the gateway is unavailable
+    gw2 = gateway.ModelGateway()
+    monkeypatch.setattr(gw2, "_load_state", lambda provider, key: None)
+    for k in "ABC":
+        for m in CHAIN:
+            gw2._block("gemini", KEYS[k], 60 if (k, m) != ("A", M2) else 10, m, "hết hạn mức theo phút")
+    calls = _transport(monkeypatch, lambda k, m: (429, {"retry-after": "30"}, "rate limited"))
+    with pytest.raises(gateway.GatewayUnavailable):
+        gw2.chat_json("fast", "t", "q", _Out)
+    assert [(k, m) for k, m, _ in calls] == [("A", M2)] and 28 <= _cooling(gw2, "A", M2) <= 30
 
 
 def test_probe_ties_go_to_the_weakest_model(gw, monkeypatch):
