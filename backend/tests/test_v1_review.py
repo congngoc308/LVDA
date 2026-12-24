@@ -15,6 +15,17 @@ def _today(monkeypatch):
     monkeypatch.setenv("LVDA_TODAY", "2026-12-23")
 
 
+@pytest.fixture(autouse=True)
+def _no_model_calls(monkeypatch):
+    """No test here calls a model: the dev database has a shared LLM key plugged in, so the gateway is cut off."""
+    from lvda.rag import gateway
+
+    def unavailable(self, *a, **k):
+        raise gateway.GatewayUnavailable("tests do not call models")
+
+    monkeypatch.setattr(gateway.ModelGateway, "chat_json", unavailable)
+
+
 # ------------------------------------------------------------------ output guard: every way a SELECT returns protected values
 LEAKS = [
     # a set operation returns the rows of every branch
@@ -845,3 +856,58 @@ def test_pasted_sql_is_gated_before_it_runs(engine_v1, monkeypatch, on_db):
     assert not ran and run["status"] == "blocked" and not run.get("result")
     ok = paths.sql_check({"database_id": DB, "role": "engineer"}, "SELECT COUNT(*) FROM mart.fct_orders")
     assert ok["status"] == "checked" and ran
+
+
+# ------------------------------------------------------------------ owner decisions 12/13: a PII column compared with a value (viewers)
+MEMBERSHIP = [
+    "SELECT COUNT(*) FROM mart.fct_orders WHERE customer_unique_id LIKE 'fa%'",
+    "SELECT COUNT(*) FROM mart.fct_orders WHERE customer_unique_id ILIKE 'FA%'",
+    "SELECT SUM(gmv) FROM mart.fct_orders WHERE customer_unique_id = '8d50f5eadf50201ccdcedfb9e2ac8455'",
+    "SELECT COUNT(*) FROM mart.fct_orders WHERE customer_unique_id IN ('a', 'b')",
+    "SELECT COUNT(*) FROM mart.fct_orders WHERE LEFT(customer_unique_id, 2) = 'fa'",
+    "SELECT COUNT(*) FROM mart.fct_orders WHERE customer_unique_id ~ '^f'",
+    "SELECT COUNT(*) FROM mart.fct_orders WHERE customer_unique_id > 'f'",
+    "SELECT COUNT(*) FROM mart.fct_orders WHERE customer_unique_id BETWEEN 'a' AND 'b'",
+    "SELECT COUNT(*) FROM mart.fct_orders WHERE starts_with(customer_unique_id, 'f')",
+    "SELECT SUM(CASE WHEN customer_unique_id = 'x' THEN gmv END) FROM mart.fct_orders",
+    "SELECT COUNT(*) FROM mart.fct_orders o WHERE o.customer_unique_id = :p0",
+    "SELECT COUNT(*) FROM raw.customers WHERE customer_zip_code_prefix = '01310'",
+]
+NOT_MEMBERSHIP = [
+    "SELECT COUNT(DISTINCT customer_unique_id) FROM mart.fct_orders",
+    "SELECT COUNT(*) FROM mart.fct_orders o JOIN mart.dim_customers c ON c.customer_unique_id = o.customer_unique_id",
+    "SELECT COUNT(*) FROM mart.fct_orders WHERE customer_unique_id IS NOT NULL",
+    "SELECT COUNT(*) FROM mart.fct_orders WHERE customer_unique_id IN (SELECT customer_unique_id FROM mart.dim_customers)",
+    "SELECT customer_state, SUM(gmv) FROM mart.fct_orders WHERE customer_state = 'SP' GROUP BY 1",
+]
+
+
+@pytest.mark.parametrize("sql", MEMBERSHIP)
+def test_viewer_sql_comparing_a_pii_column_with_a_value_is_exposed(sql):
+    assert guard.exposed(DB, sql), sql
+
+
+@pytest.mark.parametrize("sql", NOT_MEMBERSHIP)
+def test_sql_without_a_pii_value_test_is_not_exposed(sql):
+    assert guard.exposed(DB, sql) == [], sql
+
+
+def test_email_domain_aggregates_stay_allowed():
+    """Decision 20: aggregates over the e-mail domain (not identifying) are answered."""
+    sql = ("SELECT SPLIT_PART(email, '@', 2) AS domain, COUNT(*) FROM ent_raw.customer_accounts_erp "
+           "WHERE SPLIT_PART(email, '@', 2) <> 'example.com' GROUP BY 1")
+    assert guard.exposed(2, sql) == []
+
+
+def test_viewer_result_of_a_membership_test_is_held(monkeypatch):
+    from lvda.agent import pipeline
+    from lvda.v1 import paths
+
+    monkeypatch.setattr(pipeline, "_execute", lambda s: ({"columns": ["n"], "rows": [[1]]}, None))
+    run = paths.sql_check({"database_id": DB, "role": "viewer"}, MEMBERSHIP[0])
+    assert run["status"] == "blocked" and not run.get("result")
+    held = guard.apply(DB, "viewer", {"status": "answered", "final_sql": MEMBERSHIP[2], "result": {"columns": ["s"], "rows": [[9.0]]},
+                                       "answer": {"text": "9", "headline": "9"}, "interpretation": {}})
+    assert held["status"] == "held" and held["result"] is None
+    assert guard.apply(DB, "engineer", {"status": "answered", "final_sql": MEMBERSHIP[2], "result": {"columns": ["s"], "rows": [[9.0]]},
+                                        "answer": {"text": "9"}, "interpretation": {}})["status"] == "answered"

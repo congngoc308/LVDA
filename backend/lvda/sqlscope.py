@@ -99,6 +99,8 @@ def _reaches(scope: Scope, node: exp.Expression, pii: Collection[str], depth: in
         return hit
 
     def visit(n: exp.Expression, windowed: bool) -> None:
+        if _domain(n):
+            return  # the e-mail domain is not personal (owner decision 20)
         if isinstance(n, exp.Window):
             visit(n.this, True)  # PARTITION BY / ORDER BY of a window return nothing
             return
@@ -150,4 +152,74 @@ def _through(scope: Scope, name: str, pii: Collection[str], depth: int) -> set[s
         sel = s.expression.selects
         if i < len(sel):
             out |= _reaches(s, sel[i], pii, depth)
+    return out
+
+
+# predicates that test a value: =, <>, <, >, LIKE/ILIKE, regex, SIMILAR TO, starts_with, BETWEEN, IN (list)
+_VALUE_TESTS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Like, exp.ILike, exp.RegexpLike, exp.RegexpILike,
+                exp.SimilarTo, exp.StartsWith, exp.Glob)
+
+
+def _domain(node: exp.Expression) -> bool:
+    """SPLIT_PART(x, '@', 2): the e-mail domain, not personal (owner decision 20)."""
+    if not isinstance(node, exp.SplitPart):
+        return False
+    d, n = node.args.get("delimiter"), node.args.get("part_index")
+    return isinstance(d, exp.Literal) and d.this == "@" and isinstance(n, exp.Literal) and str(n.this) == "2"
+
+
+def _read(scope: Scope, node: exp.Expression | None, cols: Collection[str]) -> set[str]:
+    """Columns of `cols` an expression reads (through CTEs and subqueries), the e-mail domain excepted."""
+    if node is None:
+        return set()
+    out: set[str] = set()
+    stop = node.parent
+    for col in nodes_in(node, exp.Column):
+        a, inside_domain = col.parent, False
+        while a is not None and a is not stop:
+            inside_domain = inside_domain or _domain(a)
+            a = a.parent
+        if not inside_domain:
+            out |= resolve_column(scope, col) & set(cols)
+    return out
+
+
+def _constant(node: exp.Expression | None) -> bool:
+    """A literal, a bound parameter, a list or an expression of them: no column anywhere inside."""
+    return node is not None and node.find(exp.Column) is None and node.find(exp.Select) is None
+
+
+def shown_reads(tree: exp.Expression, pii: Collection[str]) -> set[str]:
+    """Columns of `pii` the root projections read outside an e-mail domain expression."""
+    root = build_scope(tree)
+    if root is None:
+        return set()
+    return {c for leaf in _leaves(root) if isinstance(leaf.expression, exp.Select)
+            for p in leaf.expression.selects for c in _read(leaf, p, pii)}
+
+
+def compared(tree: exp.Expression, pii: Collection[str]) -> set[str]:
+    """Columns of `pii` tested against a value anywhere in a qualified statement (WHERE, HAVING, JOIN ON, CASE, FILTER):
+    = / <> / < / > with a literal or parameter, IN (list), LIKE/ILIKE, regex, SIMILAR TO, starts_with, BETWEEN, also through a
+    function of the column (LEFT, SUBSTR, LENGTH…). A membership check or a bit-by-bit extraction (owner decisions 12, 13),
+    even when the column is not shown. Not: column = column (a join), x IN (SELECT …), IS NULL, COUNT(DISTINCT x), the
+    e-mail domain."""
+    root = build_scope(tree)
+    if root is None:
+        return set()
+    out: set[str] = set()
+    for scope in root.traverse():
+        for node in own_nodes(scope, (*_VALUE_TESTS, exp.In, exp.Between)):
+            if isinstance(node, exp.In):
+                if node.args.get("query") is None and all(_constant(e) for e in node.expressions):
+                    out |= _read(scope, node.this, pii)
+            elif isinstance(node, exp.Between):
+                if _constant(node.args.get("low")) and _constant(node.args.get("high")):
+                    out |= _read(scope, node.this, pii)
+            else:
+                a, b = node.this, node.expression
+                if _constant(b):
+                    out |= _read(scope, a, pii)
+                if _constant(a):
+                    out |= _read(scope, b, pii)
     return out

@@ -16,7 +16,7 @@ from typing import Any
 
 from sqlglot import exp
 
-from lvda.sqlscope import returned
+from lvda.sqlscope import returned, shown_reads
 
 _cache: dict[int, frozenset[str]] = {}
 _lock = threading.Lock()
@@ -70,11 +70,33 @@ def projected(database_id: int, sql: str | None) -> list[str]:
             hit |= cols & pii
     if an.tree is not None:
         try:
+            hit &= shown_reads(an.tree, pii)  # an e-mail domain (SPLIT_PART(email, '@', 2)) is not personal (decision 20)
             hit |= returned(an.tree, pii)
         except Exception:  # noqa: BLE001 - cannot follow the SQL: fail closed on the protected columns it reads
             names = {c.name for c in an.tree.find_all(exp.Column)}
             hit |= {c for c in pii if c.rsplit(".", 1)[0] in an.tables and c.rsplit(".", 1)[1] in names}
     return sorted(hit)
+
+
+def exposed(database_id: int, sql: str | None) -> list[str]:
+    """Protected columns a viewer must not get through this SQL: shown at row level (projected), or tested against a value
+    (a membership check or a bit-by-bit extraction, owner decisions 12/13: projected or not)."""
+    if not sql:
+        return []
+    out = set(projected(database_id, sql))
+    from lvda.catalog import catalog_for
+    from lvda.sqlscope import compared
+    from lvda.verifier import guard
+    from lvda.verifier.fingerprint import analyze
+
+    try:
+        g = guard.check(sql, catalog_for(database_id).allowed_schemas)
+        an = analyze(g.tree, catalog_for(database_id)) if g.tree is not None else None
+        if an is not None and an.tree is not None:
+            out |= compared(an.tree, protected(database_id))
+    except Exception:  # noqa: BLE001 - an unreadable SQL is stopped by the verifier
+        pass
+    return sorted(out)
 
 
 def mask_text(text: str | None) -> tuple[str | None, int]:
@@ -98,7 +120,7 @@ def apply(database_id: int, role: str, run: dict[str, Any], sql: str | None = No
     sql: the SQL behind a result the run has no SQL of its own for (an operation on a previous table)."""
     notes = []
     if role != "engineer":
-        cols = sorted(set(projected(database_id, run.get("final_sql"))) | set(projected(database_id, sql)))
+        cols = sorted(set(exposed(database_id, run.get("final_sql"))) | set(exposed(database_id, sql)))
         if cols and run.get("result"):
             run["result"] = None
             for p in (run.get("interpretation") or {}).get("part_results") or []:
@@ -107,8 +129,8 @@ def apply(database_id: int, role: str, run: dict[str, Any], sql: str | None = No
             if isinstance(run.get("answer"), dict):
                 # headline, points, charts, focus… are built from the rows: only the note below is left
                 run["answer"] = {"text": "", "headline": None}
-            notes.append("Không hiện kết quả: câu SQL trả cột dữ liệu cá nhân " + ", ".join(c.rsplit(".", 1)[-1] for c in cols)
-                         + " ở mức từng dòng, bị che với quyền người xem.")
+            notes.append("Không hiện kết quả: câu SQL dùng cột dữ liệu cá nhân " + ", ".join(c.rsplit(".", 1)[-1] for c in cols)
+                         + " ở mức từng người (trả từng dòng hay dò theo một giá trị), bị che với quyền người xem.")
             if run.get("status") == "answered":
                 run["status"] = "held"
             run.setdefault("interpretation", {})["guard"] = {"pii_columns": cols}
