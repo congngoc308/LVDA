@@ -18,9 +18,12 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import logging
 from typing import Any
 
+log = logging.getLogger("lvda.v1")
 KEY = "v1"
+CAS_TRIES = 4
 FULL = 6
 MAX_FRAMES = 30
 
@@ -44,18 +47,76 @@ def load(cid: str | None) -> dict[str, Any]:
     return out
 
 
-def save(cid: str | None, state: dict[str, Any]) -> None:
+def save(cid: str | None, state: dict[str, Any], base: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Write the state. base: the version this turn loaded; the write is then a compare-and-set on base["v"]: when another
+    turn of the same conversation wrote first, this turn's changes (state against base) are rebased on the stored state and
+    written as the next version (at most CAS_TRIES rounds). Returns what was written."""
     if not cid:
-        return
-    from lvda import conversations
+        return state
+    from lvda import conversations, db
 
-    frames = state.get("frames") or {}
-    if len(frames) > MAX_FRAMES:
-        keep = sorted(frames, key=int)[-MAX_FRAMES:]
-        state["frames"] = {k: frames[k] for k in keep}
-    # constraints also go to the key the app and the harness already read (conversations.get_state → constraints)
-    cons = [{"text": constraint_text(c), "since": c.get("since"), "filter": c} for c in state.get("constraints") or []]
-    conversations.set_state(cid, {KEY: state, "constraints": cons})
+    want = state
+    for _ in range(CAS_TRIES):
+        frames = want.get("frames") or {}
+        if len(frames) > MAX_FRAMES:
+            keep = sorted(frames, key=int)[-MAX_FRAMES:]
+            want["frames"] = {k: frames[k] for k in keep}
+        # constraints also go to the key the app and the harness already read (conversations.get_state → constraints)
+        cons = [{"text": constraint_text(c), "since": c.get("since"), "filter": c} for c in want.get("constraints") or []]
+        doc = {KEY: want, "constraints": cons}
+        if base is None:
+            conversations.set_state(cid, doc)
+            return want
+        expected = int(base.get("v") or 0)
+        row = db.execute("UPDATE app.conversations SET state = COALESCE(state, '{}'::jsonb) || %s "
+                         "WHERE id = %s AND COALESCE((state->'v1'->>'v')::int, 0) = %s RETURNING id",
+                         (db.jsonb(doc), cid, expected))
+        if row:
+            return want
+        latest = load(cid)
+        if int(latest.get("v") or 0) == expected:
+            return want  # no such conversation row: nothing to write
+        log.info("state conflict on %s: read v%s, stored v%s; rebasing", cid, expected, latest.get("v"))
+        want, base = rebase(want, base, latest), latest
+    log.warning("state of %s not written after %s conflicts", cid, CAS_TRIES)
+    return want
+
+
+def rebase(mine: dict[str, Any], base: dict[str, Any], latest: dict[str, Any]) -> dict[str, Any]:
+    """This turn's changes (mine against the base it read) applied on the stored state: frames added, changed or removed,
+    the active frame, constraints by column, the pending question; the version is the stored one + 1."""
+    out = copy.deepcopy(latest)
+    bf, mf, of = base.get("frames") or {}, mine.get("frames") or {}, out.setdefault("frames", {})
+    for k in bf:
+        if k not in mf:
+            of.pop(k, None)  # this turn removed it (reset)
+    active = mine.get("active")
+    for k, f in mf.items():
+        if bf.get(k) == f:
+            continue
+        if k not in bf and k in of and (of[k] or {}).get("run_id") != f.get("run_id"):
+            # the other turn took the same turn number: this frame goes after it
+            nk = str(max(int(x) for x in of) + 1)
+            f = {**f, "turn": int(nk)}
+            active = int(nk) if str(active) == k else active
+            k = nk
+        of[k] = f
+    if mine.get("active") != base.get("active"):
+        out["active"] = active
+    bc = {c.get("col"): c for c in base.get("constraints") or []}
+    mc = {c.get("col"): c for c in mine.get("constraints") or []}
+    oc = {c.get("col"): c for c in out.get("constraints") or []}
+    for col in bc:
+        if col not in mc:
+            oc.pop(col, None)
+    for col, c in mc.items():
+        if bc.get(col) != c:
+            oc[col] = c
+    out["constraints"] = list(oc.values())
+    if mine.get("pending") != base.get("pending"):
+        out["pending"] = mine.get("pending")
+    out["v"] = int(latest.get("v") or 0) + 1
+    return out
 
 
 def sql_hash(sql: str | None) -> str | None:

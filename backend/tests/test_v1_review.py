@@ -465,3 +465,53 @@ def test_chat_reply_follows_the_understanding(monkeypatch):
     """task=thanks: a thank-you reply even when the text starts like a greeting."""
     run = _ask_text(monkeypatch, "chào nhé, cảm ơn nhiều", text_kind="chat", task="thanks")
     assert run["answer"]["text"].startswith("Không có gì")
+
+
+# ------------------------------------------------------------------ state document: two turns of one conversation at once
+@pytest.fixture
+def conv():
+    from lvda import conversations
+
+    cid = conversations.create(DB, None)
+    yield cid
+    conversations.delete(cid)  # the row this test created
+
+
+def test_concurrent_turns_do_not_lose_each_others_state(conv):
+    """Two turns load version 1 and both write: the second write must not drop the first one's frame and scope
+    (compare-and-set on the version, the later turn's changes rebased on what is stored)."""
+    from lvda.v1 import state as S
+
+    base = S.empty()
+    S.add_frame(base, {"turn": 1, "run_id": "qa_1", "metrics": ["gmv"], "periods": [], "filters": [], "kind": "metric"})
+    base["v"] = 1
+    S.save(conv, base)
+    st_a, st_b = S.load(conv), S.load(conv)
+    a = {**st_a, "frames": dict(st_a["frames"]), "v": 2}
+    S.add_frame(a, {"turn": 2, "run_id": "qa_2", "metrics": ["order_count"], "periods": [], "filters": [], "kind": "metric"})
+    a["constraints"] = [{"col": "mart.fct_orders.customer_state", "op": "=", "vals": ["SP"], "since": 2}]
+    b = {**st_b, "frames": dict(st_b["frames"]), "v": 2}
+    S.add_frame(b, {"turn": 3, "run_id": "qa_3", "metrics": ["aov"], "periods": [], "filters": [], "kind": "metric"})
+    S.save(conv, a, base=st_a)
+    S.save(conv, b, base=st_b)
+    got = S.load(conv)
+    assert sorted(got["frames"]) == ["1", "2", "3"] and got["active"] == 3
+    assert [c["vals"] for c in got["constraints"]] == [["SP"]] and got["v"] == 3
+
+
+def test_turn_hands_the_state_it_read_unchanged_to_the_compare_and_set(monkeypatch):
+    """The base of the compare-and-set is the state the turn loaded: adding this turn's frame must not change it."""
+    from lvda import conversations
+    from lvda.v1 import engine
+    from lvda.v1 import state as S
+    from lvda.v1.schema import Understanding
+
+    seen = {}
+    monkeypatch.setattr(S, "load", lambda cid: _scoped_state())
+    monkeypatch.setattr(conversations, "next_turn", lambda cid: 2)
+    monkeypatch.setattr(engine, "_persist_retry", lambda db, uid, run: run)
+    monkeypatch.setattr(S, "save", lambda cid, st, base=None: seen.update(st=st, base=base))
+    u = Understanding.model_validate({"metrics": ["gmv"], "periods": [{"kind": "absolute", "year": 2018}]})
+    monkeypatch.setattr(engine, "_understand", lambda s, q, m, und=None: engine.Reading(u, {}, m, 1.0))
+    engine.answer(DB, None, "doanh thu 2018", cid="c_cas", request_id="r3", persist=True)
+    assert sorted(seen["st"]["frames"]) == ["1", "2"] and sorted(seen["base"]["frames"]) == ["1"]

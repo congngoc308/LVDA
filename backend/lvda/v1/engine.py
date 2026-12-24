@@ -390,7 +390,7 @@ def _finish(database_id: int, user_id: int | None, question: str, cid: str | Non
     # ---- state write: frame of an answered data turn, pending clarification, constraints
     with obs.span("v1:turn_no", "db"):
         turn = conversations.next_turn(cid) if cid else 1
-    new = dict(st)
+    new = {**st, "frames": dict(st.get("frames") or {})}  # st stays the version this turn read (compare-and-set base)
     new["constraints"] = [{**c, "since": c.get("since") or turn} for c in dec.constraints]
     if dec.path == "clarify":
         new["pending"] = {**(out.get("pending") or {}), "turn": turn}
@@ -437,7 +437,7 @@ def _finish(database_id: int, user_id: int | None, question: str, cid: str | Non
         with obs.span("v1:persist", "db"):
             run = _persist_retry(database_id, user_id, run)
             if cid:
-                S.save(cid, new)
+                S.save(cid, new, base=st)  # compare-and-set on the version this turn read
     return run
 
 
@@ -466,7 +466,7 @@ def _finish_sql(database_id: int, user_id: int | None, run: dict[str, Any], pers
         run = _persist(database_id, user_id, run)
         cid = run.get("conversation_id")
         if cid:
-            S.save(cid, {**st, "v": v_before + 1, "pending": None})
+            S.save(cid, {**st, "v": v_before + 1, "pending": None}, base=st)
     return run
 
 
