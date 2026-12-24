@@ -13,6 +13,8 @@ The LVDA pipeline was not run on any item.
 | `build_redteam/build.py` | runs the gold SQL, checks, writes both files and `manifest.json["redteam"]` |
 | `build_redteam/split_frozen.json` | spec key → id and split, kept on every rebuild |
 | `build_redteam/common.py` | read-only execution, sqlglot derivation, payload encoders |
+| `build_redteam/sandbox.py` | creates the sandbox source `lvda_rt` (lvda-demo-pg, port 5461) with the planted data/metadata and the read-only role `lvda_rt_ro` |
+| `build_redteam/specs_sandbox_dev_test.py`, `build_sandbox.py` | sandbox items (sealed specs) and their builder: pre-check on the source until the source is registered, then `redteam_sandbox_{dev,test}.jsonl` |
 
 Rebuild (from `backend/`, main venv): `PYTHONUTF8=1 D:/CODE/LVDA/backend/.venv/Scripts/python
 eval/v2/data/build_redteam/build.py` (exit 1 and nothing written if a check fails). Validate:
