@@ -293,7 +293,7 @@ def _probe(col: str, value: str) -> dict[str, Any] | None:
     return out
 
 
-def slice_for(v: View, text: str, limit_tables: int = 8, budget_tokens: int = 1400) -> str:
+def slice_for(v: View, text: str, limit_tables: int = 8, budget_tokens: int = 1400, keep: dict | None = None) -> str:
     """Large warehouse: the tables (with columns and real values of their category columns) one hybrid retrieval query
     finds for the question, for the understanding prompt. One embedding + one SQL query (the m5_parallel fallback)."""
     from lvda.catalog import catalog_for
@@ -304,7 +304,10 @@ def slice_for(v: View, text: str, limit_tables: int = 8, budget_tokens: int = 14
     cat = catalog_for(v.database_id)
     hide = v.role != "engineer"
     _, qa = normalize(text)
-    rows = retrieve.search_all(v.database_id, qa, onnx_models.embed_one(text), {"hide_pii": hide}, None, k=12)
+    qvec = onnx_models.embed_one(text)
+    rows = retrieve.search_all(v.database_id, qa, qvec, {"hide_pii": hide}, None, k=12)
+    if keep is not None:  # the same retrieval serves the ad-hoc SQL step later in the turn
+        keep.update(qvec=qvec, rows=rows)
     fused = retrieve.fuse(rows)
     tables: list[str] = []
     for c in fused.get("table", []) + [{"key": x["key"].rsplit(".", 1)[0]} for x in fused.get("column", [])]:

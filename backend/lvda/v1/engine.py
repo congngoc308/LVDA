@@ -171,14 +171,19 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
     pii_names = sorted({c.rsplit(".", 1)[-1] for c in guard.protected(database_id)})
     sysp = system_prompt(pii_names)
     extra = None
+    kept: dict[str, Any] = {}
     if not view.tables:  # large warehouse: the tables retrieval finds for this question (active frame included)
         with obs.span("v1:slice", "db"):
             act = S.active(st) or {}
-            extra = {"tables": catalog_view.slice_for(view, " ".join(x for x in (question, act.get("standalone")) if x))}
+            extra = {"tables": catalog_view.slice_for(view, " ".join(x for x in (question, act.get("standalone")) if x),
+                                                      keep=kept)}
     system, user, manifest = context.build_context("understand", system=sysp, catalog=view.text, state=st, question=question,
                                                    today=clock.today(), data_range=clock.data_range(database_id), extra=extra)
     pre = None
-    if view.tables and not st.get("frames"):
+    if kept.get("rows") is not None:
+        pre = Future()
+        pre.set_result((kept["qvec"], kept["rows"]))
+    elif view.tables and not st.get("frames"):
         # first question of a conversation: retrieval for a possible ad-hoc SQL runs while the model reads the question
         pre = paths.prefetch_retrieval({"database_id": database_id, "perm": {"hide_pii": perm_group != "engineer"}}, question)
     rd = _understand(system, user, manifest)
@@ -258,7 +263,8 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
         from lvda.rag.gateway import hedge
 
         with obs.span("v1:adhoc", "step"), hedge(4.0):  # 10 s turn cap: a slow first model is hedged early
-            use_pre = pre if (dec.event.get("relation") in (None, "new") and not ctx.get("basis")) else None
+            use_pre = pre if (kept.get("rows") is not None or (dec.event.get("relation") in (None, "new")
+                                                                and not ctx.get("basis"))) else None
             out = paths.adhoc(ctx, frame, question, reading, mdef, pre=use_pre)
         dec.path = "adhoc"
     return _finish(database_id, user_id, question, cid, request_id, persist, role, st, v_before, u, rd, dec, out, t_all)
