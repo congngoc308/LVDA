@@ -131,6 +131,8 @@ def compile_frame(frame: dict[str, Any], metric: dict[str, Any]) -> dict[str, An
     sql, _ = metric_sql.build(metric, interp, wrong=False, extra_filters=plain)
     q: exp.Select = sqlglot.parse_one(sql, read="postgres")
     tcol = metric_sql._short_time(metric, False, q)
+    if exists:
+        _ensure(q, "o")  # the semi-joins correlate on o.order_id: a metric over reviews joins its order first
     for e in exists:
         q.where(e, dialect="postgres", copy=False)
     measure = q.selects[-1]

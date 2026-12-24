@@ -141,3 +141,22 @@ def test_compiled_sql_joins_the_table_of_its_dimension(mid, dim, n):
     db.run_readonly("EXPLAIN " + sql)  # raises "missing FROM-clause entry" when a dimension's table is not joined
     if dim == "payment_type" and "fct_payments" not in m["canonical_sql"]:
         assert "payment_sequential = 1" in sql  # one payment row per order, as for one period
+
+
+@pytest.mark.parametrize("col,val", [("mart.fct_payments.payment_type", "boleto"), ("mart.fct_order_items.category", "toys"),
+                                     ("mart.dim_sellers.state", "SP")])
+def test_filter_on_another_table_of_the_order_compiles_for_a_review_metric(col, val):
+    """"điểm đánh giá trung bình của đơn trả bằng boleto": the semi-join correlates on the order, which a metric over reviews
+    reads only when it is joined."""
+    from lvda import db
+    from lvda.metrics import list_metrics
+    from lvda.v1 import clock
+    from lvda.v1 import compile as C
+
+    m = {x["id"]: x for x in list_metrics(DB)}["avg_review_score"]
+    frame = {"periods": [clock.resolve({"kind": "absolute", "year": 2018}, DB)["period"]],
+             "filters": [{"col": col, "op": "=", "vals": [val]}]}
+    assert C.supports(frame, m)[0]
+    c = C.compile_frame(frame, m)
+    assert c["exists"]
+    db.run_readonly("EXPLAIN " + c["sql"])
