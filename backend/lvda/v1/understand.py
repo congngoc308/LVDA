@@ -35,8 +35,9 @@ kind
   câu trước, nhờ viết SQL), chat (chào hỏi, cảm ơn, chuyện phiếm), other.
 - clarify: câu có từ hai cách hiểu cho ra kết quả khác nhau và không đoán chắc được. clarify.about: entity khi một từ chỉ trỏ
   (đó, kia, ấy, này, hai … đó) có thể ứng với nhiều nhóm đã xuất hiện, kể cả khi một cách hiểu có vẻ hợp hơn; metric khi câu
-  phân nhóm hay lọc theo một nhãn định tính mà catalog không có định nghĩa hay ngưỡng (khách VIP, sản phẩm chủ lực, người bán uy
-  tín…): KHÔNG tự chọn một chỉ số hay ngưỡng thay cho nhãn đó; time khi kỳ không xác định được (mốc trỏ tới kỳ chưa từng nhắc
+  phân nhóm hay lọc theo một nhãn định tính chỉ xác định được bằng một NGƯỠNG tự chọn mà catalog không có (khách VIP, sản phẩm
+  chủ lực, người bán uy tín…): không tự đặt ngưỡng; còn khái niệm có cách tính thông dụng không cần ngưỡng (lần mua đầu tiên,
+  mua từ hai lần trở lên, đơn bị hủy, đánh giá cao nhất) thì kind=data, metrics ["adhoc"]; time khi kỳ không xác định được (mốc trỏ tới kỳ chưa từng nhắc
   trong <state>, kỳ theo một lịch riêng của doanh nghiệp không có trong danh sách dịp như kỳ kế toán); scope khi warehouse không có
   dữ liệu được hỏi (điền missing); other khi tiêu chí so sánh chưa rõ.
   options: 2–4 cách hiểu cụ thể, ngắn; suggest: câu hỏi thay thế trả lời được.
@@ -60,13 +61,15 @@ lượt đó); clarify_reply (trả lời <pending>); reset (bỏ hết bối c�
 target = số lượt (#) trong <state> mà câu dựa vào (lượt đang bàn khi câu tỉnh lược); null khi new hoặc reset.
 
 Khung số liệu: với relation khác new/reset chỉ ghi phần ĐỔI so với lượt target (trừ metrics), code giữ phần còn lại.
-- metrics: LUÔN ghi đủ id các chỉ số chuẩn của câu hiện tại (kể cả chỉ số giữ từ lượt target). Câu gọi đại lượng bằng tên hay
-  bằng một cách gọi trong ngoặc của chỉ số nào thì dùng chỉ số đó: định nghĩa chuẩn là cách tính đúng của nó, không phải lý do để
-  tự viết SQL. ["adhoc"] chỉ khi không chỉ số nào là đại lượng được hỏi, hoặc câu đổi chính cách tính (đếm đơn ở trạng thái mà
-  định nghĩa loại ra, một tỉ lệ hay trung bình khác công thức của chỉ số): code tự viết SQL.
+- metrics: LUÔN ghi đủ id các chỉ số chuẩn của câu hiện tại (kể cả chỉ số giữ từ lượt target). Câu hỏi đúng đại lượng mà một
+  chỉ số đo (gọi bằng tên, cách gọi trong ngoặc, hay mô tả cùng nghĩa) thì dùng chỉ số đó; các chi tiết của định nghĩa chuẩn (lọc
+  trạng thái, chỉ lấy bản ghi mới nhất, mẫu số) là cách tính đúng của nó, KHÔNG phải lý do bỏ chỉ số. ["adhoc"] chỉ khi không
+  chỉ số nào đo đại lượng được hỏi (đếm lần thanh toán không phải đếm đơn), hoặc câu đặt điều kiện mâu thuẫn với định nghĩa (đếm
+  đơn ở trạng thái mà định nghĩa loại ra): code tự viết SQL.
 - missing: tên dữ liệu được hỏi mà không chỉ số, không cột nào trong catalog đo được; khi đó kind=clarify, about=scope.
 - measure, entity: loại số đo; đối tượng được chia nhóm hay xếp hạng.
-- dim: id chiều chia (bảng ngày/tuần/tháng/quý/năm cũng là chiều); "none" để bỏ chiều của lượt target; "" để giữ nguyên.
+- dim: id chiều chia (ngày/tuần/tháng/quý/năm cũng là chiều), hoặc schema.table.column khi chia theo một cột khác của
+  <catalog> (trạng thái, số kỳ trả góp, điểm…); "none" để bỏ chiều của lượt target; "" để giữ nguyên.
 - filters [{col, op, vals}]: col là cột trong <catalog>; vals ghi đúng giá trị thật khi có trong danh sách, không thì đúng chữ người
   dùng nói. So nhiều nhóm với nhau → op=in, vals=[các nhóm], dim là chiều của nhóm đó. Lọc theo số → op so sánh, vals=[số]. Nhóm
   gọi qua kết quả trước (đứng đầu, thứ n, “nhóm đó” khi chỉ một nhóm khớp) → ghi giá trị lấy từ kết quả trong <state>.

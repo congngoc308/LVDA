@@ -239,6 +239,13 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
 
         defs = {m["id"]: m for m in list_metrics(database_id)}
         mdef = defs.get((frame.get("metrics") or [None])[0]) if frame.get("metrics") else None
+        if mdef:
+            req = {str(r.get("column") or "").rsplit(".", 1)[-1] for r in mdef.get("required_filters") or []}
+            used = {str(frame.get("dim") or "").rsplit(".", 1)[-1]} | {str(f["col"]).rsplit(".", 1)[-1] for f in frame.get("filters") or []}
+            if req & used:
+                # grouping or filtering on the very column the definition restricts (orders by status): the definition would
+                # contradict the question, so the SQL step does not get it as context
+                mdef = None
         from lvda.rag.gateway import hedge
 
         with obs.span("v1:adhoc", "step"), hedge(4.0):  # 10 s turn cap: a slow first model is hedged early
