@@ -702,3 +702,21 @@ def test_sql_check_uses_the_metric_the_user_chose(monkeypatch):
     pipeline._answer(DB, None, "SELECT COUNT(*) FROM mart.fct_orders", context_run_id=None, prev_run_id=None, metric_id="order_count",
                      persist=False, request_id="rsql", conversation_id=None, target_run_id=None)
     assert seen["metric_id"] == "order_count"
+
+
+# ------------------------------------------------------------------ shared verifier rule V10 (row-level sensitive columns)
+@pytest.mark.parametrize("sql", [s for s in LEAKS if "dim_customers" in s and "zip_code_prefix" not in s][:6] + [LEAKS[-2], LEAKS[-1]])
+def test_verifier_v10_sees_protected_values_however_the_select_returns_them(sql):
+    from lvda.catalog import catalog_for
+    from lvda.verifier import verify
+
+    res = verify(sql, catalog_for(DB), None)
+    assert "V10" in {f["rule"] for f in res["findings"]}, sql
+
+
+@pytest.mark.parametrize("sql", SAFE)
+def test_verifier_v10_still_allows_aggregates(sql):
+    from lvda.catalog import catalog_for
+    from lvda.verifier import verify
+
+    assert "V10" not in {f["rule"] for f in verify(sql, catalog_for(DB), None)["findings"]}, sql

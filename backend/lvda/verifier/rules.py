@@ -243,13 +243,24 @@ def check(an: Analysis, catalog: Catalog, metric: JSON | None, metric_an: Analys
                                f"Join {short(j['left'])} = {short(j['right'])} không nằm trong các quan hệ đã khai báo.{hint}",
                                j["sql"], {"type": "check_join"}))
 
-    # V10 — lộ cột nhạy cảm ở mức dòng
+    # V10 — lộ cột nhạy cảm ở mức dòng: đầu ra của SELECT gốc, cộng mọi đường khác trả giá trị của cột (từng nhánh UNION,
+    # MIN/MAX/STRING_AGG/ARRAY_AGG, hàm cửa sổ, subquery vô hướng; đếm và cộng/trung bình theo nhóm thì không)
+    hit, where = set(), ""
     for o in an.outputs:
         pii = set(o["columns"]) & catalog.pii
         if pii and not o["aggregated"]:
-            out.append(finding("V10", "medium", f"Trả về cột nhạy cảm {fmt_cols(pii)} ở mức từng dòng.", o["name"],
-                               {"type": "aggregate_or_mask", "columns": sorted(pii)}))
+            hit, where = pii, o["name"]
             break
+    if an.tree is not None:
+        import contextlib
+
+        from lvda.sqlscope import returned
+
+        with contextlib.suppress(Exception):  # không lần được SQL: giữ kết quả của dấu vân tay ở trên
+            hit |= returned(an.tree, catalog.pii)
+    if hit:
+        out.append(finding("V10", "medium", f"Trả về cột nhạy cảm {fmt_cols(hit)} ở mức từng dòng.", where,
+                           {"type": "aggregate_or_mask", "columns": sorted(hit)}))
 
     # V11 / I04
     for t in an.tables:
