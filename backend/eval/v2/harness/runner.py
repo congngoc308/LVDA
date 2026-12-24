@@ -43,7 +43,7 @@ def validate_files(files: list[str], allow_sealed: bool, catalog_db: int | None 
         except PermissionError as e:
             print(f"SKIP {f}: {e}")
             continue
-        issues += schema.validate(items, sch, Path(f).name)
+        issues += schema.validate(items, sch, Path(f).name, allowed_db=schema.allowed_db_ids(live=bool(catalog_db or live)))
         issues += schema.check_manifest(Path(f))
         if live:
             issues += live_check(items)

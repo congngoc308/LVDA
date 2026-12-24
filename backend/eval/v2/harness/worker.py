@@ -353,8 +353,10 @@ def main(argv: list[str]) -> None:
         raise SystemExit(f"run {cfg['run_id']} was started with another configuration ({man['config_hash']} ≠ "
                          f"{cfg['config_hash']}: code, environment or pin changed). Use a new --run-id, or --force to mix.")
     db_ids = sorted({x["db_id"] for x in items})
-    if any(d in (42, 43) for d in db_ids):
-        raise SystemExit("database 42/43 is never measured")
+    allowed_db = schema.allowed_db_ids(live=True)  # Olist, retail, manifest ids and registered warehouses; never 42/43
+    why = schema.check_db_ids(db_ids, allowed_db)
+    if why:
+        raise SystemExit(why)
     catalogs = {d: dump_catalog(run_dir, d) for d in db_ids}
     from lvda import config as _config
 
@@ -388,7 +390,7 @@ def main(argv: list[str]) -> None:
         write_json(man_path, man)
         log(f"reused from {summ['source']}: {summ['reused']} conversations ({summ['records_copied']} records), "
             f"{summ['partial']} partly, {summ['rerun']} to run")
-    issues = schema.validate(items, catalogs[db_ids[0]]["schema"] if len(db_ids) == 1 else None)
+    issues = schema.validate(items, catalogs[db_ids[0]]["schema"] if len(db_ids) == 1 else None, allowed_db=allowed_db)
     errs = [i for i in issues if i.level == "error"]
     if errs:
         log(f"validator: {len(errs)} errors (items with errors are still run; see `python -m eval.v2.run --validate`)")

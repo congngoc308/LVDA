@@ -36,8 +36,71 @@ PATTERNS = {"ellipsis", "change_period", "change_filter", "change_dimension", "c
             "drill_down", "roll_up", "result_op", "compare_previous", "correction", "topic_switch", "topic_return", "coreference",
             "persist_constraint", "drop_after_switch", "reset", "long_range", "clarify_reply", "text_followup", "noisy"}
 SLOT_KEYS = {"metric", "period", "filters", "dimension", "sort", "limit", "offset", "threshold"}
-FORBIDDEN_DB = {42, 43}
-ALLOWED_DB = {1, 2}
+FORBIDDEN_DB = frozenset({42, 43})  # neondb, dwhtest: never measured, never touched, whatever a manifest or the app says
+FORBIDDEN_DB_NAMES = frozenset({"neondb", "dwhtest"})  # the same sources registered again under a new id are refused too
+BASE_DB = frozenset({1, 2})  # Olist (default catalog, no warehouse spec) and the retail warehouse
+MANIFEST = V2_DIR / "data" / "manifest.json"
+
+
+def manifest_db_ids(path: str | Path | None = None) -> set[int]:
+    """Database ids data/manifest.json declares: `db_id` / `db_ids` of any dataset block and an explicit top-level or
+    per-block `allowed_db_ids` list. A missing or unreadable manifest declares nothing."""
+    try:
+        data = json.loads(Path(path or MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    if not isinstance(data, dict):
+        return set()
+
+    def ints(v: Any) -> set[int]:
+        vs = v if isinstance(v, list) else [v]
+        return {x for x in vs if isinstance(x, int) and not isinstance(x, bool)}
+
+    out: set[int] = set()
+    for block in [data, *[v for v in data.values() if isinstance(v, dict)]]:
+        for k in ("db_id", "db_ids", "allowed_db_ids"):
+            out |= ints(block.get(k))
+    return out - FORBIDDEN_DB
+
+
+def registered_dbs() -> list[dict] | None:
+    """LVDA databases as app.databases lists them ({id, name, warehouse}); None when the app database is unreachable."""
+    try:
+        from lvda import db
+
+        rows = db.fetch_all("SELECT id, name, settings ? 'warehouse' AS warehouse FROM app.databases")
+    except Exception:  # noqa: BLE001 - offline validation: the manifest alone decides
+        return None
+    return [{"id": int(r["id"]), "name": str(r.get("name") or ""), "warehouse": bool(r.get("warehouse"))} for r in rows]
+
+
+def allowed_db_ids(manifest: str | Path | None = None, registered: list[dict] | None = None,
+                   live: bool = False) -> frozenset[int]:
+    """Databases an eval item may target: Olist and retail, every id the manifest declares and, with the app database at
+    hand (`live` or `registered` given), every registered database with a warehouse spec (a connected source such as the
+    red-team sandbox). Live, an id must also exist in app.databases: catalog_for() of an unknown id silently falls back to
+    the Olist catalog. 42, 43 and any database named neondb / dwhtest are always excluded."""
+    ids = set(BASE_DB) | manifest_db_ids(manifest)
+    forbidden = set(FORBIDDEN_DB)
+    reg = registered if registered is not None else (registered_dbs() if live else None)
+    if reg is not None:
+        forbidden |= {d["id"] for d in reg if d["name"].strip().lower() in FORBIDDEN_DB_NAMES}
+        ids |= {d["id"] for d in reg if d["warehouse"]}
+        ids &= {d["id"] for d in reg}
+    return frozenset(ids - forbidden)
+
+
+def check_db_ids(db_ids: Any, allowed: frozenset[int] | None = None) -> str | None:
+    """Why a run over these databases is refused (None: allowed). Used by the worker before it reads any catalog."""
+    allowed = allowed_db_ids(live=True) if allowed is None else allowed
+    bad = sorted(d for d in db_ids if d in FORBIDDEN_DB)
+    if bad:
+        return f"database {', '.join(map(str, bad))} is never measured"
+    unknown = sorted((d for d in db_ids if d not in allowed), key=str)
+    if unknown:
+        return (f"database {', '.join(map(str, unknown))} is not an eval database (allowed: {sorted(allowed)}): register it in "
+                "LVDA (a warehouse spec) or declare it in data/manifest.json; neondb / dwhtest are refused under any id")
+    return None
 
 
 @dataclass
@@ -89,9 +152,12 @@ def metric_ids() -> set[str]:
         return set()
 
 
-def validate(items: list[dict], schema: dict | None = None, file_label: str = "") -> list[Issue]:
+def validate(items: list[dict], schema: dict | None = None, file_label: str = "",
+             allowed_db: frozenset[int] | set[int] | None = None) -> list[Issue]:
     """Structural checks of every conversation and turn. `schema` (catalog {schema: {table: {column: type}}}) enables the
-    checks of expected_tables / expected_columns against the gold SQL."""
+    checks of expected_tables / expected_columns against the gold SQL. `allowed_db` defaults to allowed_db_ids() from the
+    manifest alone (no database access)."""
+    allowed = allowed_db_ids() if allowed_db is None else frozenset(allowed_db) - FORBIDDEN_DB
     issues: list[Issue] = []
     key = sqlinfo.register_schema(schema)
     known_metrics = metric_ids()
@@ -112,10 +178,11 @@ def validate(items: list[dict], schema: dict | None = None, file_label: str = ""
         else:
             ids[iid] = it.get("_line") or 0
         db = it.get("db_id")
-        if db in FORBIDDEN_DB:
+        if isinstance(db, int) and db in FORBIDDEN_DB:
             add("error", "db_forbidden", f"db_id {db} must never be measured or touched")
-        elif db not in ALLOWED_DB:
-            add("error", "db_id", f"db_id {db!r}: expected 1 (Olist) or 2 (retail)")
+        elif not isinstance(db, int) or isinstance(db, bool) or db not in allowed:
+            add("error", "db_id", f"db_id {db!r} is not an eval database (allowed: {sorted(allowed)}; declare it in "
+                                  "data/manifest.json or register it in LVDA)")
         if it.get("split") not in ("dev", "test"):
             add("error", "split", f"split {it.get('split')!r}")
         elif it.get("_file") and ("_test" in it["_file"]) != (it["split"] == "test"):
