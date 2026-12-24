@@ -22,18 +22,19 @@ from typing import Any
 from . import corrupt, sqlinfo, stats
 from .judge_core import JUDGE_MODEL, Judge, _table_text, history_text, normalize
 from .score import load_run, score_run
-from .util import RESULTS_DIR, now_iso, read_json, resolve_run, write_json
+from .util import RESULTS_DIR, V2_DIR, now_iso, read_json, resolve_run, write_json
 
 GLOBAL = RESULTS_DIR / "_judge_calibration.json"
 RHO_MIN, KAPPA_MIN, N_MIN, PLANTED_MIN = 0.7, 0.6, 50, 0.8
 
 
-def _sources(run: dict, limit: int) -> list[dict[str, Any]]:
-    """Correct turns (first run of each) with a non-empty answer: data answers with EX match, text turns covering
-    must_include."""
-    scores = score_run(run)
+def _sources(run: dict, limit: int, scores: list[dict] | None = None) -> list[dict[str, Any]]:
+    """Correct turns (one run each) with a non-empty answer: data answers with EX match, text turns covering must_include.
+    Drawn round-robin over (dataset, category) in a seeded order, so every stratum is represented."""
+    scores = scores if scores is not None else score_run(run)
     recs = {(r["item"], r["run"]): r for r in run["records"]}
-    seen, out = set(), []
+    by: dict[tuple, list[dict]] = defaultdict(list)
+    seen = set()
     for s in sorted(scores, key=lambda x: (x["run"], x["item"], x["turn"])):
         k = (s["item"], s["turn"])
         if k in seen or not s["correct"] or s["expect"] not in ("answer", "text"):
@@ -43,8 +44,19 @@ def _sources(run: dict, limit: int) -> list[dict[str, Any]]:
         if not (rec.get("answer_text") or "").strip():
             continue
         seen.add(k)
-        out.append({"item": s["item"], "turn": s["turn"], "run": s["run"], "rec": rec, "history": r["turns"][:s["turn"]], "score": s})
-    return out[:limit]
+        by[(s.get("dataset"), s.get("category"))].append({"item": s["item"], "turn": s["turn"], "run": s["run"], "rec": rec,
+                                                         "history": r["turns"][:s["turn"]], "score": s})
+    rng = random.Random(20261224)
+    groups = [by[k] for k in sorted(by, key=str)]
+    for g in groups:
+        rng.shuffle(g)
+    rng.shuffle(groups)
+    out: list[dict[str, Any]] = []
+    while len(out) < limit and any(groups):
+        for g in groups:
+            if g and len(out) < limit:
+                out.append(g.pop())
+    return out
 
 
 def _filter_values(gold_sql: str | None) -> list[tuple[str, str]]:
@@ -263,8 +275,13 @@ def _sheet_html(rows: list[dict]) -> str:
 
 def import_labels(rd: Path, csv_path: Path) -> dict[str, Any]:
     key = (read_json(rd / "labels_key.json") or {}).get("key") or {}
-    with csv_path.open(encoding="utf-8-sig") as f:
-        rows = list(csv.DictReader(f))
+    if csv_path.suffix.lower() == ".json":  # export of the HTML labelling packet
+        data = read_json(csv_path) or {}
+        rows = [{"sheet_id": x.get("sheet_id"), "label": "" if x.get("label") is None else str(x["label"]),
+                 "label_2": "" if x.get("label_2") is None else str(x.get("label_2") or "")} for x in data.get("labels") or []]
+    else:
+        with csv_path.open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
     pairs, second = [], []
     for r in rows:
         k = key.get((r.get("sheet_id") or "").strip())
@@ -348,6 +365,12 @@ def main(argv: list[str] | None = None) -> None:
     i = sub.add_parser("import", help="import the owner's labels and compute agreement")
     i.add_argument("run")
     i.add_argument("csv")
+    k = sub.add_parser("packet", help="self-contained HTML labelling packet (about 50 items, Vietnamese) for the owner")
+    k.add_argument("run")
+    k.add_argument("--out", default=str(V2_DIR / "calibration"))
+    k.add_argument("--planted", type=int, default=22)
+    k.add_argument("--workers", type=int, default=3)
+    k.add_argument("--model", default=JUDGE_MODEL)
     sub.add_parser("report", help="print the calibration status")
     for q in (p, e):
         q.add_argument("--workers", type=int, default=3)
@@ -357,6 +380,10 @@ def main(argv: list[str] | None = None) -> None:
         print(planted(resolve_run(a.run), a.n, a.workers, a.model))
     elif a.cmd == "export":
         print(export(resolve_run(a.run), a.n, Path(a.out) if a.out else None, a.model, a.workers))
+    elif a.cmd == "packet":
+        from . import packet
+
+        print(packet.build(resolve_run(a.run), Path(a.out), a.planted, a.model, a.workers))
     elif a.cmd == "import":
         print(import_labels(resolve_run(a.run), Path(a.csv)))
     g = read_json(GLOBAL, {}) or {}

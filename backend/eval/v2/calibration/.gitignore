@@ -1,0 +1,3 @@
+# labelling packets and labels are generated per run (python -m eval.v2.calibrate packet <run>); not committed
+*
+!.gitignore
