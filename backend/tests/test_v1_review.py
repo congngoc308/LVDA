@@ -598,3 +598,35 @@ def test_adhoc_generation_retry_does_not_lift_the_rests_of_other_conversations()
     from lvda.v1 import paths
 
     assert "release_short" not in inspect.getsource(paths.adhoc)
+
+
+# ------------------------------------------------------------------ several periods with a finer time grain
+def test_monthly_values_of_two_years_keep_the_months(view=None):
+    """"doanh thu từng tháng năm 2017 và 2018": two periods with dim=month is a monthly series in each year, not two totals."""
+    from lvda import db
+    from lvda.metrics import list_metrics
+    from lvda.v1 import catalog_view, clock, compose, resolve
+    from lvda.v1 import compile as C
+    from lvda.v1 import state as S
+    from lvda.v1.schema import Understanding
+
+    v = catalog_view.view(DB, "viewer")
+    u = Understanding.model_validate({"metrics": ["gmv"], "dim": "month", "shape": "trend",
+                                      "periods": [{"kind": "absolute", "year": 2017}, {"kind": "absolute", "year": 2018}]})
+    d = resolve.decide(u, S.empty(), v, DB, "viewer")
+    assert d.path == "metric" and d.frame["dim"] == "month"
+    m = {x["id"]: x for x in list_metrics(DB)}["gmv"]
+    c = C.compile_frame(d.frame, m)
+    res = db.run_readonly(c["sql"])
+    one = db.run_readonly(C.compile_frame({"periods": [clock.resolve({"kind": "absolute", "year": 2018}, DB)["period"]],
+                                           "dim": "month"}, m)["sql"])
+    by_month = {r[0]: r[-1] for r in one["rows"]}
+    mi, gi = res["columns"].index("month"), res["columns"].index(c["grain_key"])
+    got = {r[mi]: r[-1] for r in res["rows"] if str(r[gi]).startswith("2018")}
+    assert got == by_month and len(res["rows"]) > 2
+    text = compose.answer(m, {**d.frame, "_grain_key": c["grain_key"]}, res)["text"]
+    assert "năm 2017" in text and "tháng 1/2018" in text
+    # a coarser or equal grain still compares the periods themselves
+    u2 = Understanding.model_validate({"metrics": ["gmv"], "dim": "year", "shape": "compare",
+                                       "periods": [{"kind": "absolute", "year": 2017}, {"kind": "absolute", "year": 2018}]})
+    assert resolve.decide(u2, S.empty(), v, DB, "viewer").frame["dim"] is None

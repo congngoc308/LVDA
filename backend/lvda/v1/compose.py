@@ -96,6 +96,13 @@ def answer(metric: dict[str, Any], frame: dict[str, Any], result: dict[str, Any]
                 numbers += [fv(abs(d)).split(" ")[0].rstrip("%"), (pc or "").strip("+−%")]
             return {"text": text, "headline": fv(seq[-1][mi]), "columns": columns, "numbers": numbers}
         oi = other[0]
+        if cols[oi] in TIME_LABEL:  # a series inside each period: "năm 2017: tháng 1/2017 …; năm 2018: …"
+            per: dict[Any, list] = {}
+            for r in rows:
+                per.setdefault(r[gi], []).append(r)
+            parts = [f"{plab(k)}: " + ", ".join(f"{key_label(r[oi], cols[oi])} {fv(r[mi])}" for r in sorted(rs, key=lambda r: str(r[oi])))
+                     for k, rs in sorted(per.items(), key=lambda kv: str(kv[0]))]
+            return {"text": f"{name} theo {dim_label(cols[oi])}: " + "; ".join(parts) + ".", "headline": None, "columns": columns}
         groups: dict[Any, list] = {}
         for r in rows:
             groups.setdefault(r[oi], []).append(r)

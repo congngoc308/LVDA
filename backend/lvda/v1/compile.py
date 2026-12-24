@@ -26,6 +26,7 @@ from lvda.agent import metric_sql
 from lvda.rag.m2_m3 import FILTER_ALLOWLIST
 
 TIME = ("day", "week", "month", "quarter", "year")
+UNIT_DAYS = {"day": 1, "week": 7, "month": 28, "quarter": 89, "year": 365}
 EXTRA_DIM = {"customer_city": ("o", "o.customer_city")}
 # filter column → (table, alias inside the metric query, column, join key to the order)
 CHILD = {
@@ -79,6 +80,14 @@ def supports(frame: dict[str, Any], metric: dict[str, Any]) -> tuple[bool, str |
         # one CASE over the periods puts every row of the inner period in the outer one (tháng 3 vs quý 1)
         return False, "các kỳ so sánh lồng nhau cần SQL riêng"
     return True, None
+
+
+def finer(dim: str | None, periods: list[dict[str, Any]]) -> bool:
+    """A time grain that splits every period into several groups (months inside years, days inside a holiday week)."""
+    if dim not in UNIT_DAYS or not periods:
+        return False
+    return all((date.fromisoformat(str(p["end"])[:10]) - date.fromisoformat(str(p["start"])[:10])).days >= 2 * UNIT_DAYS[dim]
+               for p in periods)
 
 
 def _base_aliases(metric: dict[str, Any]) -> set[str]:
@@ -154,12 +163,18 @@ def compile_frame(frame: dict[str, Any], metric: dict[str, Any]) -> dict[str, An
         case = "CASE " + " ".join(f"WHEN {tcol} >= {_q(p['start'])} AND {tcol} < {_q(p['end'])} THEN CAST({_q(p['start'])} AS DATE)"
                                   for p in periods) + " END"
         _add_dim(q, f"{case} AS {grain_key}", case)
-        if dim and dim not in TIME and (dim in metric_sql.DIM_EXPR or dim in EXTRA_DIM):
+        series = dim in TIME and finer(dim, periods)  # "từng tháng năm 2017 và 2018": a series inside each period
+        if series:
+            expr = f"CAST({tcol} AS DATE)" if dim == "day" else f"CAST(DATE_TRUNC('{dim}', {tcol}) AS DATE)"
+            _add_dim(q, f"{expr} AS {dim}", expr, first=False)
+        elif dim and dim not in TIME and (dim in metric_sql.DIM_EXPR or dim in EXTRA_DIM):
             alias, alias_expr = metric_sql.DIM_EXPR.get(dim) or EXTRA_DIM[dim]
             _ensure(q, alias)  # build only joins the table of a dimension it groups by itself (one period)
             _add_dim(q, f"{alias_expr} AS {dim}", alias_expr, first=True)
         q.set("order", None)
         q.order_by(grain_key, dialect="postgres", copy=False)
+        if series:
+            q.order_by(dim, dialect="postgres", copy=False)
     elif dim in TIME and dim != "month":
         expr = f"CAST({tcol} AS DATE)" if dim == "day" else f"CAST(DATE_TRUNC('{dim}', {tcol}) AS DATE)"
         _add_dim(q, f"{expr} AS {dim}", expr)

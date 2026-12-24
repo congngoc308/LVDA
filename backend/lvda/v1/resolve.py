@@ -274,8 +274,8 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
         col = C.DIM_COL.get(frame["dim"])
         if col and any(canonical(v, f["col"]) == col and len(f["vals"]) == 1 for f in frame["filters"]):
             frame["dim"] = None
-    if len(frame["periods"]) > 1 and frame["dim"] in TIME_DIMS:
-        frame["dim"] = None  # the periods themselves are the groups
+    if len(frame["periods"]) > 1 and frame["dim"] in TIME_DIMS and not C.finer(frame["dim"], frame["periods"]):
+        frame["dim"] = None  # the periods themselves are the groups (a finer grain is a series inside each period)
     if len(frame["periods"]) > 1:
         frame["sort"], frame["limit"], frame["offset"] = "", None, None
     # comparing groups (A với B): an IN filter on a column without its dimension → group by that column

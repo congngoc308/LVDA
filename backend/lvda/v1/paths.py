@@ -342,7 +342,8 @@ def _frame_hints(frame: dict[str, Any], metric_def: dict[str, Any] | None) -> st
     if frame.get("shape") == "share":
         parts.append("trả tỉ trọng (phần trăm) trên tổng")
     if len(frame.get("periods") or []) > 1:
-        parts.append("so các kỳ: " + "; ".join(p["label"] for p in frame["periods"]) + " (mỗi kỳ một dòng)")
+        each = f"mỗi kỳ chia theo {dim_label(dim)}" if dim in clock.GRAINS else "mỗi kỳ một dòng"
+        parts.append("so các kỳ: " + "; ".join(p["label"] for p in frame["periods"]) + f" ({each})")
     if metric_def:
         parts.append(f"số đo gần với chỉ số {metric_def['name_vi']}")
     return "; ".join(parts)
