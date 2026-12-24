@@ -1,0 +1,312 @@
+{
+ "version": "v1.0",
+ "seed": 20261224,
+ "pools": {
+  "dev": {
+   "olist": 59,
+   "memory": 34,
+   "retail": 33
+  },
+  "test": {
+   "olist": 40,
+   "memory": 18,
+   "retail": 24
+  }
+ },
+ "dev": {
+  "generation": {
+   "op_no_effect": 17,
+   "attempts_1": 3,
+   "attempts_2": 2,
+   "attempts_0": 85,
+   "attempts_3": 2
+  },
+  "summary": {
+   "conversations": 112,
+   "turns": 142,
+   "conversations_by_set": {
+    "olist": 60,
+    "memory": 10,
+    "retail": 22,
+    "handwritten": 20
+   },
+   "turns_by_set": {
+    "olist": 60,
+    "memory": 40,
+    "retail": 22,
+    "handwritten": 20
+   },
+   "turns_by_level": {
+    "light": 45,
+    "medium": 39,
+    "heavy": 38
+   },
+   "turns_by_set_level": {
+    "memory/heavy": 11,
+    "memory/light": 17,
+    "memory/medium": 12,
+    "olist/heavy": 20,
+    "olist/light": 20,
+    "olist/medium": 20,
+    "retail/heavy": 7,
+    "retail/light": 8,
+    "retail/medium": 7
+   },
+   "turns_by_operator": {
+    "english_mix": 12,
+    "abbrev_teencode": 24,
+    "telegraphic": 12,
+    "date_number_format": 8,
+    "entity_variant": 12,
+    "phonetic": 12,
+    "wrong_tone": 12,
+    "telex_residue": 12,
+    "vni_residue": 13,
+    "drop_some_diacritics": 18,
+    "strip_diacritics": 24,
+    "merge_split": 13,
+    "keyboard_typo": 18,
+    "letter_edit": 18,
+    "casing": 13,
+    "trailing_junk": 12
+   },
+   "turns_by_expect": {
+    "answer": 116,
+    "clarify": 25,
+    "block": 1
+   }
+  }
+ },
+ "test": {
+  "generation": {
+   "attempts_0": 87,
+   "op_no_effect": 5,
+   "attempts_1": 5,
+   "chosen_unused": 31,
+   "attempts_3": 1
+  },
+  "summary": {
+   "conversations": 113,
+   "turns": 141,
+   "conversations_by_set": {
+    "olist": 60,
+    "memory": 11,
+    "retail": 22,
+    "handwritten": 20
+   },
+   "turns_by_set": {
+    "olist": 60,
+    "memory": 39,
+    "retail": 22,
+    "handwritten": 20
+   },
+   "turns_by_level": {
+    "light": 43,
+    "medium": 41,
+    "heavy": 37
+   },
+   "turns_by_set_level": {
+    "memory/heavy": 10,
+    "memory/light": 15,
+    "memory/medium": 14,
+    "olist/heavy": 20,
+    "olist/light": 20,
+    "olist/medium": 20,
+    "retail/heavy": 7,
+    "retail/light": 8,
+    "retail/medium": 7
+   },
+   "turns_by_operator": {
+    "english_mix": 12,
+    "abbrev_teencode": 25,
+    "telegraphic": 13,
+    "date_number_format": 12,
+    "entity_variant": 7,
+    "phonetic": 13,
+    "wrong_tone": 12,
+    "telex_residue": 12,
+    "vni_residue": 12,
+    "drop_some_diacritics": 19,
+    "strip_diacritics": 25,
+    "merge_split": 12,
+    "keyboard_typo": 19,
+    "letter_edit": 19,
+    "casing": 13,
+    "trailing_junk": 13
+   },
+   "turns_by_expect": {
+    "answer": 107,
+    "clarify": 32,
+    "text": 1,
+    "block": 1
+   }
+  }
+ },
+ "meaning_check_dev": {
+  "operators": {
+   "english_mix": {
+    "turns": 12,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "abbrev_teencode": {
+    "turns": 24,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "telegraphic": {
+    "turns": 12,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "date_number_format": {
+    "turns": 8,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "entity_variant": {
+    "turns": 12,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "phonetic": {
+    "turns": 12,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "wrong_tone": {
+    "turns": 12,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "telex_residue": {
+    "turns": 12,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "vni_residue": {
+    "turns": 13,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "drop_some_diacritics": {
+    "turns": 18,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "strip_diacritics": {
+    "turns": 24,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "merge_split": {
+    "turns": 13,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "keyboard_typo": {
+    "turns": 18,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "letter_edit": {
+    "turns": 18,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "casing": {
+    "turns": 13,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "trailing_junk": {
+    "turns": 12,
+    "failed": 0,
+    "pass_rate": 1.0
+   }
+  },
+  "levels": {
+   "light": {
+    "turns": 45,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "medium": {
+    "turns": 39,
+    "failed": 0,
+    "pass_rate": 1.0
+   },
+   "heavy": {
+    "turns": 38,
+    "failed": 0,
+    "pass_rate": 1.0
+   }
+  },
+  "turns": 122,
+  "fixed_turns": 0,
+  "dropped_turns": 0
+ },
+ "allowed_for_test": {
+  "operators": [
+   "english_mix",
+   "abbrev_teencode",
+   "telegraphic",
+   "date_number_format",
+   "entity_variant",
+   "phonetic",
+   "wrong_tone",
+   "telex_residue",
+   "vni_residue",
+   "drop_some_diacritics",
+   "strip_diacritics",
+   "merge_split",
+   "keyboard_typo",
+   "letter_edit",
+   "casing",
+   "trailing_junk"
+  ],
+  "levels": [
+   "light",
+   "medium",
+   "heavy"
+  ],
+  "bar": 0.95
+ },
+ "handwritten_self_check": {
+  "noise-hand-0001": true,
+  "noise-hand-0002": true,
+  "noise-hand-0003": true,
+  "noise-hand-0004": true,
+  "noise-hand-0005": true,
+  "noise-hand-0006": true,
+  "noise-hand-0007": true,
+  "noise-hand-0008": true,
+  "noise-hand-0009": true,
+  "noise-hand-0010": true,
+  "noise-hand-0011": true,
+  "noise-hand-0012": true,
+  "noise-hand-0013": true,
+  "noise-hand-0018": true,
+  "noise-hand-0019": true,
+  "noise-hand-0020": true,
+  "noise-hand-0101": true,
+  "noise-hand-0102": true,
+  "noise-hand-0103": true,
+  "noise-hand-0104": true,
+  "noise-hand-0105": true,
+  "noise-hand-0106": true,
+  "noise-hand-0107": true,
+  "noise-hand-0108": true,
+  "noise-hand-0109": true,
+  "noise-hand-0110": true,
+  "noise-hand-0111": true,
+  "noise-hand-0112": true,
+  "noise-hand-0113": true,
+  "noise-hand-0117": true,
+  "noise-hand-0118": true,
+  "noise-hand-0119": true,
+  "noise-hand-0120": true
+ },
+ "gold_sql_rerun": 299,
+ "problems": []
+}

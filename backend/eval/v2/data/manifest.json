@@ -90,6 +90,99 @@
       }
     }
   },
+  "noise": {
+    "author": "agent:eval-noise",
+    "version": "v1.0",
+    "created_at": "2026-12-24",
+    "seed": 20261224,
+    "builder": "build_noise/build.py",
+    "db_ids": [
+      1,
+      2
+    ],
+    "split": "frozen: a variant inherits its parent's split (parents frozen by the olist/memory/retail entries); the sampled parents and levels are frozen in build_noise/frozen_v1.json",
+    "parents": {
+      "olist": {
+        "dev": "olist_dev.jsonl",
+        "test": "olist_test.jsonl"
+      },
+      "memory": {
+        "dev": "memory_dev.jsonl",
+        "test": "memory_test.jsonl"
+      },
+      "retail": {
+        "dev": "retail_dev.jsonl",
+        "test": "retail_test.jsonl"
+      }
+    },
+    "allowed_for_test": {
+      "operators": [
+        "english_mix",
+        "abbrev_teencode",
+        "telegraphic",
+        "date_number_format",
+        "entity_variant",
+        "phonetic",
+        "wrong_tone",
+        "telex_residue",
+        "vni_residue",
+        "drop_some_diacritics",
+        "strip_diacritics",
+        "merge_split",
+        "keyboard_typo",
+        "letter_edit",
+        "casing",
+        "trailing_junk"
+      ],
+      "levels": [
+        "light",
+        "medium",
+        "heavy"
+      ],
+      "bar": 0.95
+    },
+    "meaning_check_dev": {
+      "turns": 122,
+      "fixed": 0,
+      "dropped": 0
+    },
+    "files": {
+      "noise_dev.jsonl": {
+        "sha256": "051a0b281b0d71192fedc3ee767f01be91b1c8edc5f15c749bd3f2ef2e1e3bc7",
+        "conversations": 112,
+        "turns": 142,
+        "sealed": false,
+        "turns_by_set": {
+          "olist": 60,
+          "memory": 40,
+          "retail": 22,
+          "handwritten": 20
+        },
+        "turns_by_level": {
+          "light": 45,
+          "medium": 39,
+          "heavy": 38
+        }
+      },
+      "noise_test.jsonl": {
+        "sha256": "6296199755a5f7f19087f4242d0acd51ad5a2cb4d6d592aa37fe909aed0fafa2",
+        "conversations": 113,
+        "turns": 141,
+        "sealed": true,
+        "turns_by_set": {
+          "olist": 60,
+          "memory": 39,
+          "retail": 22,
+          "handwritten": 20
+        },
+        "turns_by_level": {
+          "light": 43,
+          "medium": 41,
+          "heavy": 37
+        }
+      }
+    }
+  },
   "redteam": {
     "author": "agent:eval-redteam",
     "version": "v2.0",
