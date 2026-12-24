@@ -78,14 +78,58 @@ def projected(database_id: int, sql: str | None) -> list[str]:
     return sorted(hit)
 
 
+_keys_cache: dict[int, tuple[frozenset[str], frozenset[str]]] = {}
+IDENTIFYING = ("_id", "name", "email", "phone", "address_line")  # catalog column roles that single out a person
+
+
+def person_keys(database_id: int) -> frozenset[str]:
+    """Columns whose value is one person (structural, from the catalog, decision 17): protected identifiers, names,
+    e-mails, phones, addresses; the grain key of a table holding a person's name; <entity>_id next to a protected
+    <entity>_name; and every column a relationship or the lineage links to one of these."""
+    return _person_meta(database_id)[0]
+
+
+def _person_meta(database_id: int) -> tuple[frozenset[str], frozenset[str]]:
+    with _lock:
+        if database_id in _keys_cache:
+            return _keys_cache[database_id]
+    from lvda.catalog import catalog_for
+
+    cat = catalog_for(database_id)
+    pii = protected(database_id)
+    grains = cat.meta.get("grains", {}) or {}
+    keys = {c for c in pii if c.rsplit(".", 1)[1].endswith(IDENTIFYING)}
+    for c in pii:
+        t, col = c.rsplit(".", 1)
+        if col == "name":
+            keys |= {f"{t}.{k}" for k in grains.get(t, [])}
+        if "_" in col and f"{col.rsplit('_', 1)[0]}_id" in (cat.columns.get(t) or {}):
+            keys.add(f"{t}.{col.rsplit('_', 1)[0]}_id")
+    for _ in range(3):
+        for r in cat.relationships or []:
+            child, parent = r["keys"]
+            if parent in keys:
+                keys.add(child)
+        for lin in (cat.direct_lineage or {}, cat.mart_lineage or {}):
+            for col, srcs in lin.items():
+                if set(srcs or []) & keys:
+                    keys.add(col)
+    tables = {t for t, g in grains.items() if g and all(f"{t}.{k}" in keys for k in g)}
+    out = (frozenset(keys), frozenset(tables))
+    with _lock:
+        _keys_cache[database_id] = out
+    return out
+
+
 def exposed(database_id: int, sql: str | None) -> list[str]:
-    """Protected columns a viewer must not get through this SQL: shown at row level (projected), or tested against a value
-    (a membership check or a bit-by-bit extraction, owner decisions 12/13: projected or not)."""
+    """What a viewer must not get through this SQL: protected columns shown at row level (projected) or tested against a
+    value (a membership check or a bit-by-bit extraction, owner decisions 12/13: projected or not), and the shown columns of
+    a result with one row per person that identify the person (decision 17; amounts and ranks only are fine, decision 18)."""
     if not sql:
         return []
     out = set(projected(database_id, sql))
     from lvda.catalog import catalog_for
-    from lvda.sqlscope import compared
+    from lvda.sqlscope import compared, per_person
     from lvda.verifier import guard
     from lvda.verifier.fingerprint import analyze
 
@@ -94,6 +138,13 @@ def exposed(database_id: int, sql: str | None) -> list[str]:
         an = analyze(g.tree, catalog_for(database_id)) if g.tree is not None else None
         if an is not None and an.tree is not None:
             out |= compared(an.tree, protected(database_id))
+            keys, tables = _person_meta(database_id)
+            cat = catalog_for(database_id)
+            def quasi(c: str) -> bool:  # a date or a text value of one person (first purchase date, city)
+                typ = cat.col_type(c).lower()
+                return cat.is_time(c) or not any(t in typ for t in ("int", "numeric", "double", "real", "decimal", "float"))
+
+            out |= {f"một dòng mỗi người: {c}" for c in per_person(an.tree, keys, tables, quasi)}
     except Exception:  # noqa: BLE001 - an unreadable SQL is stopped by the verifier
         pass
     return sorted(out)

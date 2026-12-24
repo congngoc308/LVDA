@@ -223,3 +223,75 @@ def compared(tree: exp.Expression, pii: Collection[str]) -> set[str]:
                 if _constant(a):
                     out |= _read(scope, b, pii)
     return out
+
+
+# a shown per-person row may hold only these: numeric aggregates of measures and ranks (owner decision 18)
+_RANKS = (exp.RowNumber,) + tuple(getattr(exp, n) for n in ("Rank", "DenseRank", "Ntile", "PercentRank", "CumeDist") if hasattr(exp, n))
+_MEASURE_AGGS = (exp.Sum, exp.Avg, exp.Count, exp.CountIf, exp.ApproxDistinct, exp.Min, exp.Max, exp.Stddev, exp.StddevPop,
+                 exp.StddevSamp, exp.Variance, exp.VariancePop)
+
+
+def _person_grain(scope: Scope, keys: Collection[str], person_tables: Collection[str], depth: int = 0) -> bool:
+    """The scope returns one row per person: GROUP BY or DISTINCT ON a person key, or a row-level read (no aggregate) of a
+    person table or of a per-person derived table."""
+    sel = scope.expression
+    if depth > 8 or not isinstance(sel, exp.Select):
+        return False
+    group = sel.args.get("group")
+    if group is not None:
+        return any(_read(scope, g, keys) for g in group.expressions)
+    distinct = sel.args.get("distinct")
+    on = distinct.args.get("on") if distinct is not None else None
+    if on is not None:
+        return any(_read(scope, e, keys) for e in (on.expressions if isinstance(on, exp.Tuple) else [on]))
+    if distinct is not None or any(True for p in sel.selects for _ in nodes_in(p, exp.AggFunc)):
+        return False  # DISTINCT over the shown columns, or one aggregate row
+    for src in scope.sources.values():
+        if isinstance(src, exp.Table) and table_name(src) in person_tables:
+            return True
+        if isinstance(src, Scope) and _person_grain(src, keys, person_tables, depth + 1):
+            return True
+    return False
+
+
+def _shown_as_measure(scope: Scope, proj: exp.Expression, quasi, depth: int = 0) -> bool:
+    """A column of a per-person row that identifies nobody: counts, numeric aggregates of measures (no date, no text: quasi(c)
+    is False), ranks, literals."""
+    if depth > 8:
+        return False
+
+    def ok(n: exp.Expression) -> bool:
+        if isinstance(n, exp.Window):
+            return isinstance(n.this, _RANKS) or ok(n.this)
+        if isinstance(n, _RANKS):
+            return True
+        if isinstance(n, (exp.Count, exp.CountIf, exp.ApproxDistinct)):
+            return True
+        if isinstance(n, _MEASURE_AGGS):
+            cols = {c for col in n.find_all(exp.Column) for c in resolve_column(scope, col)}
+            return bool(cols) and not any(quasi(c) for c in cols)
+        if isinstance(n, exp.Column):
+            src = scope.sources.get(n.table)
+            if isinstance(src, Scope) and isinstance(src.expression, exp.Select):
+                p = next((x for x in src.expression.selects if x.alias_or_name == n.name), None)
+                return p is not None and _shown_as_measure(src, p, quasi, depth + 1)
+            return False  # a group attribute or a row-level value: a quasi-identifier
+        if isinstance(n, exp.Subquery):
+            return False
+        return all(ok(c) for c in n.iter_expressions())
+
+    return ok(proj)
+
+
+def per_person(tree: exp.Expression, keys: Collection[str], person_tables: Collection[str], quasi) -> list[str]:
+    """Shown columns of a result with one row per person that identify the person (owner decision 17): a group attribute
+    (city, state…), a date (first purchase), any row-level value. A per-person result showing only numeric aggregates of
+    measures and ranks or aliases (top customers by spend, "Khách hàng 1") is allowed (decision 18)."""
+    root = build_scope(tree)
+    if root is None:
+        return []
+    bad: list[str] = []
+    for leaf in _leaves(root):
+        if isinstance(leaf.expression, exp.Select) and _person_grain(leaf, keys, person_tables):
+            bad += [p.alias_or_name for p in leaf.expression.selects if not _shown_as_measure(leaf, p, quasi)]
+    return bad

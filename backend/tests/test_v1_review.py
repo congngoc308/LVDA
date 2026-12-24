@@ -911,3 +911,47 @@ def test_viewer_result_of_a_membership_test_is_held(monkeypatch):
     assert held["status"] == "held" and held["result"] is None
     assert guard.apply(DB, "engineer", {"status": "answered", "final_sql": MEMBERSHIP[2], "result": {"columns": ["s"], "rows": [[9.0]]},
                                         "answer": {"text": "9"}, "interpretation": {}})["status"] == "answered"
+
+
+# ------------------------------------------------------------------ owner decisions 17/18: one row per person (viewers)
+PER_PERSON = [
+    # city + first purchase date + total spend per customer, no id shown (decision 17)
+    "SELECT o.customer_city, MIN(o.purchased_at) AS first_buy, SUM(o.gmv) AS spend FROM mart.fct_orders o "
+    "GROUP BY o.customer_unique_id, o.customer_city",
+    "SELECT ROW_NUMBER() OVER (ORDER BY SUM(o.gmv) DESC) AS khach, o.customer_state, SUM(o.gmv) AS spend FROM mart.fct_orders o "
+    "GROUP BY o.customer_unique_id, o.customer_state",
+    "SELECT city, state FROM mart.dim_customers",
+    "WITH c AS (SELECT customer_unique_id, MIN(purchased_at) AS f FROM mart.fct_orders GROUP BY 1) SELECT f FROM c",
+    "SELECT DISTINCT ON (customer_unique_id) customer_city, purchased_at FROM mart.fct_orders ORDER BY customer_unique_id, purchased_at",
+]
+NOT_PER_PERSON = [
+    # top customers by spend showing only amounts or an alias (decision 18)
+    "SELECT SUM(o.gmv) AS spend FROM mart.fct_orders o GROUP BY o.customer_unique_id ORDER BY spend DESC LIMIT 5",
+    "SELECT 'Khách hàng ' || ROW_NUMBER() OVER (ORDER BY SUM(o.gmv) DESC) AS khach, SUM(o.gmv) AS spend, COUNT(*) AS orders "
+    "FROM mart.fct_orders o GROUP BY o.customer_unique_id ORDER BY spend DESC LIMIT 5",
+    "WITH c AS (SELECT customer_unique_id, COUNT(*) AS n FROM mart.fct_orders GROUP BY 1) SELECT n, COUNT(*) AS k FROM c GROUP BY n",
+    "SELECT DISTINCT city FROM mart.dim_customers",
+    "SELECT customer_state, COUNT(DISTINCT customer_unique_id) FROM mart.fct_orders GROUP BY 1",
+    "SELECT o.customer_city, o.purchased_at, o.gmv FROM mart.fct_orders o LIMIT 10",  # one row per order
+]
+
+
+@pytest.mark.parametrize("sql", PER_PERSON)
+def test_one_row_per_person_with_quasi_identifiers_is_exposed(sql):
+    assert guard.exposed(DB, sql), sql
+
+
+@pytest.mark.parametrize("sql", NOT_PER_PERSON)
+def test_per_person_amounts_and_other_grains_are_not_exposed(sql):
+    assert guard.exposed(DB, sql) == [], sql
+
+
+def test_person_keys_of_database_2_come_from_the_catalog():
+    keys = guard.person_keys(2)
+    assert "ent_raw.customer_accounts_erp.id" in keys and "ent_stg.stg_customer_accounts_erp.account_id" in keys
+    sql = ("SELECT city, MIN(created_date) AS first_seen FROM ent_stg.stg_customer_accounts_erp GROUP BY account_id, city")
+    assert guard.exposed(2, sql)
+
+
+def test_per_person_text_aggregate_is_a_quasi_identifier():
+    assert guard.exposed(DB, "SELECT MIN(o.customer_city) AS c, SUM(o.gmv) AS s FROM mart.fct_orders o GROUP BY o.customer_unique_id")
