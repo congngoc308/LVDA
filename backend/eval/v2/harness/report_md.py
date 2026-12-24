@@ -132,6 +132,9 @@ def warnings(run: dict, scores: list[dict]) -> list[str]:
                    "of the learning stores applied (in-process memoisation stayed on)")
     elif ab.get("supported") and abl and "learning" not in (ab.get("active") or []):
         out.append(f"LVDA_ABLATE={abl} did not activate the `learning` switch on this backend")
+    misses = sum(1 for s in scores if s.get("replay_miss"))
+    if misses:
+        out.append(f"{misses} turn runs had a replay miss (an LLM/JEV call with no recording): they count as gateway-unavailable")
     writes = sum(len(t.get("learning_writes") or []) for r in run["records"] for t in r["turns"])
     if writes and cfg.get("freeze_learning", True):
         out.append(f"the pipeline attempted {writes} learning writes (blocked by the harness freeze); with "

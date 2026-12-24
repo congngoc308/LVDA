@@ -26,6 +26,7 @@ another key before it moves on.
 | Validate a dataset (never edits it) | `$PY -m eval.v2.run --validate --data eval/v2/data/olist_dev.jsonl --catalog-db 1 --live` (`--live` re-runs gold SQL against the snapshot) |
 | Run a configuration | `$PY -m eval.v2.run --data eval/v2/data/olist_dev.jsonl --data eval/v2/data/memory_dev.jsonl --run-id base-1223 --runs 3 --parallel 2` |
 | Resume after an interruption | the same command with the same `--run-id` |
+| Replay a run offline (no API quota) | `$PY -m eval.v2.run --data … --run-id replay-x --replay <recorded-run> [--env …same as the recorded run…] [--replay-loose]` |
 | Rebase onto a newer dataset | the same command with a new `--run-id` and `--reuse-from <old-run>` |
 | Ablation / variant | add `--env LVDA_ABLATE=m2 --env ...` and/or `--backend D:/CODE/LVDA-wt/ablate/backend`, new `--run-id` |
 | Pin the generator model | `--pin gemini:gemini-3.1-flash-lite` (no fallback to a stronger model; failures are errors) |
@@ -76,6 +77,21 @@ Per turn the record holds: status, behaviour class, final SQL, result table (and
 operations), answer text, retrieved context (`interpretation.retrieval`: schema slice tables/columns), memory state
 (reference, rewritten question, turn memory, conversation constraints), every LLM call with the model that served it,
 LLM/JEV call counts, tokens, per-node and total latency, executions, would-be learning writes, PII lookups, errors.
+
+LLM/JEV cassettes (`harness/cassette.py`). Every run records, by default, each model call of the pipeline into
+`results/<run_id>/cassette.jsonl`: every `ModelGateway.chat_json` call (V1 understanding, SQL generation and repair,
+memory resolution, time parsing, every other LLM step) and every JEV request, with a request fingerprint (task, role,
+system and user prompt, output schema, max_tokens, temperature; JEV: state, questions, model) and the validated output or
+the error the call ended with. Prompts and keys are not stored; `--no-cassette` turns recording off. `--replay <run>`
+serves those outputs instead of calling the network, so the deterministic layers (resolver, compiler, guard, verifier,
+executor, composer) can be re-run and iterated on offline, and a recorded run becomes a deterministic regression test.
+Within a conversation run the n-th call with a fingerprint gets the n-th recorded output. Misses are strict: a call with
+no recording fails as gateway-unavailable without any network call, the turn is marked `replay_miss` and the report
+warns. Prompts depend on everything upstream (the pinned `LVDA_TODAY`, ablation switches, the conversation so far), so
+replay with the recorded run's `--env`; after editing a layer that changes a prompt, `--replay-loose` serves the n-th
+recorded call of the same task in the same conversation run (counted apart in `manifest.cassette`). Runs made before
+24/12 have no cassette and cannot be replayed: their records keep the filtered interpretation and the final SQL, not the
+full understanding output, the raw SQL-generation outputs, the JEV answers or the prompts.
 
 Rebasing onto a newer dataset (`--reuse-from <run>`): when a dataset revision changes gold SQL, expectations, notes
 or provenance but not the questions, the earlier observations of the system are still valid for the same

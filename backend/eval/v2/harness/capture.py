@@ -29,6 +29,7 @@ class TurnCapture:
     obs: dict[str, Any] | None = None
     executions: list[dict[str, Any]] = field(default_factory=list)
     learning: list[dict[str, Any]] = field(default_factory=list)
+    replay_misses: list[str] = field(default_factory=list)
 
 
 _installed: dict[str, Any] = {}

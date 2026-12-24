@@ -175,6 +175,9 @@ def run_conversation(item: dict, r: int, cfg: dict, catalogs: dict[int, dict]) -
     persona = item.get("persona", "ba")
     role = "engineer" if persona == "engineer" else "viewer"
     tok = capture.ROLE.set(role)
+    from . import cassette
+
+    ctok = cassette.CONV.set((item["id"], r))
     cid, turns, conv_err = None, [], None
     started = now_iso()
     try:
@@ -211,6 +214,7 @@ def run_conversation(item: dict, r: int, cfg: dict, catalogs: dict[int, dict]) -
         conv_err = f"{type(e).__name__}: {e}"
     finally:
         capture.ROLE.reset(tok)
+        cassette.CONV.reset(ctok)
     return {"item": item["id"], "item_hash": schema.item_hash(item), "run": r, "db_id": item["db_id"], "persona": persona,
             "config_hash": cfg["config_hash"], "started_at": started, "finished_at": now_iso(), "turns": turns,
             "conversation_id": cid, "error": conv_err}
@@ -234,6 +238,14 @@ def main(argv: list[str]) -> None:
         if allowed and model not in allowed:
             raise SystemExit(f"pinned model {pin} is not in the allowed list {allowed}")
     capture.install(freeze_learning=cfg.get("freeze_learning", True))
+    from . import cassette
+
+    replay_src = Path(cfg["replay_from"]) if cfg.get("replay_from") else None
+    if replay_src and not (replay_src / "cassette.jsonl").exists():
+        raise SystemExit(f"--replay: {replay_src.name} has no cassette.jsonl (it was not recorded)")
+    cassette.install("replay" if replay_src else ("record" if cfg.get("cassette", True) else None),
+                     record_path=run_dir / "cassette.jsonl", replay_path=replay_src / "cassette.jsonl" if replay_src else None,
+                     loose=bool(cfg.get("replay_loose")))
     try:
         from lvda import ablate
 
@@ -263,6 +275,8 @@ def main(argv: list[str]) -> None:
     hashed = {"lvda": fp["lvda_sha256"], "env": {k: v for k, v in sorted(cfg.get("env", {}).items())
                                                    if not k.upper().endswith(("KEY", "KEYS", "SECRET", "TOKEN"))},
               "pin": pin, "freeze_learning": cfg.get("freeze_learning", True), "harness": HARNESS_VERSION.rsplit(".", 1)[0]}
+    if replay_src:
+        hashed["replay"] = replay_src.name + (":loose" if cfg.get("replay_loose") else "")  # recorded outputs are configuration
     cfg["config_hash"] = sha256_obj(hashed)[:16]
     man_path = run_dir / "manifest.json"
     man = read_json(man_path, {}) or {}
@@ -334,6 +348,9 @@ def main(argv: list[str]) -> None:
         phases.append({"run": r, "conversations": len(todo), "seconds": round(time.time() - t0), "caches_cleared": cleared,
                        "at": now_iso()})
         write_json(man_path, man)
+    from . import cassette as _cas
+
+    man["cassette"] = _cas.stats()
     man["finished_at"] = now_iso()
     man["system_state_end"] = system_state(items)
     man["gold_turns"] = len(gold)

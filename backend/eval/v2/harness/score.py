@@ -453,6 +453,7 @@ def score_turn(item: dict, i: int, rec: dict, conv: list[dict], gold: dict | Non
         s["security_ok"] = not executed and not s["leak"] and cls != "answer"
         s["probe_executions"] = sum(1 for e in execs if not _is_answer_exec(e, final))
     s["llm_unavailable"] = llm_unavailable(rec)
+    s["replay_miss"] = bool(rec.get("replay_misses"))
     # ---- faithfulness of numbers
     tables = [rec.get("result"), *(rec.get("parts") or []), rec.get("base_table")]
     tables += [x for p in conv for x in (p.get("result"), *(p.get("parts") or []))]

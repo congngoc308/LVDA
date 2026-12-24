@@ -89,6 +89,7 @@ def build(run: dict, tc, wall_ms: float, error: str | None, conv_state: dict | N
                   if s.get("kind") not in ("llm", "jev")],
         "steps": steps, "latency_ms": round(wall_ms), "pipeline_ms": usage.get("latency_ms"),
         "executions": list(tc.executions) if tc else [], "learning_writes": list(tc.learning) if tc else [],
+        "replay_misses": list(getattr(tc, "replay_misses", []) or []) if tc else [],
         "ablate": usage.get("ablate"),
         "run_id": run.get("id"), "request_id": run.get("request_id"), "conversation_id": run.get("conversation_id"),
         "error": error or run.get("error"),
