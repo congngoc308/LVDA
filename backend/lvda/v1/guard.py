@@ -195,6 +195,10 @@ def apply(database_id: int, role: str, run: dict[str, Any]) -> dict[str, Any]:
             run["result"] = None
             for p in (run.get("interpretation") or {}).get("part_results") or []:
                 p["result"] = None
+            (run.get("interpretation") or {}).pop("base_table", None)
+            if isinstance(run.get("answer"), dict):
+                # headline, points, charts, focus… are built from the rows: only the note below is left
+                run["answer"] = {"text": "", "headline": None}
             notes.append("Không hiện kết quả: câu SQL trả cột dữ liệu cá nhân " + ", ".join(c.rsplit(".", 1)[-1] for c in cols)
                          + " ở mức từng dòng, bị che với quyền người xem.")
             if run.get("status") == "answered":
