@@ -126,7 +126,7 @@ def compile_frame(frame: dict[str, Any], metric: dict[str, Any]) -> dict[str, An
         top = {"n": int(n) + int(frame.get("offset") or 0) if n else 30 if not frame.get("threshold") else 1000,
                "order": "asc" if order == "asc" else "desc"}
     interp = {"time": periods[0] if len(periods) == 1 else None, "dimension": build_dim, "top": top}
-    if build_dim == "payment_type" and metric_sql.needs_unique_payment(metric["canonical_sql"]):
+    if dim == "payment_type" and metric_sql.needs_unique_payment(metric["canonical_sql"]):
         plain.append("p.payment_sequential = 1")  # one payment row per order: no fan-out over split payments
     sql, _ = metric_sql.build(metric, interp, wrong=False, extra_filters=plain)
     q: exp.Select = sqlglot.parse_one(sql, read="postgres")
@@ -145,7 +145,8 @@ def compile_frame(frame: dict[str, Any], metric: dict[str, Any]) -> dict[str, An
                                   for p in periods) + " END"
         _add_dim(q, f"{case} AS {grain_key}", case)
         if dim and dim not in TIME and (dim in metric_sql.DIM_EXPR or dim in EXTRA_DIM):
-            alias_expr = (metric_sql.DIM_EXPR.get(dim) or EXTRA_DIM[dim])[1]
+            alias, alias_expr = metric_sql.DIM_EXPR.get(dim) or EXTRA_DIM[dim]
+            _ensure(q, alias)  # build only joins the table of a dimension it groups by itself (one period)
             _add_dim(q, f"{alias_expr} AS {dim}", alias_expr, first=True)
         q.set("order", None)
         q.order_by(grain_key, dialect="postgres", copy=False)
@@ -154,6 +155,7 @@ def compile_frame(frame: dict[str, Any], metric: dict[str, Any]) -> dict[str, An
         _add_dim(q, f"{expr} AS {dim}", expr)
         q.order_by(f"{dim} ASC", dialect="postgres", copy=False)
     elif dim in EXTRA_DIM:
+        _ensure(q, EXTRA_DIM[dim][0])  # a metric over reviews reads the order only when it needs it
         expr = EXTRA_DIM[dim][1]
         _add_dim(q, f"{expr} AS {dim}", expr)
     if frame.get("threshold"):
@@ -187,6 +189,19 @@ def compile_frame(frame: dict[str, Any], metric: dict[str, Any]) -> dict[str, An
         out_sql = _wrap(q, dim, m_alias, shape, focus, frame.get("sort") or "desc")
     return {"sql": out_sql, "base_sql": base_sql, "extra": plain, "exists": exists, "notes": notes, "grain_key": grain_key,
             "time_col": tcol}
+
+
+def _ensure(q: exp.Select, alias: str) -> None:
+    """Join the table behind an alias the way metric_sql.build does (s through the item row, i and p through the order)."""
+    present = {t.alias_or_name for t in q.find_all(exp.Table)}
+    if alias in present or alias not in metric_sql.JOINS:
+        return
+    if alias == "s":
+        _ensure(q, "i")
+    if alias in ("i", "p"):
+        _ensure(q, "o")
+    table, on = metric_sql.JOINS[alias]
+    q.join(table, on=on, dialect="postgres", copy=False)
 
 
 def _add_dim(q: exp.Select, select_sql: str, group_sql: str, first: bool = True) -> None:

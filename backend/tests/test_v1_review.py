@@ -120,3 +120,24 @@ def test_turn_without_a_model_keeps_the_conversation_scopes(monkeypatch):
     assert run["status"] == "error"
     mem = run["interpretation"]["memory"]
     assert [c["col"] for c in mem["constraints"]] == [SCOPE["col"]]
+
+
+# ------------------------------------------------------------------ compiler: every dimension's table is joined
+@pytest.mark.parametrize("mid,dim,n", [("order_count", "category", 2), ("gmv", "payment_type", 2), ("customer_count", "seller_state", 2),
+                                        ("avg_review_score", "customer_state", 2), ("avg_review_score", "customer_city", 1)])
+def test_compiled_sql_joins_the_table_of_its_dimension(mid, dim, n):
+    """"so sánh số đơn 2017 và 2018 theo danh mục": several periods with a grouping dimension (build joins the table of a
+    dimension only when it groups by it itself), and the customer city on a metric over reviews."""
+    from lvda import db
+    from lvda.metrics import list_metrics
+    from lvda.v1 import clock
+    from lvda.v1 import compile as C
+
+    m = {x["id"]: x for x in list_metrics(DB)}[mid]
+    ps = [clock.resolve({"kind": "absolute", "year": y}, DB)["period"] for y in (2017, 2018)][-n:]
+    frame = {"periods": ps, "dim": dim}
+    assert C.supports(frame, m)[0]
+    sql = C.compile_frame(frame, m)["sql"]
+    db.run_readonly("EXPLAIN " + sql)  # raises "missing FROM-clause entry" when a dimension's table is not joined
+    if dim == "payment_type" and "fct_payments" not in m["canonical_sql"]:
+        assert "payment_sequential = 1" in sql  # one payment row per order, as for one period
