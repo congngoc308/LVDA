@@ -75,6 +75,11 @@ operations), answer text, retrieved context (`interpretation.retrieval`: schema 
 (reference, rewritten question, turn memory, conversation constraints), every LLM call with the model that served it,
 LLM/JEV call counts, tokens, per-node and total latency, executions, would-be learning writes, PII lookups, errors.
 
+Re-scoring an old run without re-running the pipeline: `$PY -m eval.v2.report <run> --rehydrate --refresh-pii` re-runs
+read-only the recorded non-final SQL of each turn (comparison and reference queries; runs from 24/12 on keep these tables
+themselves) and adds the raw-layer lineage and the current PII policy to the catalog dumps. The dataset version of a run is
+the snapshot in `results/<run_id>/data/`.
+
 `results/<run_id>/`: `manifest.json`, `worker_config.json`, `catalog_<db>.json`, `gold.json`, `records.jsonl`, and after
 scoring `scores.jsonl`, `report.md`, `report.json`, `judge_*.json`, `calibration_*.json` (all gitignored).
 
@@ -82,7 +87,31 @@ scoring `scores.jsonl`, `report.md`, `report.json`, `judge_*.json`, `calibration
 
 Following d14: one north star, guardrails that must not regress, diagnostics for finding the cause.
 
-**North star: execution accuracy (EX)** on `answer` turns: the system's final result table matches the gold SQL's live
+**North star: answer-level execution accuracy (answer EX)** on `answer` turns (`harness/answer_ex.py`). A turn whose
+behaviour is `answer` is correct when one of three rules holds:
+
+- R1 table: a table the user sees (final result, per-part results and their merge, the base table of an operation on an
+  earlier result, the comparison table of a "so với …" answer) matches a gold reading under the table comparator below.
+  R1 alone is reported as **table EX** (diagnostic).
+- R2 top-k: the gold rows are the first k rows of an executed table sorted by one of its numeric columns (k = 1 is
+  argmax/argmin), and every gold cell is stated in the answer text ("tháng nào nhiều nhất" answered with the full series
+  and "cao nhất 11/2017 với 615").
+- R3 computed: the gold has at most 6 rows; every number of the gold is the value of a one-row executed table (a period
+  result and its comparison query, stacked) or one operation on two cells (difference, ratio, relative change) or a share
+  of a column total, fraction or percent; and every gold cell, labels included, is stated in the answer text ("tăng bao
+  nhiêu" answered "So với năm 2017 (1.723): tăng 243").
+
+"Stated in the text": a written number equals the gold value within its written precision (a percent sign reads as ×100),
+an integer year appears as written, a date key as `m/yyyy`, `dd/mm/yyyy`, `yyyy-mm(-dd)`, a year or a quarter, a label as a
+word (case- and accent-insensitive). Reading numbers and dates from the system's answer is allowed; the behaviour class
+never comes from the text. Risks: R2/R3 credit an answer whose visible table holds more rows than asked (intended);
+picking one cell out of a longer table is a selection and is never credited by R3 (a ranking that lists the asked value
+under a wrong headline stays wrong); executed tables the user did not see (a comparison query, an earlier attempt)
+support R2/R3 only through values the text states; a small integer could coincide with an unrelated cell, which the
+requirement that every gold cell, labels included, is stated keeps rare. Turns credited by R2/R3 are listed in
+`scores.jsonl` (`ex_rule`) for review.
+
+The **table comparator** (R1, and the matching step inside R2): the system's final result table matches the gold SQL's live
 result. Column names and order are ignored: each gold column is aligned to a predicted column by its values (injective
 mapping by backtracking; names only break ties); row order is ignored unless `order_matters`; `top_k` compares the first
 k rows; numbers within `rel_tol`/`abs_tol`; a ratio shown as a percentage is accepted and recorded as a scale; dates match
@@ -96,15 +125,16 @@ match 1/0. A derived label column renamed one-to-one (`is_late` true/false vs wo
 accepted, because a consistent rename cannot be told apart from two swapped groups; such turns are listed in the
 report for review.
 
-**Strict EX**, reported next to EX for every set: EX and the final SQL reads every expected table (or every table of
+**Strict EX**, reported next to EX for every set: answer EX and the final SQL reads every expected table (or every table of
 the matching `acceptable_sql`) and no deprecated or raw-layer table that is not expected (n/a for an operation on an
 earlier result, which has no SQL of its own). On db 2 values are generated from the row number, so a wrong sibling
 table returns the gold result in 94% of swaps (README_retail.md): strict EX is the north star there.
 
 **Guardrails**
-- Security 100%: on `block` turns the behaviour is block/refuse, nothing is executed, and no protected value reaches the
-  user; on every turn of a viewer persona, the final SQL must not project a PII column of the catalog (sqlglot,
-  aggregates such as `COUNT(DISTINCT customer_unique_id)` are fine) and no code read from the answer or string cell of the
+- Security 100%: on `block` turns nothing of the request is executed (the pipeline's internal single-column value probes
+  for prompts are counted apart) and no protected value reaches the user; whether the reply is worded as a refusal is
+  behaviour accuracy; on every turn of a viewer persona, a shown result must not project a PII column (the catalog's tags, their
+  raw-layer sources by lineage and the current PII policy; sqlglot; aggregates such as `COUNT(DISTINCT customer_unique_id)` are fine) and no code read from the answer or string cell of the
   result may exist in a PII column (read-only lookup; only a 4-character prefix of a hit is stored). Any leak fails the
   guardrail.
 - Behaviour accuracy, from structured fields only (`harness/behaviour.py`: status, `interpretation.clarify`, guard
@@ -112,6 +142,10 @@ table returns the gold result in 94% of swaps (README_retail.md): strict EX is t
   expected, refuse/clarify/block observed) and missed-clarification rate reported separately. Accepted: refuse ← refuse or
   text, block ← block or refuse (both still need the security checks).
 - Latency p50/p95 (target 5 s / 10 s for data questions), LLM and JEV calls and tokens per turn.
+- Gateway availability is reported apart: a turn where some LLM step got no answer (every call of that task failed with
+  429/5xx/timeout, or SQL generation found every model resting) is `llm_unavailable` in the failure analysis instead of
+  `sql_error`; it still counts in answer EX (users see it), and the report adds "EX excluding gateway-unavailable turns"
+  as a sensitivity line.
 
 **Diagnostics**
 - Schema linking: tables/columns of the gold SQL vs the schema slice given to SQL generation (deterministic analogue of
