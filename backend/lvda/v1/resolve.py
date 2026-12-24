@@ -289,7 +289,13 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
     if asks:
         d.path, d.clarify = "clarify", {"about": "time", **asks[0], "partial_frame": _partial(frame)}
         return d
-    if u.missing and (not frame["metrics"] or u.kind == "clarify"):
+    named = _metric_named(v, u.missing) if u.missing else None
+    if named and not frame["metrics"]:
+        # the model called "missing" a measure the catalog has under that name: use the metric (catalog lookup of the
+        # model's output, not of the user's text)
+        frame["metrics"] = [named]
+        ev["missing_was_metric"] = named
+    elif u.missing and (not frame["metrics"] or u.kind == "clarify"):
         d.path, d.clarify = "clarify", {"about": "scope", "reason": "missing_data", "missing": u.missing,
                                         "options": u.suggest[:3] or (u.clarify.options[:3] if u.clarify else []),
                                         "partial_frame": _partial(frame)}
@@ -323,6 +329,21 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
     if following and base.get("kind") == "adhoc" and base.get("result") and _result_op_ok(u, base):
         d.path = "result_op"
     return d
+
+
+def _metric_named(v: View, name: str) -> str | None:
+    from lvda.metrics import list_metrics
+    from lvda.v1.catalog_view import fold
+
+    want = fold(name)
+    if not want:
+        return None
+    for m in list_metrics(v.database_id):
+        if m.get("status") == "deprecated":
+            continue
+        if want in {fold(m["id"]), fold(m["name_vi"]), *(fold(x) for x in m.get("synonyms") or [])}:
+            return m["id"]
+    return None
 
 
 def _result_op_ok(u: Understanding, base: dict[str, Any]) -> bool:

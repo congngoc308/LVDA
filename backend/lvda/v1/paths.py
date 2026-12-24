@@ -351,7 +351,7 @@ def result_op(frame: dict[str, Any], base_run: dict[str, Any] | None) -> dict[st
 
 # ================================================================== text replies (fact-based, existing code)
 def text(ctx: dict[str, Any], kind: str, question: str, prev: dict[str, Any] | None, reading: dict[str, Any] | None,
-         refs: list[str]) -> dict[str, Any] | None:
+         refs: list[str], metric_ids: list[str] | None = None) -> dict[str, Any] | None:
     from lvda.catalog import catalog_for
     from lvda.rag import engineer, replies
 
@@ -359,8 +359,14 @@ def text(ctx: dict[str, Any], kind: str, question: str, prev: dict[str, Any] | N
     db, role, perm = ctx["database_id"], ctx["role"], ctx["perm"]
     use: dict[str, Any] = {}
     cat = catalog_for(db)
+    if kind == "definition" and not metric_ids and any(r.count(".") == 2 for r in refs):
+        kind = "lineage"  # how a COLUMN is built ("cột x tính thế nào"): its lineage, not a metric card
     if kind == "definition":
-        ans = engineer.metric_def(db, question, prev, role)
+        # the metrics the understanding read (ids checked against the catalog) stand in for the previous turn's metric when
+        # the question names none ("đơn hợp lệ là gì", "con số này tính thế nào" after a clarification)
+        known = (prev or {}).get("metric_id") or ((prev or {}).get("interpretation") or {}).get("metric_ids")
+        base = prev if known or not metric_ids else {"metric_id": metric_ids[0], "interpretation": {"metric_ids": metric_ids[:2]}}
+        ans = engineer.metric_def(db, question, base, role)
     elif kind in ("explain", "why") and prev and prev.get("status") == "answered":
         ans, use = (replies.explain if kind == "explain" else replies.why)(db, question, prev)
         if kind == "why" and ans.get("no_metric"):
@@ -385,10 +391,32 @@ def text(ctx: dict[str, Any], kind: str, question: str, prev: dict[str, Any] | N
     else:
         ans, use = replies.reply(db, question, prev)
     verdict = ans.pop("verdict", None) if isinstance(ans, dict) else None
+    _name_ids(db, ans)
     return {"status": "replied", "route": "text", "answer": ans, "result": None, "sql": None, "attempts": [],
             "verdict": verdict, "steps": [_step(f"Trả lời bằng chữ ({kind})" + ("" if use else " (0 LLM)"), t0,
                                                 kind="llm" if use else "tool", **{k: v for k, v in (use or {}).items()
                                                                                   if k in ("provider", "model", "tokens")})]}
+
+
+def _name_ids(database_id: int, ans: dict[str, Any]) -> None:
+    """A metric named in a text reply also gets its id once ("Doanh thu gộp (gmv)"): the reader can ask by either name.
+    Formats our own reply; does not read the user's text."""
+    from lvda.metrics import list_metrics
+
+    if not isinstance(ans, dict):
+        return
+    ms = sorted(list_metrics(database_id), key=lambda m: -len(m["name_vi"]))
+    for key in ("text", "points"):
+        val = ans.get(key)
+        items = val if isinstance(val, list) else [val]
+        out = []
+        for t in items:
+            if isinstance(t, str):
+                for m in ms:
+                    if m["name_vi"] in t and m["id"] not in t:
+                        t = t.replace(m["name_vi"], f"{m['name_vi']} ({m['id']})", 1)
+            out.append(t)
+        ans[key] = out if isinstance(val, list) else out[0]
 
 
 def permission(database_id: int, role: str, refs: list[str]) -> dict[str, Any]:

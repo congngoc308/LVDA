@@ -30,6 +30,9 @@ log = logging.getLogger("lvda.v1")
 TURN_BUDGET_S = float(os.getenv("LVDA_V1_TURN_BUDGET_S", "10"))
 SQL_IN_TEXT = re.compile(r"(?is)\b(?:select|with)\b.*\bfrom\b.*")  # reads code pasted in the text (allowed: codes)
 CUE_P = 0.95
+import contextvars as _cv  # noqa: E402
+
+_db: _cv.ContextVar[int | None] = _cv.ContextVar("v1_db", default=None)
 
 
 def enabled() -> bool:
@@ -82,7 +85,8 @@ def _reading(u: Understanding, frame: dict[str, Any] | None) -> dict[str, Any]:
     ms = [m for m in (frame or {}).get("metrics") or []]
     f["metric"] = _cue(ms[0] if ms else NONE)
     tables = [r for r in u.refs if r.count(".") == 1]
-    cols = [r for r in u.refs if r.count(".") == 2]
+    cols = [r for r in u.refs if r.count(".") == 2 and _unique_col(r)]  # a bare name in several tables: let the catalog
+    # search of the reply code find every table holding it
     if tables or cols:
         f["table"] = _cue(tables[0] if tables else cols[0].rsplit(".", 1)[0])
     if cols:
@@ -92,6 +96,19 @@ def _reading(u: Understanding, frame: dict[str, Any] | None) -> dict[str, Any]:
     if u.task in ("fresh", "nulls", "dups"):
         f["check"] = _cue(u.task)
     return {"fields": f, "asked": sorted(f), "ms": 0, "tokens": 0, "cost_usd": 0, "source": "v1"}
+
+
+def _unique_col(ref: str) -> bool:
+    from lvda.catalog import catalog_for
+
+    db = _db.get()
+    cat = catalog_for(db) if db is not None else None
+    if cat is None:
+        return True
+    bare = ref.rsplit(".", 1)[-1]
+    holders = [t for t, cols in cat.columns.items() if bare in cols and not t.split(".", 1)[1].startswith("stg_")
+               and not t.startswith("raw.")]
+    return len(holders) <= 1
 
 
 def _register_cues(database_id: int, texts: list[str], u: Understanding) -> None:
@@ -143,13 +160,13 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
 
     t_all = time.perf_counter()
     llm_keys.current_db.set(database_id)
+    _db.set(database_id)
     role = G._role(database_id, user_id)  # module attribute: the evaluation harness sets the persona here
     perm_group = "engineer" if role == "engineer" else "viewer"
     with obs.span("v1:state", "db"):
         st = S.load(cid)
         v_before = st.get("v", 0)
         view = catalog_view.view(database_id, role)
-    from lvda.catalog import catalog_for
 
     pii_names = sorted({c.rsplit(".", 1)[-1] for c in guard.protected(database_id)})
     sysp = system_prompt(pii_names)
@@ -197,7 +214,7 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
                 and (target_run or {}).get("status") == "answered":
             tk = "explain"  # "số này tính thế nào": the computation behind the answer just given (its SQL), not the card
         with obs.span("v1:text", "step", text_kind=tk):
-            out = paths.text(ctx, tk, question, target_run, reading, u.refs)
+            out = paths.text(ctx, tk, question, target_run, reading, u.refs, [m for m in u.metrics if m in view.metric_ids])
         if out is None:  # the fact-based reply needs SQL of its own (quality check with a condition, "write the SQL")
             dec.path, dec.frame = "adhoc", {"metrics": [], "periods": [], "filters": [], "standalone": u.standalone or question,
                                             "shape": u.shape}
