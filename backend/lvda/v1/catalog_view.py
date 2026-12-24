@@ -231,7 +231,7 @@ def lookup(v: View, col_hint: str, value: str) -> dict[str, Any] | None:
     if hit:
         return hit
     for c in cols:  # column with many values (cities): a read-only probe of that column
-        hit = _probe(c, value)
+        hit = _probe(c, value, v.database_id)
         if hit:
             return hit
     # the model may have named the wrong column: a value found in exactly one attribute of the filter list is that one
@@ -264,12 +264,10 @@ def _match(cards: dict[str, list[dict[str, Any]]], cols: list[str], want: str) -
 _probe_cache: dict[tuple[str, str], tuple[float, dict[str, Any] | None]] = {}
 
 
-def _probe(col: str, value: str) -> dict[str, Any] | None:
+def _probe(col: str, value: str, database_id: int | None = None) -> dict[str, Any] | None:
     """Read-only lookup of one value in one column (case-insensitive). Bound parameter, names from the catalog. Runs on
     its own reader connection: it is a name lookup, not an answer execution (the turn may still end in a clarification)."""
-    import psycopg
-
-    from lvda import config
+    from lvda import db
 
     key = (col, value.lower())
     hit = _probe_cache.get(key)
@@ -279,12 +277,9 @@ def _probe(col: str, value: str) -> dict[str, Any] | None:
     q = ".".join(f'"{p}"' for p in t.split("."))
     out = None
     try:
-        with psycopg.connect(config.READER_DSN, autocommit=False) as conn:
-            conn.execute("SET LOCAL statement_timeout = 3000")
-            conn.execute("SET LOCAL default_transaction_read_only = on")
+        with db.reader(database_id, timeout_ms=3000) as conn:  # the database's own read-only role
             rows = conn.execute(f'SELECT DISTINCT "{c}"::text FROM {q} WHERE lower("{c}"::text) = lower(%s) LIMIT 3',
                                 (value,)).fetchall()
-            conn.rollback()
         if rows:
             out = {"column": col, "value": str(rows[0][0]), "how": "probe"}
     except Exception:  # noqa: BLE001 - probe is a helper, never fatal

@@ -138,7 +138,8 @@ def test_compiled_sql_joins_the_table_of_its_dimension(mid, dim, n):
     frame = {"periods": ps, "dim": dim}
     assert C.supports(frame, m)[0]
     sql = C.compile_frame(frame, m)["sql"]
-    db.run_readonly("EXPLAIN " + sql)  # raises "missing FROM-clause entry" when a dimension's table is not joined
+    with db.reader(DB) as conn:  # raises "missing FROM-clause entry" when a dimension's table is not joined
+        conn.execute("EXPLAIN " + sql)
     if dim == "payment_type" and "fct_payments" not in m["canonical_sql"]:
         assert "payment_sequential = 1" in sql  # one payment row per order, as for one period
 
@@ -159,7 +160,8 @@ def test_filter_on_another_table_of_the_order_compiles_for_a_review_metric(col, 
     assert C.supports(frame, m)[0]
     c = C.compile_frame(frame, m)
     assert c["exists"]
-    db.run_readonly("EXPLAIN " + c["sql"])
+    with db.reader(DB) as conn:
+        conn.execute("EXPLAIN " + c["sql"])
 
 
 # ------------------------------------------------------------------ period specs: an empty spec is "not said", a spec without kind is read from its fields
@@ -776,3 +778,49 @@ def test_guard_still_allows_ordinary_functions(sql):
     from lvda.verifier import guard as sqlguard
 
     assert not sqlguard.check(sql, catalog_for(DB).allowed_schemas).blocked, sql
+
+
+# ------------------------------------------------------------------ tenant separation at the executor
+T2 = "ent_mart.fct_support_macros"  # a table of database 2
+
+
+@pytest.fixture
+def on_db():
+    from lvda import llm_keys
+
+    toks = []
+
+    def use(dbid):
+        toks.append(llm_keys.current_db.set(dbid))
+
+    yield use
+    for t in reversed(toks):
+        llm_keys.current_db.reset(t)
+
+
+def test_executor_switches_to_the_databases_own_role(on_db):
+    """Database 1's statements run as lvda_ro_db1: another tenant's schema is denied by the server, even through a
+    relation named in a string (table_to_xml) that the parser never sees as a table."""
+    import psycopg
+
+    from lvda import db
+
+    with db.reader(database_id=1) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
+        conn.execute(f"SELECT length(table_to_xml('{T2}', true, false, '')::text)")
+    with db.reader(database_id=2) as conn:
+        assert conn.execute(f"SELECT count(*) FROM {T2}").fetchone()[0] >= 0
+
+
+@pytest.mark.parametrize("sql", [f"SELECT length(table_to_xml('{T2}', true, false, '')::text)", f"SELECT count(*) FROM {T2}",
+                                 "SELECT count(*) FROM src_42.dim_customer"])
+def test_every_execution_of_database_1_stays_in_its_schemas(sql, on_db):
+    from lvda.agent import pipeline
+    from lvda.rag import execute
+
+    on_db(1)
+    res, err = pipeline._execute(sql)
+    assert res is None and err
+    res, err = execute.run(sql)
+    assert res is None and err
+    with pytest.raises(Exception):  # noqa: B017 - the plan step is refused too
+        execute.explain_gate(sql, {}, strict=False)

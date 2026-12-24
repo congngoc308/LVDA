@@ -20,7 +20,9 @@ def _no_real_jev(request, monkeypatch):
     # đọc mốc thời gian bằng LLM: DB dev có khóa LLM dùng chung, test không được gọi mạng (test cần thì tự giả lập)
     monkeypatch.setattr(timeparse, "llm_parse", lambda *a, **k: (None, {}))
     decision._cache.clear()
+    tok = llm_keys.current_db.set(None)  # the database of a turn (also picks the executor's role): never leaks across tests
     yield
+    llm_keys.current_db.reset(tok)
     decision._cache.clear()
 
 

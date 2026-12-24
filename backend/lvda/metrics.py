@@ -215,4 +215,4 @@ def run_certified(database_id: int, metric_id: str, start: str | None = None, en
     if start or end:
         interp["time"] = {"start": start or "2016-01-01", "end": end or "2019-01-01", "label": f"{start} → {end}"}
     sql = metric_sql.reference_sql(m, interp)
-    return {"metric_id": metric_id, "sql": sql, **db.run_readonly(sql, max_rows=200)}
+    return {"metric_id": metric_id, "sql": sql, **db.run_readonly(sql, max_rows=200, database_id=database_id)}

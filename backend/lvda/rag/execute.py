@@ -16,7 +16,7 @@ from typing import Any
 
 import psycopg
 
-from lvda import config
+from lvda import config, db
 from lvda.agent.answer import _label, compose, format_value, guard_numbers
 from lvda.db import _jsonable
 
@@ -37,12 +37,11 @@ def _walk(node: dict[str, Any]):
 
 def explain_gate(sql: str, params: dict[str, Any], strict: bool) -> dict[str, Any]:
     s, p = _bind(sql, params)
-    with psycopg.connect(config.READER_DSN, autocommit=False) as conn:
-        conn.execute(f"SET LOCAL statement_timeout = {config.STATEMENT_TIMEOUT_MS}")
+    db.screen(sql)
+    with db.reader() as conn:  # the database's own read-only role: the plan is refused for other tenants' schemas too
         cur = psycopg.ClientCursor(conn)
         cur.execute("EXPLAIN (FORMAT JSON) " + s, p or None)
         plan = cur.fetchone()[0][0]["Plan"]
-        conn.rollback()
     issues, warnings = [], []
     if plan.get("Total Cost", 0) > config.EXPLAIN_MAX_COST:
         issues.append(f"Chi phí ước tính {plan['Total Cost']:.0f} vượt trần {config.EXPLAIN_MAX_COST:.0f}")
@@ -63,13 +62,11 @@ def explain_gate(sql: str, params: dict[str, Any], strict: bool) -> dict[str, An
 def run(sql: str, params: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str | None]:
     s, p = _bind(sql, params or {})
     try:
-        with psycopg.connect(config.READER_DSN, autocommit=False) as conn:
-            conn.execute(f"SET LOCAL statement_timeout = {config.STATEMENT_TIMEOUT_MS}")
-            conn.execute("SET LOCAL default_transaction_read_only = on")
+        db.screen(sql)  # the SQL guard again at the executor (one read statement, no blocked function, own schemas)
+        with db.reader() as conn:
             cur = conn.execute(s, p or None)
             cols = [d.name for d in cur.description] if cur.description else []
             rows = cur.fetchmany(config.MAX_ROWS + 1)
-            conn.rollback()
     except psycopg.errors.QueryCanceled:
         return None, "Truy vấn chạy quá 10 giây nên đã bị hủy."
     except psycopg.Error as e:

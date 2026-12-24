@@ -112,7 +112,8 @@ def _banned_name(name: str) -> bool:
     return name in BANNED_FUNCS or name.startswith(BANNED_PREFIXES) or any(p in name for p in BANNED_PARTS)
 
 
-def check(sql: str, allowed_schemas: set[str]) -> GuardResult:
+def check(sql: str, allowed_schemas: set[str] | None) -> GuardResult:
+    """allowed_schemas None: no schema list known (the function and statement policy still apply)."""
     try:
         statements = [s for s in sqlglot.parse(sql, read="postgres") if s is not None]
     except ParseError as e:
@@ -141,7 +142,7 @@ def check(sql: str, allowed_schemas: set[str]) -> GuardResult:
                 and not (isinstance(node.this, exp.Identifier) and node.this.quoted):
             return GuardResult(blocked=f"Không được đọc thông tin phiên ({node.name}).")
         if isinstance(node, exp.Table):
-            if node.db and node.db.lower() not in allowed_schemas:
+            if node.db and allowed_schemas is not None and node.db.lower() not in allowed_schemas:
                 return GuardResult(blocked=f"Không được đọc schema “{node.db}”.")
             if not node.db and node.name.lower().startswith("pg_") and node.name not in cte_names:
                 return GuardResult(blocked=f"Không được đọc bảng hệ thống “{node.name}”.")

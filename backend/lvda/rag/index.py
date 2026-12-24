@@ -182,14 +182,14 @@ def _cards(database_id: int, cat: Catalog) -> list[dict[str, Any]]:
         cards.append({"kind": "join", "key": f"{k0}={k1}", "domain": r["child"].split(".")[0], "title": f"{r['child']} → {r['parent']}",
                       "body": body, "trust": 0.2, "meta": {"child": r["child"], "parent": r["parent"], "keys": r["keys"],
                                                          "unique_when": r.get("unique_when"), "cardinality": "n-1"}})
-    cards += _value_cards(cat)
+    cards += _value_cards(cat, database_id)
     for q in db.fetch_all("SELECT id, question, sql, metric_id FROM app.verified_queries WHERE database_id = %s AND active", (database_id,)):
         cards.append({"kind": "example", "key": f"vq:{q['id']}", "domain": "example", "title": q["question"],
                       "body": q["question"], "trust": 0.4, "meta": {"sql": q["sql"], "metric_id": q["metric_id"], "verdict": "green"}})
     return cards
 
 
-def _value_cards(cat: Catalog) -> list[dict[str, Any]]:
+def _value_cards(cat: Catalog, database_id: int | None = None) -> list[dict[str, Any]]:
     """Giá trị thực tế của cột phân loại ít giá trị (không quét cột PII, không quét bảng raw/staging)."""
     out: list[dict[str, Any]] = []
     for table, cols in cat.columns.items():
@@ -208,7 +208,7 @@ def _value_cards(cat: Catalog) -> list[dict[str, Any]]:
                 continue
             try:
                 res = db.run_readonly(f'SELECT {col} AS v, count(*) AS n FROM {table} WHERE {col} IS NOT NULL '
-                                      f'GROUP BY 1 ORDER BY 2 DESC LIMIT {MAX_DISTINCT + 1}')
+                                      f'GROUP BY 1 ORDER BY 2 DESC LIMIT {MAX_DISTINCT + 1}', database_id=database_id)
             except Exception:  # noqa: BLE001 - bảng chỉ có trong catalog (không có dữ liệu) thì bỏ qua
                 continue
             rows = res["rows"]
