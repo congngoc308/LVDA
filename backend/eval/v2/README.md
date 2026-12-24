@@ -26,6 +26,7 @@ another key before it moves on.
 | Validate a dataset (never edits it) | `$PY -m eval.v2.run --validate --data eval/v2/data/olist_dev.jsonl --catalog-db 1 --live` (`--live` re-runs gold SQL against the snapshot) |
 | Run a configuration | `$PY -m eval.v2.run --data eval/v2/data/olist_dev.jsonl --data eval/v2/data/memory_dev.jsonl --run-id base-1223 --runs 3 --parallel 2` |
 | Resume after an interruption | the same command with the same `--run-id` |
+| Rebase onto a newer dataset | the same command with a new `--run-id` and `--reuse-from <old-run>` |
 | Ablation / variant | add `--env LVDA_ABLATE=m2 --env ...` and/or `--backend D:/CODE/LVDA-wt/ablate/backend`, new `--run-id` |
 | Pin the generator model | `--pin gemini:gemini-3.1-flash-lite` (no fallback to a stronger model; failures are errors) |
 | Report | `$PY -m eval.v2.report base-1223` |
@@ -74,6 +75,14 @@ Per turn the record holds: status, behaviour class, final SQL, result table (and
 operations), answer text, retrieved context (`interpretation.retrieval`: schema slice tables/columns), memory state
 (reference, rewritten question, turn memory, conversation constraints), every LLM call with the model that served it,
 LLM/JEV call counts, tokens, per-node and total latency, executions, would-be learning writes, PII lookups, errors.
+
+Rebasing onto a newer dataset (`--reuse-from <run>`): when a dataset revision changes gold SQL, expectations, notes
+or provenance but not the questions, the earlier observations of the system are still valid for the same
+configuration. Every conversation whose database, persona and exact sequence of turn questions match a conversation
+of the source run has its records (every run index, with comparison tables recovered for the source) copied into the
+new run, marked `reused_from`, and is scored against the current gold; the others are run. The source run must have
+the same configuration hash (code, overrides, pin, learning freeze, harness version), otherwise the reuse is refused.
+The new run's dataset snapshot is the current files; `manifest.reuse` counts reused and re-run conversations.
 
 Re-scoring an old run without re-running the pipeline: `$PY -m eval.v2.report <run> --rehydrate --refresh-pii` re-runs
 read-only the recorded non-final SQL of each turn (comparison and reference queries; runs from 24/12 on keep these tables

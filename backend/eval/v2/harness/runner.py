@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import schema
-from .util import BACKEND_DIR, V2_DIR, is_sealed, mask_env, run_dir, write_json
+from .util import BACKEND_DIR, V2_DIR, is_sealed, mask_env, resolve_run, run_dir, write_json
 
 EVAL_HYGIENE = "@eval_hygiene"
 BOOT = "import sys; sys.path.insert(1, {v2!r}); from harness.worker import main; main(sys.argv[1:])"
@@ -98,6 +98,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="let the system learn from the eval traffic (default off: LVDA_ABLATE=@eval_hygiene and frozen stores)")
     ap.add_argument("--allow-sealed", action="store_true", help="open *_test* files (final owner-approved run only)")
     ap.add_argument("--force", action="store_true", help="resume a run id whose configuration hash differs")
+    ap.add_argument("--reuse-from", default=None,
+                    help="copy records of an earlier run (same configuration) for conversations whose questions are unchanged")
     ap.add_argument("--validate", action="store_true", help="only validate the data files and exit")
     ap.add_argument("--catalog-db", type=int, default=None, help="with --validate: check expected_columns against this db's catalog")
     ap.add_argument("--live", action="store_true", help="with --validate: re-run gold SQL and compare with the snapshot")
@@ -129,7 +131,8 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"{backend} has no lvda package")
     cfg = {"run_id": rid, "run_dir": str(rd), "data_files": files, "runs": a.runs, "parallel": a.parallel, "env": env,
            "env_masked": mask_env(env), "only": [x.strip() for x in a.only.split(",") if x.strip()] or None, "limit": a.limit,
-           "freeze_learning": not a.allow_learning, "allow_sealed": a.allow_sealed, "force": a.force, "label": a.label}
+           "freeze_learning": not a.allow_learning, "allow_sealed": a.allow_sealed, "force": a.force, "label": a.label,
+           "reuse_from": str(resolve_run(a.reuse_from)) if a.reuse_from else None}
     cfg_path = rd / "worker_config.json"
     write_json(cfg_path, {**cfg, "env": {k: v for k, v in env.items() if k in cfg["env_masked"] and cfg["env_masked"][k] != "***"}})
     child_env = {**os.environ, "PYTHONUTF8": "1", **env}

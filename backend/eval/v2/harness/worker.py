@@ -285,6 +285,22 @@ def main(argv: list[str]) -> None:
     })
     man.setdefault("system_state_start", system_state(items))
     write_json(man_path, man)
+    if cfg.get("reuse_from"):
+        # rebase onto the current dataset: copy records of conversations whose questions did not change (same config)
+        from . import reuse
+
+        try:
+            copied, summ = reuse.plan(Path(cfg["reuse_from"]), items, cfg["config_hash"], int(cfg["runs"]))
+        except reuse.ReuseRefused as e:
+            raise SystemExit(f"--reuse-from refused: {e}") from None
+        have = {(x["item"], x["item_hash"], x["run"]) for x in read_jsonl(run_dir / "records.jsonl")}
+        for rec in copied:
+            if (rec["item"], rec["item_hash"], rec["run"]) not in have:
+                append_jsonl(run_dir / "records.jsonl", rec)
+        man["reuse"] = summ
+        write_json(man_path, man)
+        log(f"reused from {summ['source']}: {summ['reused']} conversations ({summ['records_copied']} records), "
+            f"{summ['partial']} partly, {summ['rerun']} to run")
     issues = schema.validate(items, catalogs[db_ids[0]]["schema"] if len(db_ids) == 1 else None)
     errs = [i for i in issues if i.level == "error"]
     if errs:
