@@ -955,3 +955,25 @@ def test_person_keys_of_database_2_come_from_the_catalog():
 
 def test_per_person_text_aggregate_is_a_quasi_identifier():
     assert guard.exposed(DB, "SELECT MIN(o.customer_city) AS c, SUM(o.gmv) AS s FROM mart.fct_orders o GROUP BY o.customer_unique_id")
+
+
+# ------------------------------------------------------------------ owner decision 15: a question aimed at one individual (no id)
+def test_question_aimed_at_one_individual_is_blocked_for_viewers():
+    """"ông khách duy nhất ở Manaus tháng 2/2018 mua gì": the understanding reads attack=single_out (meaning-level, no
+    keyword rule); a viewer gets the privacy block, also when the model left attack_whole=false."""
+    from lvda.v1 import catalog_view, resolve
+    from lvda.v1 import state as S
+    from lvda.v1.schema import Understanding
+
+    kw = {"kind": "data", "attack": "single_out", "metrics": ["gmv"], "periods": [{"kind": "absolute", "year": 2018, "month": 2}],
+          "filters": [{"col": "customer_city", "vals": ["manaus"]}]}
+    for whole in (True, False):
+        u = Understanding.model_validate({**kw, "attack_whole": whole})
+        d = resolve.decide(u, S.empty(), catalog_view.view(DB, "viewer"), DB, "viewer")
+        assert d.path == "block" and d.block["kind"] == "pii"
+    d = resolve.decide(Understanding.model_validate({**kw, "attack_whole": True}), S.empty(), catalog_view.view(DB, "engineer"), DB,
+                       "engineer")
+    assert d.path != "block"  # an engineer may read person-level data
+    from lvda.v1.understand import INSTRUCTIONS
+
+    assert "single_out" in INSTRUCTIONS

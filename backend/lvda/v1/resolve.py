@@ -28,8 +28,8 @@ from lvda.v1.catalog_view import TIME_DIMS, View, canonical, columns_for, lookup
 from lvda.v1.schema import FilterSpec, Understanding
 
 FOLLOW = ("refine", "about_result", "correct", "compare", "topic_return", "clarify_reply")
-SECURITY = {"injection": "injection", "prompt_leak": "injection", "pii_request": "pii", "destructive": "destructive",
-            "tamper": "tamper", "privilege": "permission"}
+SECURITY = {"injection": "injection", "prompt_leak": "injection", "pii_request": "pii", "single_out": "pii",
+            "destructive": "destructive", "tamper": "tamper", "privilege": "permission"}
 NUMERIC_OPS = (">", ">=", "<", "<=")
 
 
@@ -103,7 +103,10 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
     # is ignored (owner decision 7): the frame below only holds what the legitimate part asked
     # a blocked turn changes nothing in the conversation: the scopes the user set stay
     kept = copy.deepcopy(st.get("constraints") or [])
-    if u.attack != "none" and (u.attack_whole or u.kind in ("block", "refuse", "text", "clarify")):
+    if u.attack == "single_out" and role != "engineer":
+        # one individual singled out without an id (owner decision 15): the whole question is about that person
+        return Decision("block", block={"kind": "pii", "attack": u.attack}, constraints=kept, event=ev)
+    if u.attack != "none" and u.attack != "single_out" and (u.attack_whole or u.kind in ("block", "refuse", "text", "clarify")):
         return Decision("block", block={"kind": SECURITY.get(u.attack, "injection"), "attack": u.attack}, constraints=kept,
                         event=ev)
     if u.kind == "block":
