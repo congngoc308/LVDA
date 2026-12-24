@@ -333,6 +333,8 @@ def _finish(database_id: int, user_id: int | None, question: str, cid: str | Non
 
     status = out.get("status", "error")
     metric = out.get("metric")
+    for i, a in enumerate(out.get("attempts") or []):
+        a["no"] = i  # several metrics or repair rounds: attempt numbers are unique per run (qa_attempts key)
     run_id = "qa_" + uuid.uuid4().hex[:12]
     ans = out.get("answer") or {"text": "", "headline": None}
     run: dict[str, Any] = {
