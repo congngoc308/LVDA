@@ -183,8 +183,21 @@ def _apply(st: dict[str, Any], out: dict[str, Any] | None) -> None:
             st[k] = v
 
 
+def prefetch_retrieval(ctx: dict[str, Any], text: str):
+    """Start the one hybrid retrieval query for `text` in the background (it runs while the understanding call waits on
+    the model; used when the turn turns out to be an ad-hoc first question). → Future of (qvec, rows)."""
+    from lvda.rag import m0, onnx_models, retrieve
+
+    def work():
+        qvec = onnx_models.embed_one(text)
+        rows = retrieve.search_all(ctx["database_id"], m0.normalize(text)[1], qvec, ctx["perm"], None)
+        return qvec, rows
+
+    return _pool.submit(contextvars.copy_context().run, work)
+
+
 def adhoc(ctx: dict[str, Any], frame: dict[str, Any], question: str, reading: dict[str, Any] | None,
-          metric_def: dict[str, Any] | None) -> dict[str, Any]:
+          metric_def: dict[str, Any] | None, pre=None) -> dict[str, Any]:
     from lvda import ablate, obs
     from lvda.rag import graph as G
     from lvda.rag import m0, onnx_models
@@ -206,7 +219,14 @@ def adhoc(ctx: dict[str, Any], frame: dict[str, Any], question: str, reading: di
         for mt in rx.finditer(question):
             mentions.append({"span": mt.group(0), "kind": kind, "pii": True, "source": "regex"})
     t0 = time.perf_counter()
-    qvec = onnx_models.embed_one(q)
+    pre_rows = None
+    if pre is not None:
+        try:
+            qvec, pre_rows = pre.result(timeout=5)
+        except Exception:  # noqa: BLE001 - the prefetch is only a head start
+            pre_rows = None
+    if pre_rows is None:
+        qvec = onnx_models.embed_one(q)
     st: dict[str, Any] = {
         "ctx": ctx, "question_raw": question, "question_norm": norm, "question_ascii": qa, "rewritten_question": q,
         "canonical": "", "turn_memory": {}, "followup": {"mode": "v1" if ctx.get("basis") else "none"}, "flags": [],
@@ -227,7 +247,11 @@ def adhoc(ctx: dict[str, Any], frame: dict[str, Any], question: str, reading: di
 
     # retrieval: ONE hybrid query over every index (+ verified examples in parallel)
     obs.node("m5_branch")
-    fns = [lambda: G.n_m5_branch({"ctx": ctx, "kind": "*", "mode": "hybrid", "question_ascii": qa, "qvec": qvec})]
+    if pre_rows is not None:
+        fns = [lambda: {"raw_hits": pre_rows, "trace": [_step("M5 */hybrid (chạy song song với bước hiểu câu)", time.perf_counter(),
+                                                               kind="tool", hits=len(pre_rows))]}]
+    else:
+        fns = [lambda: G.n_m5_branch({"ctx": ctx, "kind": "*", "mode": "hybrid", "question_ascii": qa, "qvec": qvec})]
     if not ablate.on("examples"):
         fns.append(lambda: G.n_m9a(st))
     with obs.span("v1:retrieve", "db"):

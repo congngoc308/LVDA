@@ -177,6 +177,10 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
             extra = {"tables": catalog_view.slice_for(view, " ".join(x for x in (question, act.get("standalone")) if x))}
     system, user, manifest = context.build_context("understand", system=sysp, catalog=view.text, state=st, question=question,
                                                    today=clock.today(), data_range=clock.data_range(database_id), extra=extra)
+    pre = None
+    if view.tables and not st.get("frames"):
+        # first question of a conversation: retrieval for a possible ad-hoc SQL runs while the model reads the question
+        pre = paths.prefetch_retrieval({"database_id": database_id, "perm": {"hide_pii": perm_group != "engineer"}}, question)
     rd = _understand(system, user, manifest)
     u = rd.u
     ctx = {"database_id": database_id, "user_id": user_id, "role": role, "perm_group": perm_group,
@@ -254,7 +258,8 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
         from lvda.rag.gateway import hedge
 
         with obs.span("v1:adhoc", "step"), hedge(4.0):  # 10 s turn cap: a slow first model is hedged early
-            out = paths.adhoc(ctx, frame, question, reading, mdef)
+            use_pre = pre if (dec.event.get("relation") in (None, "new") and not ctx.get("basis")) else None
+            out = paths.adhoc(ctx, frame, question, reading, mdef, pre=use_pre)
         dec.path = "adhoc"
     return _finish(database_id, user_id, question, cid, request_id, persist, role, st, v_before, u, rd, dec, out, t_all)
 
@@ -341,12 +346,15 @@ def _finish(database_id: int, user_id: int | None, question: str, cid: str | Non
     }
     if status == "answered" and isinstance(run["answer"], dict) and run.get("result"):
         try:
-            run["answer"]["charts"] = chart.charts_for(run, out.get("chart_hint"), use_llm=False)
+            with obs.span("v1:chart", "step"):
+                run["answer"]["charts"] = chart.charts_for(run, out.get("chart_hint"), use_llm=False)
         except Exception:  # noqa: BLE001 - a chart must never break an answer
             log.warning("chart", exc_info=True)
-    run = guard.apply(database_id, role, run)
+    with obs.span("v1:guard", "step"):
+        run = guard.apply(database_id, role, run)
     # ---- state write: frame of an answered data turn, pending clarification, constraints
-    turn = conversations.next_turn(cid) if cid else 1
+    with obs.span("v1:turn_no", "db"):
+        turn = conversations.next_turn(cid) if cid else 1
     new = dict(st)
     new["constraints"] = [{**c, "since": c.get("since") or turn} for c in dec.constraints]
     if dec.path == "clarify":
@@ -384,9 +392,10 @@ def _finish(database_id: int, user_id: int | None, question: str, cid: str | Non
                     "llm_calls": len(llm), "latency_ms": round((time.perf_counter() - t_all) * 1000), "steps": steps,
                     "engine": "v1", "context_tokens": rd.manifest.get("total")}
     if persist:
-        run = _persist(database_id, user_id, run)
-        if cid:
-            S.save(cid, new)
+        with obs.span("v1:persist", "db"):
+            run = _persist(database_id, user_id, run)
+            if cid:
+                S.save(cid, new)
     return run
 
 
