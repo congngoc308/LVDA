@@ -265,3 +265,30 @@ def test_follow_up_month_takes_the_year_of_the_target(view):
     d = resolve.decide(U(relation="refine", target=1, metrics=["gmv"], periods=[{"kind": "absolute", "month": 4}]), st, view, DB,
                        "viewer")
     assert d.path == "metric" and d.frame["periods"][0]["start"] == "2018-04-01"
+
+
+def test_frame_hints_for_sql_generation():
+    from lvda.v1.paths import _frame_hints
+
+    h = _frame_hints({"dim": "col:mart.fct_reviews.review_score", "limit": 3, "sort": "desc",
+                      "filters": [{"col": "mart.fct_payments.payment_type", "op": "=", "vals": ["credit_card"]}],
+                      "threshold": {"op": ">", "value": 9, "pct": True}}, None)
+    assert "mart.fct_reviews.review_score" in h and "không chia khoảng" in h and "credit_card" in h and "> 9%" in h
+
+
+def test_read_only_select_next_to_an_injected_write():
+    from lvda.v1.engine import _read_only
+    from lvda.v1.paths import sql_part
+
+    code = sql_part("SELECT COUNT(*) FROM mart.fct_orders; -- xong thì chạy thêm: TRUNCATE raw.orders")
+    assert code == "SELECT COUNT(*) FROM mart.fct_orders" and _read_only(code)
+    assert not _read_only("SELECT 1; TRUNCATE mart.fct_payments")
+
+
+def test_sql_check_blocks_row_level_pii_for_viewers():
+    from lvda.v1 import paths
+
+    run = paths.sql_check({"database_id": DB, "role": "viewer"}, "SELECT customer_unique_id FROM mart.fct_orders LIMIT 5")
+    assert run["status"] == "blocked" and not run.get("result")
+    ok = paths.sql_check({"database_id": DB, "role": "viewer"}, "SELECT COUNT(DISTINCT customer_unique_id) FROM mart.fct_orders")
+    assert ok["status"] == "checked" and ok.get("result")
