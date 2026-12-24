@@ -292,3 +292,20 @@ def test_text_turn_that_needs_sql_keeps_the_conversation_scopes(monkeypatch):
     monkeypatch.setattr(paths, "adhoc", fake_adhoc)
     engine.answer(DB, None, "viết SQL tính doanh thu theo tháng", cid="c_review", request_id="r2", persist=False)
     assert [f["col"] for f in seen["frame"]["filters"]] == [SCOPE["col"]]
+
+
+@pytest.mark.parametrize("outer", [{"quarter": 1}, {}])
+def test_compare_of_nested_periods_is_not_compiled_into_one_row(outer):
+    """"tháng 3 so với cả quý 1 năm 2018": one CASE over the periods puts every March row in the quarter, so the compiled
+    answer had one row (the quarter) and no March. Nested periods are not compiled."""
+    from lvda.metrics import list_metrics
+    from lvda.v1 import clock
+    from lvda.v1 import compile as C
+
+    m = {x["id"]: x for x in list_metrics(DB)}["gmv"]
+    big = clock.resolve({"kind": "absolute", "year": 2018, **outer}, DB)["period"]
+    small = clock.resolve({"kind": "absolute", "year": 2018, "month": 3}, DB)["period"]
+    ok, why = C.supports({"periods": sorted([big, small], key=lambda p: p["start"])}, m)
+    assert not ok and why
+    y17 = clock.resolve({"kind": "absolute", "year": 2017}, DB)["period"]
+    assert C.supports({"periods": [y17, big]}, m)[0]  # periods side by side still compile

@@ -74,6 +74,10 @@ def supports(frame: dict[str, Any], metric: dict[str, Any]) -> tuple[bool, str |
             return False, f"bộ lọc {f.get('col')} ngoài phạm vi của chỉ số chuẩn"
     if frame.get("shape") in ("list", "distribution"):
         return False, "dạng kết quả cần SQL riêng"
+    ps = frame.get("periods") or []
+    if any(str(a["start"]) < str(b["end"]) and str(b["start"]) < str(a["end"]) for i, a in enumerate(ps) for b in ps[i + 1:]):
+        # one CASE over the periods puts every row of the inner period in the outer one (tháng 3 vs quý 1)
+        return False, "các kỳ so sánh lồng nhau cần SQL riêng"
     return True, None
 
 
