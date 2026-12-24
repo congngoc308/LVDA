@@ -169,8 +169,27 @@ def _understand(system: str, user: str, manifest: dict[str, Any], und=None) -> R
 
 
 # ------------------------------------------------------------------ the turn
+def _ui(u: Understanding, pick_turn: int | None, new_q: bool, metric_id: str | None, view: Any) -> Understanding:
+    """The user's explicit choices in the UI outrank the understanding's reading of the same thing: the turn picked with
+    "Hỏi tiếp" or the reference chooser (the question follows it), "câu mới" (the question follows nothing), the metric
+    picked for the question."""
+    upd: dict[str, Any] = {}
+    if pick_turn is not None and u.relation != "reset":
+        upd["target"] = pick_turn
+        if u.relation == "new":
+            upd["relation"] = "refine"
+    elif new_q and u.relation not in ("new", "reset"):
+        upd.update(relation="new", target=None)
+    if metric_id and metric_id in view.metric_ids and u.kind == "data":
+        upd["metrics"] = [metric_id]
+    return u.model_copy(update=upd) if upd else u
+
+
 def answer(database_id: int, user_id: int | None, question: str, *, cid: str | None, request_id: str, persist: bool = True,
-           sql_code: str | None = None) -> dict[str, Any]:
+           sql_code: str | None = None, context_run_id: str | None = None, target_run_id: str | None = None,
+           metric_id: str | None = None) -> dict[str, Any]:
+    """context_run_id ("Hỏi tiếp") / target_run_id (the turn the user picked; "none" = a new question) / metric_id (the
+    metric the user picked) come from the UI and are mapped onto the state document."""
     from lvda import llm_keys
     from lvda.rag import graph as G
     from lvda.settings import get_settings
@@ -184,6 +203,11 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
         st = S.load(cid)
         v_before = st.get("v", 0)
         view = catalog_view.view(database_id, role)
+    picked = context_run_id or (target_run_id if target_run_id and target_run_id != "none" else None)
+    pick_turn = next((int(f["turn"]) for f in (st.get("frames") or {}).values() if picked and f.get("run_id") == picked), None)
+    new_q = target_run_id == "none" and not context_run_id
+    # the prompt shows the picked turn as the one under discussion, and none for a question the user marked as new
+    st_ctx = {**st, "active": pick_turn} if pick_turn is not None else ({**st, "active": None} if new_q else st)
 
     pii_names = sorted({c.rsplit(".", 1)[-1] for c in guard.protected(database_id)})
     sysp = system_prompt(pii_names)
@@ -191,10 +215,10 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
     kept: dict[str, Any] = {}
     if not view.tables:  # large warehouse: the tables retrieval finds for this question (active frame included)
         with obs.span("v1:slice", "db"):
-            act = S.active(st) or {}
+            act = S.active(st_ctx) or {}
             extra = {"tables": catalog_view.slice_for(view, " ".join(x for x in (question, act.get("standalone")) if x),
                                                       keep=kept)}
-    system, user, manifest = context.build_context("understand", system=sysp, catalog=view.text, state=st, question=question,
+    system, user, manifest = context.build_context("understand", system=sysp, catalog=view.text, state=st_ctx, question=question,
                                                    today=clock.today(), data_range=clock.data_range(database_id), extra=extra)
     pre = None
     if kept.get("rows") is not None:
@@ -204,7 +228,7 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
         # first question of a conversation: retrieval for a possible ad-hoc SQL runs while the model reads the question
         pre = paths.prefetch_retrieval({"database_id": database_id, "perm": {"hide_pii": perm_group != "engineer"}}, question)
     rd = _understand(system, user, manifest)
-    u = rd.u
+    u = rd.u = _ui(rd.u, pick_turn, new_q, metric_id, view)
     ctx = {"database_id": database_id, "user_id": user_id, "role": role, "perm_group": perm_group,
            "perm": {"hide_pii": perm_group != "engineer"}, "metric_id": None, "no_cache": True,
            "settings": get_settings(database_id), "request_id": request_id, "prev": None, "basis": None, "standalone": None,
@@ -223,7 +247,11 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
         dec = resolve.decide(u, st, view, database_id, role)
         sp.update(path=dec.path, relation=dec.event.get("relation"))
     target_run = G._load_run((dec.target or {}).get("run_id"), database_id) if dec.target else None
-    if not target_run and dec.path == "text" and S.active(st):
+    if picked or new_q:
+        dec.event["ui"] = {"run_id": picked, "turn": pick_turn, "new": new_q}
+    if not target_run and dec.path == "text" and picked:
+        target_run = G._load_run(picked, database_id)  # a picked turn without a data frame (a text or SQL-check turn)
+    elif not target_run and dec.path == "text" and S.active(st) and not new_q:
         target_run = G._load_run(S.active(st).get("run_id"), database_id)
     ctx["prev"] = target_run
     out: dict[str, Any] | None = None
@@ -232,7 +260,8 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
     if sql_code and (dec.path != "block" or legit):
         with obs.span("v1:sql_check", "step"):
             mids = [m for m in u.metrics if m in view.metric_ids]
-            run = paths.sql_check(ctx, sql_code, mids[0] if len(mids) == 1 else None)
+            chosen = metric_id if metric_id in view.metric_ids else (mids[0] if len(mids) == 1 else None)
+            run = paths.sql_check(ctx, sql_code, chosen)
         run.update(question=question, conversation_id=cid)
         if (legit or (u.kind == "data" and u.text_kind != "sql")) and run.get("status") == "checked" and run.get("result"):
             # the user wants the numbers of the pasted SELECT (not a review of it): answer with the result
@@ -340,7 +369,8 @@ def _interp(dec: resolve.Decision, out: dict[str, Any], u: Understanding, view: 
     }
     if dec.event.get("relation") not in (None, "new", "reset") and dec.event.get("target") is not None:
         it["reference"] = {"relation": dec.event.get("relation"), "turn": dec.event.get("target"),
-                           "run_id": (dec.target or {}).get("run_id"), "source": "v1", "confidence": u.conf}
+                           "run_id": (dec.target or {}).get("run_id"), "source": "user" if dec.event.get("ui") else "v1",
+                           "confidence": 1.0 if dec.event.get("ui") else u.conf}
     else:
         it["reference"] = {"relation": "new", "run_id": None, "source": "v1"}
     if out.get("clarify") or dec.path == "clarify":
@@ -471,14 +501,15 @@ def _finish_sql(database_id: int, user_id: int | None, run: dict[str, Any], pers
     return run
 
 
-def sql_question(database_id: int, user_id: int | None, sql: str, *, cid: str | None, request_id: str, persist: bool) -> dict:
+def sql_question(database_id: int, user_id: int | None, sql: str, *, cid: str | None, request_id: str, persist: bool,
+                 metric_id: str | None = None) -> dict:
     """Pure SQL pasted by the user (no natural-language part): verifier, then execution under the PII policy. 0 LLM."""
     from lvda.agent.pipeline import _persist
     from lvda.rag import graph as G
 
     role = G._role(database_id, user_id)
     ctx = {"database_id": database_id, "role": role}
-    run = guard.apply(database_id, role, paths.sql_check(ctx, sql))
+    run = guard.apply(database_id, role, paths.sql_check(ctx, sql, metric_id))  # metric_id: the metric the user picked
     run.update(conversation_id=cid, request_id=request_id)
     run.setdefault("interpretation", {})["engine"] = "v1"
     run["usage"]["engine"] = "v1"

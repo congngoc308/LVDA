@@ -218,7 +218,7 @@ def test_question_with_english_words_is_not_checked_as_sql(q, monkeypatch):
     monkeypatch.setenv("LVDA_ASK_ENGINE", "v1")
     seen = {}
 
-    def fake_answer(database_id, user_id, question, *, cid, request_id, persist=True, sql_code=None):
+    def fake_answer(database_id, user_id, question, *, cid, request_id, persist=True, sql_code=None, **ui):
         seen["sql_code"] = sql_code
         return {"status": "answered"}
 
@@ -630,3 +630,75 @@ def test_monthly_values_of_two_years_keep_the_months(view=None):
     u2 = Understanding.model_validate({"metrics": ["gmv"], "dim": "year", "shape": "compare",
                                        "periods": [{"kind": "absolute", "year": 2017}, {"kind": "absolute", "year": 2018}]})
     assert resolve.decide(u2, S.empty(), v, DB, "viewer").frame["dim"] is None
+
+
+# ------------------------------------------------------------------ UI choices: "Hỏi tiếp", the referenced turn, the chosen metric
+def _two_turns():
+    from lvda.v1 import state as S
+
+    st = S.empty()
+    S.add_frame(st, {"turn": 1, "run_id": "qa_t1", "metrics": ["gmv"], "periods": [], "dim": None, "shape": "single", "kind": "metric",
+                     "filters": [{"col": "mart.fct_order_items.category", "op": "=", "vals": ["toys"]}]})
+    S.add_frame(st, {"turn": 2, "run_id": "qa_t2", "metrics": ["order_count"], "periods": [], "filters": [], "dim": None,
+                     "shape": "single", "kind": "metric"})
+    st["v"] = 2
+    return st
+
+
+def _ui_answer(monkeypatch, u_kw, **ui):
+    from lvda import conversations
+    from lvda.agent import pipeline
+    from lvda.rag import graph as G
+    from lvda.v1 import engine
+    from lvda.v1 import state as S
+    from lvda.v1.schema import Understanding
+
+    monkeypatch.setenv("LVDA_ASK_ENGINE", "v1")
+    monkeypatch.setattr(conversations, "exists", lambda db, cid: True)
+    monkeypatch.setattr(conversations, "next_turn", lambda cid: 3)
+    monkeypatch.setattr(S, "load", lambda cid: _two_turns())
+    monkeypatch.setattr(G, "_load_run", lambda rid, db: None)
+    u = Understanding.model_validate(u_kw)
+    monkeypatch.setattr(engine, "_understand", lambda s, q, m, und=None: engine.Reading(u, {}, m, 1.0))
+    monkeypatch.setattr(engine.paths, "metric", lambda ctx, frame: {"status": "answered", "answer": {"text": "ok", "headline": None},
+                                                                     "result": {"columns": ["x"], "rows": [[1]]}, "sql": None,
+                                                                     "attempts": [], "steps": []})
+    run = pipeline._answer(DB, None, "q", context_run_id=ui.get("context_run_id"), prev_run_id=None, metric_id=ui.get("metric_id"),
+                           persist=False, request_id="rui", conversation_id="c_ui", target_run_id=ui.get("target_run_id"))
+    return run["interpretation"]["memory"]
+
+
+def test_user_choice_of_a_new_question_is_honoured(monkeypatch):
+    mem = _ui_answer(monkeypatch, {"relation": "refine", "target": 2, "metrics": ["gmv"], "dim": "customer_state"},
+                     target_run_id="none")
+    assert mem["relation"] == "new" and not mem["frame"]["filters"]
+
+
+def test_ask_further_on_a_turn_follows_that_turn(monkeypatch):
+    """"Hỏi tiếp" on turn 1 while turn 2 is active: the question refines turn 1 (its metric and filter), even when the
+    understanding read it as new."""
+    mem = _ui_answer(monkeypatch, {"relation": "new", "dim": "customer_state"}, context_run_id="qa_t1")
+    assert mem["target"] == 1 and mem["frame"]["metrics"] == ["gmv"] and mem["frame"]["filters"][0]["vals"] == ["toys"]
+
+
+def test_user_choice_of_the_referenced_turn_is_honoured(monkeypatch):
+    mem = _ui_answer(monkeypatch, {"relation": "refine", "target": 2, "dim": "customer_state"}, target_run_id="qa_t1")
+    assert mem["target"] == 1 and mem["frame"]["metrics"] == ["gmv"]
+
+
+def test_metric_the_user_chose_is_the_metric(monkeypatch):
+    mem = _ui_answer(monkeypatch, {"metrics": ["gmv"], "periods": [{"kind": "absolute", "year": 2018}]}, metric_id="product_revenue")
+    assert mem["frame"]["metrics"] == ["product_revenue"]
+
+
+def test_sql_check_uses_the_metric_the_user_chose(monkeypatch):
+    from lvda.agent import pipeline
+    from lvda.v1 import paths
+
+    seen = {}
+    monkeypatch.setenv("LVDA_ASK_ENGINE", "v1")
+    monkeypatch.setattr(paths, "sql_check", lambda ctx, sql, metric_id=None: (seen.update(metric_id=metric_id),
+                                                                              {"status": "checked", "usage": {}})[1])
+    pipeline._answer(DB, None, "SELECT COUNT(*) FROM mart.fct_orders", context_run_id=None, prev_run_id=None, metric_id="order_count",
+                     persist=False, request_id="rsql", conversation_id=None, target_run_id=None)
+    assert seen["metric_id"] == "order_count"

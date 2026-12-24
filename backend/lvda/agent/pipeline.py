@@ -199,13 +199,17 @@ def _answer(database_id: int, user_id: int | None, question: str, *, context_run
 
             code = sql_part(question)
             if len(code) >= len(question.strip().rstrip(" ;?")) - 1:  # only SQL: check it, 0 LLM
-                return v1.sql_question(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist)
+                return v1.sql_question(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist,
+                                       metric_id=metric_id)
             # SQL followed by a question about it: read the question once (it may also be an attack), then check the SQL
-            return v1.answer(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist, sql_code=code)
+            return v1.answer(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist, sql_code=code,
+                             context_run_id=context_run_id, target_run_id=target_run_id, metric_id=metric_id)
         from lvda.v1.paths import sql_in_text
 
         code = sql_in_text(question)  # only a statement that parses: "with … from" in a sentence is not SQL
-        return v1.answer(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist, sql_code=code)
+        # the UI's choices (Hỏi tiếp, the referenced turn or "câu mới", the metric) are mapped onto the V1 state document
+        return v1.answer(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist, sql_code=code,
+                         context_run_id=context_run_id, target_run_id=target_run_id, metric_id=metric_id)
     if not looks_like_sql(question):
         # “kiểm giúp câu này: SELECT …”: tách phần SQL ra kiểm như khi dán SQL trần
         m = re.search(r"(?is)\b(?:select|with)\b.*\bfrom\b.*", question)
