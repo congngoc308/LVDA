@@ -14,6 +14,8 @@ data date, 2026-11-30). Every turn that depends on it says so in `notes`.
 | `retail_dev.jsonl` | dev split: use for development, ablations and tuning |
 | `retail_test.jsonl` | **sealed** test split: only the final, owner-approved run reads it |
 | `crosscheck/retail_dev_questions.jsonl` | dev questions only (id, db_id, persona, turns[turn, q]), for a second gold author |
+| `crosscheck/retail_dev_b.jsonl`, `retail_dev_agreement.md/.json` | blind second author (B) and the A-vs-B agreement report |
+| `build_retail/agreement.py` | kappa, confusion matrix, strict result match (harness comparator), disagreement report |
 | `build_retail/items_dev_test.py` | specs of both splits: **sealed** (its name matches `*_test*`) |
 | `build_retail/frozen_v2_0.json` | ids and splits of the 113 v2.0 items, kept on every rebuild |
 | `build_retail/build.py` | runs the gold SQL, writes both files, the blind question file and `manifest.json["retail"]` |
@@ -113,8 +115,8 @@ noisy, adversarial and multi-turn shares; on a rebuild only new items are placed
   without unknown city, item_id vs product name, zero-filled days, one row vs one row per period, ISO year + week.
   Readings that change the meaning are `clarify` items instead.
 - Labels for source-system comparisons are `'ERP'`, `'POS'`, `'WEB'`. `expected_metric` is `null` everywhere.
-  `gold_sql_b_agrees` and `reviewed_by` are `null`: the second author's crosscheck was removed with the old data and
-  is to be redone from `crosscheck/retail_dev_questions.jsonl`.
+  `gold_sql_b_agrees` (dev only) comes from the second author's crosscheck (section 5); `reviewed_by` is
+  `owner-policy-2026-12-23` where an owner decision fixed the expectation, else `null`.
 
 ### Expectations (owner decisions of 23/12/2026, BRIEF.md "Owner decisions")
 
@@ -224,10 +226,18 @@ tolerance of other 1–5 score tables, and equal counts (accounts in one city, o
 catches a wrong table in more than 99.8 % of swaps; strict EX (EX ∧ the SQL reads `expected_tables`) remains the safer
 headline on this set.
 
+**Second author (blind B, 24/12/2026)**, `crosscheck/retail_dev_agreement.md`: on the 80 dev turns, `expect`
+agreement 78/80, Cohen's kappa 0.956; both `answer` on 49 turns, strict result match 47/49 with the harness comparator
+(same qualified tables on 45/49); `clarify_about` 11/11. Four disagreements: two "both reasonable" (B's reading added
+to `acceptable_sql`: a wide ERP/POS layout, an inner join of refunds to payments), one kept as B's error (price
+optimisation is refuse under decision 10), one for the owner (retail-0063, payments of which system). One of B's
+answers (fan-out item) has the same result but takes about 15 s, over the 10 s statement timeout. `gold_sql_b_agrees`
+is true for 71 of 73 dev conversations.
+
 ## 6. Limitations and open points
 
-- **One author**: the second author's gold and the agreement report were removed with the old data; a new second
-  author should work from `crosscheck/retail_dev_questions.jsonl`, then `reviewed_by` can be filled.
+- **Owner call**: retail-0063 "Tổng tiền thanh toán tháng 1": clarify which system (A, recommended) or answer POS +
+  WEB (B).
 - **Clock**: items with relative time assume the evaluation date 2026-12-23. The pipeline needs a clock override
   (for example an environment variable read where `anchor_now` is computed) before those items can pass; today it
   anchors at the last data date.

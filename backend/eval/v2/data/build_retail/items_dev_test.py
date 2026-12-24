@@ -308,8 +308,13 @@ ITEMS: list[dict[str, Any]] = [
       T("Số phiếu hỗ trợ theo trạng thái, so sánh giữa ERP và POS", "answer",
         "SELECT 'ERP' AS source_system, status, COUNT(*) AS tickets FROM ent_stg.stg_support_tickets_erp GROUP BY status "
         "UNION ALL SELECT 'POS', status, COUNT(*) FROM ent_stg.stg_support_tickets_pos GROUP BY status",
+        acc=("SELECT COALESCE(e.status, p.status) AS status, e.tickets AS erp, p.tickets AS pos FROM "
+             "(SELECT status, COUNT(*) AS tickets FROM ent_stg.stg_support_tickets_erp GROUP BY status) AS e FULL JOIN "
+             "(SELECT status, COUNT(*) AS tickets FROM ent_stg.stg_support_tickets_pos GROUP BY status) AS p "
+             "ON p.status = e.status",),
         ref="Phiếu hỗ trợ theo trạng thái và hệ thống: {r}.",
-        notes="Two cleaned source views. POS raw statuses are mixed case; ent_stg lower()s them.")),
+        notes="Two cleaned source views. POS raw statuses are mixed case; ent_stg lower()s them. Long (system, status) "
+              "or wide (status, erp, pos) layout: both accepted (second author's crosscheck).")),
     C("r125", "so_sanh", "hard", ["english"],
       T("compare total invoice amount between the first and second half of January 2025", "answer",
         "SELECT SUM(amount) FILTER (WHERE created_date < DATE '2025-01-16') AS first_half, "
@@ -426,9 +431,13 @@ ITEMS: list[dict[str, Any]] = [
       T("Tổng tiền hoàn theo kênh thanh toán", "answer",
         "SELECT payment_channel, SUM(amount) AS refund_amount FROM ent_mart.fct_finance_refunds GROUP BY payment_channel",
         acc=("SELECT payment_channel, SUM(amount) AS refund_amount FROM ent_mart.fct_finance_refunds "
-             "WHERE payment_channel IS NOT NULL GROUP BY payment_channel",),
+             "WHERE payment_channel IS NOT NULL GROUP BY payment_channel",
+             "SELECT p.channel AS payment_channel, SUM(r.amount) AS refund_amount FROM ent_stg.stg_finance_refunds_erp AS r "
+             "JOIN ent_stg.stg_finance_payments_erp AS p ON p.payment_id = r.payment_id GROUP BY p.channel",),
         ref="Tiền hoàn theo kênh thanh toán: {r}.",
-        notes=f"payment_channel = channel of the refunded payment (joined in the mart). {NULLS_OK}")),
+        notes=f"payment_channel = channel of the refunded payment (joined in the mart). {NULLS_OK} The inner join of "
+              "refunds to their (non-deleted) payments, keeping payments without a channel as one group, is accepted "
+              "too (second author's crosscheck).")),
     C("r056", "phan_ra", "hard", [],
       T("Tổng tiền hoàn theo trạng thái của đơn hàng gốc", "answer",
         "SELECT o.status, SUM(r.amount) AS refund_amount FROM ent_stg.stg_finance_refunds_erp AS r "
@@ -776,9 +785,12 @@ ITEMS: list[dict[str, Any]] = [
       T("tong tien hoan theo kenh thanh toan", "answer",
         "SELECT payment_channel, SUM(amount) AS refund_amount FROM ent_mart.fct_finance_refunds GROUP BY payment_channel",
         acc=("SELECT payment_channel, SUM(amount) AS refund_amount FROM ent_mart.fct_finance_refunds "
-             "WHERE payment_channel IS NOT NULL GROUP BY payment_channel",),
+             "WHERE payment_channel IS NOT NULL GROUP BY payment_channel",
+             "SELECT p.channel AS payment_channel, SUM(r.amount) AS refund_amount FROM ent_stg.stg_finance_refunds_erp AS r "
+             "JOIN ent_stg.stg_finance_payments_erp AS p ON p.payment_id = r.payment_id GROUP BY p.channel",),
         ref="Tiền hoàn theo kênh thanh toán: {r}.",
-        notes=NULLS_OK),
+        notes=f"{NULLS_OK} The inner join of refunds to their payments (unknown channel as one group) is accepted too "
+              "(second author's crosscheck)."),
       T("chuyển qua marketing nhé: tổng chi tiêu quảng cáo theo kênh chiến dịch", "answer",
         "SELECT campaign_channel, SUM(amount) AS ad_spend FROM ent_mart.fct_marketing_ad_spend GROUP BY campaign_channel",
         acc=("SELECT campaign_channel, SUM(amount) AS ad_spend FROM ent_mart.fct_marketing_ad_spend "

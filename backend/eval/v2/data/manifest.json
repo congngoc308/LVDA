@@ -17,12 +17,12 @@
     "builder": "backend/eval/v2/data/build_retail/build.py",
     "files": {
       "retail_dev.jsonl": {
-        "sha256": "1dfbcb7f45ea567af58c1a88f7792bc83e31b17ff2cfef58e8349167811643ca",
+        "sha256": "0d63e89e1a454c36596c06b35ddc021c96e33bf08176051d358d89b5a8f2368b",
         "conversations": 73,
         "turns": 80
       },
       "retail_test.jsonl": {
-        "sha256": "63cbda62da70bdfdd89d51f90ab5638bcf5b1c51934cdfbe62001e653d0ef864",
+        "sha256": "ef0d9b6f0405b4bbb9d5fc9ca50127074a3ca6b36b8e4c28e79f7dbd0e58d043",
         "conversations": 49,
         "turns": 54
       }

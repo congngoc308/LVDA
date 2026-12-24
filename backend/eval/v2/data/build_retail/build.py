@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 import sys
 import time
 from collections import Counter, defaultdict
@@ -31,6 +32,8 @@ CREATED = "2026-12-23"
 AUTHOR = "agent:eval-retail"
 OUT = {"dev": DATA_DIR / "retail_dev.jsonl", "test": DATA_DIR / "retail_test.jsonl"}
 MANIFEST = DATA_DIR / "manifest.json"
+AGREEMENT = DATA_DIR / "crosscheck" / "retail_dev_agreement.json"  # made by agreement.py from the blind author B
+OWNER_REVIEW = "owner-policy-2026-12-23"  # expectation fixed by an owner decision (BRIEF.md)
 CROSSCHECK = DATA_DIR / "crosscheck" / "retail_dev_questions.jsonl"  # blind file for a second gold author
 FROZEN = Path(__file__).resolve().parent / "frozen_v2_0.json"  # ids and splits of v2.0, kept on rebuilds
 
@@ -153,6 +156,18 @@ def split(items: list[dict[str, Any]], frozen: dict[str, str] | None = None) -> 
     return {it["key"]: ("test" if g in test else "dev") for g in gnames for it in groups[g]}
 
 
+def b_agreement(dev_ids: set[str]) -> dict[str, bool]:
+    """Second author's agreement per dev conversation (crosscheck/retail_dev_agreement.json, made by agreement.py):
+    a conversation agrees unless one of its disagreements still disagrees after the fixes."""
+    if not AGREEMENT.exists():
+        return {}
+    out = {i: True for i in dev_ids}
+    for d in json.loads(AGREEMENT.read_text(encoding="utf-8"))["disagreements"]:
+        if d["id"] in out:
+            out[d["id"]] = out[d["id"]] and bool(d.get("agrees_after_fix"))
+    return out
+
+
 # ------------------------------------------------------------------ build
 def build() -> dict[str, Any]:
     t0 = time.perf_counter()
@@ -166,6 +181,7 @@ def build() -> dict[str, Any]:
             nxt += 1
             ids[it["key"]] = f"retail-{nxt:04d}"
     splits = split(ITEMS, {k: v["split"] for k, v in frozen.items()})
+    b_agree = b_agreement({ids[it["key"]] for it in ITEMS if splits[it["key"]] == "dev"})
     report: dict[str, Any] = {"acceptable": []}
     convs: dict[str, list[dict[str, Any]]] = {"dev": [], "test": []}
     for it in ITEMS:
@@ -198,8 +214,10 @@ def build() -> dict[str, Any]:
         convs[sp].append({
             "id": cid, "db_id": DB_ID, "split": sp, "category": it["category"], "difficulty": it["difficulty"],
             "tags": tags, "persona": "ba", "turns": turns,
-            "provenance": {"author": AUTHOR, "gold_sql_b_agrees": None, "reviewed_by": None, "created_at": CREATED,
-                           "version": VERSION},
+            "provenance": {"author": AUTHOR, "gold_sql_b_agrees": b_agree.get(cid) if sp == "dev" else None,
+                           "reviewed_by": OWNER_REVIEW if any(re.search(r"[Oo]wner decision", t["notes"])
+                                                              for t in it["turns"]) else None,
+                           "created_at": CREATED, "version": VERSION},
         })
     rd.close()
     files = {}
