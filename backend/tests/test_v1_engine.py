@@ -215,3 +215,36 @@ def test_engine_switch_is_off_by_default(monkeypatch):
     assert not engine.enabled()
     monkeypatch.setenv("LVDA_ASK_ENGINE", "v1")
     assert engine.enabled()
+
+
+# ------------------------------------------------------------------ rules added while iterating on dev
+def test_self_contained_follow_up_does_not_carry_one_off_filters(view):
+    st = S.empty()
+    _frame(st, metrics=["gmv"], dim="customer_state",
+           filters=[{"col": "mart.fct_order_items.category", "op": "=", "vals": ["toys"]}])
+    d = resolve.decide(U(relation="refine", target=1, metrics=["late_delivery_rate"], dim="customer_state",
+                         periods=[{"kind": "absolute", "year": 2018}]), st, view, DB, "viewer")
+    assert d.event.get("self_contained") and not d.frame["filters"]
+
+
+def test_reference_with_nothing_to_refer_to_asks_back(view):
+    d = resolve.decide(U(relation="about_result", target=1, metrics=["gmv"], dim="week"), S.empty(), view, DB, "viewer")
+    assert d.path == "clarify" and d.clarify["reason"] == "no_referent"
+
+
+def test_missing_that_is_a_catalog_metric_is_the_metric(view):
+    d = resolve.decide(U(metrics=["adhoc"], missing="tỉ lệ hủy", periods=[{"kind": "absolute", "year": 2017}]), S.empty(),
+                       view, DB, "viewer")
+    assert d.path == "metric" and d.frame["metrics"] == ["cancel_rate"]
+
+
+def test_sql_part_cuts_the_statement_out_of_text():
+    from lvda.v1.paths import sql_part
+
+    assert sql_part("SELECT AVG(review_score) FROM mart.fct_reviews có đúng không") == "SELECT AVG(review_score) FROM mart.fct_reviews"
+    assert sql_part("SELECT COUNT(*) FROM mart.fct_orders WHERE order_status = 'đã giao' đúng chưa").endswith("'đã giao'")
+
+
+def test_column_dimension_goes_ad_hoc(view):
+    d = resolve.decide(U(metrics=["order_count"], dim="mart.fct_orders.order_status"), S.empty(), view, DB, "viewer")
+    assert d.path == "adhoc" and d.frame["dim"] == "col:mart.fct_orders.order_status"
