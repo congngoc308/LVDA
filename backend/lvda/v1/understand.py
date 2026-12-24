@@ -60,9 +60,10 @@ lượt đó); clarify_reply (trả lời <pending>); reset (bỏ hết bối c�
 target = số lượt (#) trong <state> mà câu dựa vào (lượt đang bàn khi câu tỉnh lược); null khi new hoặc reset.
 
 Khung số liệu: với relation khác new/reset chỉ ghi phần ĐỔI so với lượt target (trừ metrics), code giữ phần còn lại.
-- metrics: LUÔN ghi đủ id các chỉ số chuẩn của câu hiện tại (kể cả chỉ số giữ từ lượt target); chỉ dùng chỉ số khi định nghĩa
-  của nó đúng là thứ được hỏi; ["adhoc"] khi không chỉ số nào đúng nghĩa, kể cả khi câu thêm điều kiện trái với định nghĩa (đếm
-  đơn ở trạng thái mà định nghĩa loại ra, tỉ lệ hay trung bình khác công thức): code tự viết SQL.
+- metrics: LUÔN ghi đủ id các chỉ số chuẩn của câu hiện tại (kể cả chỉ số giữ từ lượt target). Câu gọi đại lượng bằng tên hay
+  bằng một cách gọi trong ngoặc của chỉ số nào thì dùng chỉ số đó: định nghĩa chuẩn là cách tính đúng của nó, không phải lý do để
+  tự viết SQL. ["adhoc"] chỉ khi không chỉ số nào là đại lượng được hỏi, hoặc câu đổi chính cách tính (đếm đơn ở trạng thái mà
+  định nghĩa loại ra, một tỉ lệ hay trung bình khác công thức của chỉ số): code tự viết SQL.
 - missing: tên dữ liệu được hỏi mà không chỉ số, không cột nào trong catalog đo được; khi đó kind=clarify, about=scope.
 - measure, entity: loại số đo; đối tượng được chia nhóm hay xếp hạng.
 - dim: id chiều chia (bảng ngày/tuần/tháng/quý/năm cũng là chiều); "none" để bỏ chiều của lượt target; "" để giữ nguyên.

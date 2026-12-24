@@ -154,7 +154,7 @@ def render(v: View) -> str:
         for m in v.metrics:
             extra = "" if m["status"] == "certified" else f" [{m['status']}]"
             miss = [d for d in all_dims if d not in m["dims"]]
-            lines.append(f"- {m['id']}: {m['name']}{extra} ({', '.join(m['syn'])}) — {m['desc']}"
+            lines.append(f"- {m['id']}: {m['name']}{extra} (gọi là: {', '.join(m['syn'])}) — {m['desc']}"
                          + (f"; không chia theo {', '.join(miss)}" if miss else ""))
     lines.append("## Chiều chia (dim id=tên)")
     lines.append(", ".join(f"{k}={lab}" for k, lab in v.dims.items()))
