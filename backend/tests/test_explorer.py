@@ -6,14 +6,15 @@ from fastapi.testclient import TestClient
 from lvda import db, explorer
 from lvda.catalog import catalog_for, is_catalog_only
 from lvda.main import app
-from lvda.seed.enterprise import plan, singular
+from lvda.seed.enterprise import DB_NAME, plan, singular
 
 client = TestClient(app)
 
 
 @pytest.fixture(scope="module")
 def big_id() -> int:
-    row = db.fetch_one("SELECT id FROM app.databases WHERE settings ? 'warehouse'")
+    # theo tên: nhiều database có settings.warehouse (nguồn đồng bộ), thứ tự dòng không cố định
+    row = db.fetch_one("SELECT id FROM app.databases WHERE name = %s AND settings ? 'warehouse' ORDER BY id LIMIT 1", (DB_NAME,))
     assert row, "bootstrap phải dựng warehouse 500 bảng"
     return row["id"]
 
