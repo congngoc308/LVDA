@@ -170,8 +170,13 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
 
     pii_names = sorted({c.rsplit(".", 1)[-1] for c in guard.protected(database_id)})
     sysp = system_prompt(pii_names)
+    extra = None
+    if not view.tables:  # large warehouse: the tables retrieval finds for this question (active frame included)
+        with obs.span("v1:slice", "db"):
+            act = S.active(st) or {}
+            extra = {"tables": catalog_view.slice_for(view, " ".join(x for x in (question, act.get("standalone")) if x))}
     system, user, manifest = context.build_context("understand", system=sysp, catalog=view.text, state=st, question=question,
-                                                   today=clock.today(), data_range=clock.data_range(database_id))
+                                                   today=clock.today(), data_range=clock.data_range(database_id), extra=extra)
     rd = _understand(system, user, manifest)
     u = rd.u
     ctx = {"database_id": database_id, "user_id": user_id, "role": role, "perm_group": perm_group,

@@ -159,7 +159,7 @@ def render(v: View) -> str:
                          + (f"; không chia theo {', '.join(miss)}" if miss else ""))
     lines.append("## Chiều chia (dim id=tên)")
     lines.append(", ".join(f"{k}={lab}" for k, lab in v.dims.items()))
-    if v.filter_cols:
+    if v.filter_cols and v.tables:
         lines.append("## Cột lọc: giá trị thật")
         for col, info in v.filter_cols.items():
             vals = info["values"][:10] if info["many"] else info["values"]
@@ -169,10 +169,12 @@ def render(v: View) -> str:
         for t, cols in v.tables.items():
             lines.append(f"- {t}({', '.join(cols)})")
     other = [t for t in v.other_tables if not t.split(".", 1)[1].startswith("stg_")]
-    if other:
+    if other and v.tables:
         lines.append("## Bảng nguồn: " + ", ".join(other[:60]))
+    elif other:
+        lines.append(f"## Warehouse lớn ({len(other)} bảng): các bảng liên quan tới câu hỏi ở <tables>")
     if v.deprecated:
-        lines.append("## Bảng ngừng dùng: " + ", ".join(v.deprecated))
+        lines.append("## Bảng ngừng dùng: " + ", ".join(v.deprecated[:12]) + (" …" if len(v.deprecated) > 12 else ""))
     lines.append("## Dịp (event id=tên): " + ", ".join(f"{k}={n}" for k, n in list(v.events.items())[:40]))
     return "\n".join(lines)
 
@@ -289,3 +291,40 @@ def _probe(col: str, value: str) -> dict[str, Any] | None:
         out = None
     _probe_cache[key] = (time.monotonic(), out)
     return out
+
+
+def slice_for(v: View, text: str, limit_tables: int = 8, budget_tokens: int = 1400) -> str:
+    """Large warehouse: the tables (with columns and real values of their category columns) one hybrid retrieval query
+    finds for the question, for the understanding prompt. One embedding + one SQL query (the m5_parallel fallback)."""
+    from lvda.catalog import catalog_for
+    from lvda.rag import onnx_models, retrieve
+    from lvda.rag.m0 import normalize
+    from lvda.v1.context import tokens
+
+    cat = catalog_for(v.database_id)
+    hide = v.role != "engineer"
+    _, qa = normalize(text)
+    rows = retrieve.search_all(v.database_id, qa, onnx_models.embed_one(text), {"hide_pii": hide}, None, k=12)
+    fused = retrieve.fuse(rows)
+    tables: list[str] = []
+    for c in fused.get("table", []) + [{"key": x["key"].rsplit(".", 1)[0]} for x in fused.get("column", [])]:
+        t = c["key"]
+        if t in cat.columns and t not in tables and t not in cat.deprecated:
+            tables.append(t)
+        if len(tables) >= limit_tables:
+            break
+    cards = _value_cards(v.database_id)
+    lines = []
+    for t in tables:
+        cols = []
+        for c in cat.columns[t]:
+            fq = f"{t}.{c}"
+            if hide and fq in cat.pii:
+                continue
+            vals = [str(x["value"]) for x in cards.get(fq, [])][:8]
+            cols.append(c + ("⌚" if cat.is_time(fq) else "") + (f"[{', '.join(vals)}]" if vals else ""))
+        lines.append(f"- {t}({', '.join(cols)})")
+        if tokens("\n".join(lines)) > budget_tokens:
+            lines.pop()
+            break
+    return "\n".join(lines)
