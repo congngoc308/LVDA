@@ -269,6 +269,14 @@ class ModelGateway:
         except Exception:  # noqa: BLE001 - không ghi được: vẫn loại trong tiến trình này
             log.warning("không lưu được trạng thái model %s/%s", provider, model)
 
+    def _exclude_key_today(self, provider: str, key: str, reason: str) -> None:
+        """An invalid key: excluded for every model of the provider until the daily reset (persisted like a quota)."""
+        from lvda import llm_keys
+
+        models = set(llm_keys.ALLOWED.get(provider) or ()) | {m for p, m in _chain("fast") + _chain("strong") if p == provider}
+        for m in sorted(models):
+            self._exclude_today(provider, key, m, reason)
+
     def _exclude_today(self, provider: str, key: str, model: str, reason: str) -> None:
         """Loại model khỏi danh sách dùng được tới khi hạn mức ngày được đặt lại (lưu lại qua các lần khởi động)."""
         until = next_reset(provider)
@@ -580,6 +588,10 @@ class ModelGateway:
                 continue  # model không nhận tham số (max_tokens, response_format, reasoning_effort): gửi lại bản đã sửa
             if r.status_code >= 400:
                 errors.append(f"{provider}/{model}: {r.status_code} {r.text[:160]}")
+                if _key_invalid(r.text, r.status_code):
+                    # the key itself is rejected (401, "API key not valid"): no model of this provider works with it today
+                    self._exclude_key_today(provider, key, "khóa không hợp lệ")
+                    raise fail(str(r.status_code), rate_limited=True)  # try another key of the same model first
                 if r.status_code in (400, 403, 404) and _model_unusable(r.text, r.status_code):
                     # khóa không dùng được model này (không tồn tại, không có quyền, không hỗ trợ chat): bỏ qua 24 giờ
                     self._exclude_today(provider, key, model, "không gọi được model này bằng khóa hiện tại")
@@ -657,6 +669,11 @@ def _adapt(payload: dict, text: str) -> bool:
         payload.pop("reasoning_effort")
         return True
     return False
+
+
+def _key_invalid(text: str, status: int) -> bool:
+    t = (text or "").lower()
+    return status == 401 or "api key not valid" in t or "api_key_invalid" in t or "invalid api key" in t
 
 
 def _model_unusable(text: str, status: int) -> bool:

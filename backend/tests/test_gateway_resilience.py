@@ -379,3 +379,10 @@ def test_pinned_model_retries_another_key_but_never_falls_back(gw, monkeypatch):
     with gateway.pin(f"gemini:{M1}"), pytest.raises(gateway.GatewayUnavailable):
         gw.chat_json("fast", "t", "q", _Out)
     assert [m for _, m, _ in calls] == [M1, M1]
+
+
+def test_invalid_key_is_excluded_for_every_model_and_another_key_answers(gw, monkeypatch):
+    calls = _transport(monkeypatch, lambda k, m: (401, {}, "API key not valid. Please pass a valid API key.") if k == "A" else 200)
+    res, _ = _in_turn(lambda: gw.chat_json("fast", "t", "q", _Out))
+    assert res.data.ok and calls[0][0] == "A" and calls[1][0] != "A" and calls[1][1] == calls[0][1]
+    assert all(_q(gw, "A", m) is not None and _q(gw, "A", m).daily for m in CHAIN)  # the key is out for the day
