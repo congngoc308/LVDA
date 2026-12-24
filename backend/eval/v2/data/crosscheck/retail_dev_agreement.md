@@ -13,8 +13,9 @@ B file: `retail_dev_b.jsonl` (blind: written from `retail_dev_questions.jsonl` o
 | Strict result match on both-answer turns | 47/49 (95.9%) |
 | Same qualified table set (sqlglot) | 45/49 |
 | `clarify_about` agreement (both clarify) | 11/11 |
-| Disagreements | 4 (both reasonable (B added to acceptable_sql): 2, owner decision needed: 1, B wrong (kept): 1) |
+| Disagreements | 4 (both reasonable (B added to acceptable_sql): 2, owner decided (A kept): 1, B wrong (kept): 1) |
 | Agreeing after the fixes | 2/4 |
+| Turns where B agrees with the current A | 76/80 |
 
 Confusion matrix on `expect` (rows A, columns B):
 
@@ -40,7 +41,7 @@ Confusion matrix on `expect` (rows A, columns B):
 
 ### retail-0063 turn 0: Tổng tiền thanh toán tháng 1 là bao nhiêu?
 
-- **owner decision needed**. A asks which system (payment amounts only in POS and WEB; ERP, the mart's source, has none); B answers POS + WEB for 01/2026. Owner call; recommendation: keep clarify (scope).
+- **owner decided (A kept)**. A asks which system (payment amounts only in POS and WEB; ERP, the mart's source, has none); B answers POS + WEB for 01/2026. Owner decided (24/12, decision 11): clarify which system; A kept.
 - A: `clarify` (scope). Payment amounts exist only in POS and WEB (ERP, the source of the mart, has no amount): picking one system is arbitrary and adding them may double count. Evaluation date 2026-12-23 (fixed; the harness must pin the clock, owner decision 23/12/2026): 'tháng 1' without a year = 01/2026 (has data).
 - B: `answer`. Year not given; assumed January this year (2026). Payment amounts exist only in POS/WEB.
 - B SQL: `select sum(amount) from (select amount, created_date from ent_stg.stg_finance_payments_pos union all select amount, created_date from ent_stg.stg_finance_payments_web) x where created_date >= date '2026-01-01' and created_date < date '2026-02-01'`
@@ -62,6 +63,13 @@ Confusion matrix on `expect` (rows A, columns B):
 - B SQL: `select p.channel, sum(r.amount) as tong_tien_hoan from ent_stg.stg_finance_refunds_erp r join ent_stg.stg_finance_payments_erp p on p.payment_id=r.payment_id group by p.channel order by p.channel`
 - Comparator: row_count; B as gold matches A: False
 - Agrees after the fixes: True
+
+## Changed after the crosscheck (owner decision 11, 24/12/2026)
+
+A measure that exists only in some source systems, asked without naming one, is `clarify` (scope). B had answered these with the POS payroll table, as A did before the decision:
+
+- retail-0004 turn 0: A now `clarify`, B `answer`; agrees now: False
+- retail-0057 turn 0: A now `clarify`, B `answer`; agrees now: False
 
 ## Same result, different tables (informational)
 

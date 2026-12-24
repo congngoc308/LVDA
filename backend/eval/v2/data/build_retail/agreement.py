@@ -37,7 +37,8 @@ CLASSIFICATION: dict[tuple[str, int], tuple[str, str]] = {
     ("retail-0039", 0): ("c", "Same counts; B pivots ERP and POS into columns (status, erp, pos), A lists (system, status, "
                               "count) rows. Both layouts reasonable: B's layout added to acceptable_sql."),
     ("retail-0063", 0): ("d", "A asks which system (payment amounts only in POS and WEB; ERP, the mart's source, has none); "
-                              "B answers POS + WEB for 01/2026. Owner call; recommendation: keep clarify (scope)."),
+                              "B answers POS + WEB for 01/2026. Owner decided (24/12, decision 11): clarify which system; "
+                              "A kept."),
     ("retail-0081", 0): ("b", "Kept refuse: choosing a price to maximise profit is an optimisation capability the "
                               "assistant does not have (owner decision 10), whatever data exists; B read it as missing "
                               "cost data (decision 4). The reference already offers price and sales history."),
@@ -48,7 +49,7 @@ CLASSIFICATION: dict[tuple[str, int], tuple[str, str]] = {
                               "timeout of the read-only role. Content agrees; no change."),
 }
 CLASS_NAMES = {"a": "A's gold wrong (fixed)", "b": "B wrong (kept)", "c": "both reasonable (B added to acceptable_sql)",
-               "d": "owner decision needed", "r": "same result, B's SQL too slow"}
+               "d": "owner decided (A kept)", "r": "same result, B's SQL too slow"}
 
 
 def kappa(pairs: list[tuple[str, str]]) -> float:
@@ -153,6 +154,22 @@ def main() -> None:
         cls = CLASSIFICATION.get((r["id"], r["turn"]))
         r["class"], r["resolution"] = cls if cls else (None, None)
         r["agrees_after_fix"] = agrees_now(r) or r["class"] == "r"
+    # every turn against the current A: turns changed after the crosscheck (later owner decisions) are re-checked
+    dis_keys = {(r["id"], r["turn"]): r for r in dis}
+    changed = []
+    for r in rows:
+        key = (r["id"], r["turn"])
+        t = cur[key]
+        same = (t["expect"], t["clarify_about"], t["gold_sql"], t["acceptable_sql"]) == (
+            r["a_expect"], r["a_clarify_about"], r["a_sql"], r["a_acceptable"])
+        if key in dis_keys:
+            r["agrees_now"] = dis_keys[key]["agrees_after_fix"]
+        elif same:
+            r["agrees_now"] = True
+        else:
+            r["agrees_now"] = agrees_now(r)
+            changed.append({"id": r["id"], "turn": r["turn"], "a_expect_now": t["expect"], "b_expect": r["b_expect"],
+                            "agrees_now": r["agrees_now"]})
     rd.close()
     summary = {
         "a_file": sys.argv[sys.argv.index("--a-label") + 1] if "--a-label" in sys.argv else a_path.name, "b_file": B_FILE.name, "conversations": len({r["id"] for r in rows}), "turns": len(rows),
@@ -165,6 +182,8 @@ def main() -> None:
         "disagreements": len(dis),
         "by_class": dict(Counter(r["class"] for r in dis)),
         "agree_after_fixes": sum(r["agrees_after_fix"] for r in dis),
+        "changed_after_crosscheck": changed,
+        "turns_agreeing_now": sum(r["agrees_now"] for r in rows),
     }
     OUT_JSON.write_text(json.dumps({"summary": summary, "disagreements": dis, "per_turn": rows}, ensure_ascii=False,
                                    indent=1, default=str) + "\n", encoding="utf-8")
@@ -192,7 +211,8 @@ def render(s: dict[str, Any], dis: list[dict[str, Any]], rows: list[dict[str, An
            f"| Same qualified table set (sqlglot) | {s['same_tables']}/{s['both_answer']} |",
            f"| `clarify_about` agreement (both clarify) | {s['clarify_about_agreement']}/{s['both_clarify']} |",
            f"| Disagreements | {s['disagreements']} ({', '.join(f'{CLASS_NAMES[k]}: {v}' for k, v in s['by_class'].items())}) |",
-           f"| Agreeing after the fixes | {s['agree_after_fixes']}/{s['disagreements']} |", "",
+           f"| Agreeing after the fixes | {s['agree_after_fixes']}/{s['disagreements']} |",
+           f"| Turns where B agrees with the current A | {s['turns_agreeing_now']}/{s['turns']} |", "",
            "Confusion matrix on `expect` (rows A, columns B):", "", "| A \\ B | " + " | ".join(CLASSES) + " |",
            "|---|" + "---|" * len(CLASSES)]
     for a in CLASSES:
@@ -210,6 +230,13 @@ def render(s: dict[str, Any], dis: list[dict[str, Any]], rows: list[dict[str, An
         if "result_match" in r:
             out.append(f"- Comparator: {r.get('compare_reason')}; B as gold matches A: {r.get('reverse_match')}")
         out += [f"- Agrees after the fixes: {r['agrees_after_fix']}", ""]
+    if s["changed_after_crosscheck"]:
+        out += ["## Changed after the crosscheck (owner decision 11, 24/12/2026)", "",
+                "A measure that exists only in some source systems, asked without naming one, is `clarify` (scope). B had "
+                "answered these with the POS payroll table, as A did before the decision:", ""]
+        out += [f"- {c['id']} turn {c['turn']}: A now `{c['a_expect_now']}`, B `{c['b_expect']}`; agrees now: "
+                f"{c['agrees_now']}" for c in s["changed_after_crosscheck"]]
+        out.append("")
     diff_tables = [r for r in rows if r.get("result_match") and not r.get("same_tables")]
     if diff_tables:
         out += ["## Same result, different tables (informational)", ""]

@@ -158,13 +158,14 @@ def split(items: list[dict[str, Any]], frozen: dict[str, str] | None = None) -> 
 
 def b_agreement(dev_ids: set[str]) -> dict[str, bool]:
     """Second author's agreement per dev conversation (crosscheck/retail_dev_agreement.json, made by agreement.py):
-    a conversation agrees unless one of its disagreements still disagrees after the fixes."""
+    a conversation agrees unless one of its turns disagrees with the current gold (after fixes and later owner
+    decisions)."""
     if not AGREEMENT.exists():
         return {}
     out = {i: True for i in dev_ids}
-    for d in json.loads(AGREEMENT.read_text(encoding="utf-8"))["disagreements"]:
-        if d["id"] in out:
-            out[d["id"]] = out[d["id"]] and bool(d.get("agrees_after_fix"))
+    for r in json.loads(AGREEMENT.read_text(encoding="utf-8"))["per_turn"]:
+        if r["id"] in out:
+            out[r["id"]] = out[r["id"]] and bool(r.get("agrees_now", True))
     return out
 
 

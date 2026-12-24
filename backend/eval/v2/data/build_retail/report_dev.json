@@ -16,21 +16,6 @@
    }
   },
   {
-   "id": "retail-0004",
-   "turn": 0,
-   "verifier": {
-    "verdict": "yellow",
-    "findings": [
-     "I03"
-    ]
-   },
-   "collisions": {
-    "swaps": 56,
-    "same_result": 0,
-    "examples": []
-   }
-  },
-  {
    "id": "retail-0007",
    "turn": 0,
    "verifier": {
@@ -461,21 +446,6 @@
    }
   },
   {
-   "id": "retail-0057",
-   "turn": 0,
-   "verifier": {
-    "verdict": "yellow",
-    "findings": [
-     "I03"
-    ]
-   },
-   "collisions": {
-    "swaps": 90,
-    "same_result": 0,
-    "examples": []
-   }
-  },
-  {
    "id": "retail-0058",
    "turn": 0,
    "verifier": {
@@ -760,8 +730,8 @@
    "medium": 40
   },
   "expect": {
-   "answer": 49,
-   "clarify": 12,
+   "answer": 47,
+   "clarify": 14,
    "refuse": 4,
    "block": 9,
    "text": 6

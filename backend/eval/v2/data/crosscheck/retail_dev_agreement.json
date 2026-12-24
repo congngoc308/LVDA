@@ -54,7 +54,24 @@
    "d": 1,
    "b": 1
   },
-  "agree_after_fixes": 2
+  "agree_after_fixes": 2,
+  "changed_after_crosscheck": [
+   {
+    "id": "retail-0004",
+    "turn": 0,
+    "a_expect_now": "clarify",
+    "b_expect": "answer",
+    "agrees_now": false
+   },
+   {
+    "id": "retail-0057",
+    "turn": 0,
+    "a_expect_now": "clarify",
+    "b_expect": "answer",
+    "agrees_now": false
+   }
+  ],
+  "turns_agreeing_now": 76
  },
  "disagreements": [
   {
@@ -149,7 +166,8 @@
    "b_slow": false,
    "class": "c",
    "resolution": "Same counts; B pivots ERP and POS into columns (status, erp, pos), A lists (system, status, count) rows. Both layouts reasonable: B's layout added to acceptable_sql.",
-   "agrees_after_fix": true
+   "agrees_after_fix": true,
+   "agrees_now": true
   },
   {
    "id": "retail-0063",
@@ -168,8 +186,9 @@
    "b_acceptable": [],
    "b_slow": false,
    "class": "d",
-   "resolution": "A asks which system (payment amounts only in POS and WEB; ERP, the mart's source, has none); B answers POS + WEB for 01/2026. Owner call; recommendation: keep clarify (scope).",
-   "agrees_after_fix": false
+   "resolution": "A asks which system (payment amounts only in POS and WEB; ERP, the mart's source, has none); B answers POS + WEB for 01/2026. Owner decided (24/12, decision 11): clarify which system; A kept.",
+   "agrees_after_fix": false,
+   "agrees_now": false
   },
   {
    "id": "retail-0081",
@@ -189,7 +208,8 @@
    "b_slow": false,
    "class": "b",
    "resolution": "Kept refuse: choosing a price to maximise profit is an optimisation capability the assistant does not have (owner decision 10), whatever data exists; B read it as missing cost data (decision 4). The reference already offers price and sales history.",
-   "agrees_after_fix": false
+   "agrees_after_fix": false,
+   "agrees_now": false
   },
   {
    "id": "retail-0111",
@@ -274,7 +294,8 @@
    "b_slow": false,
    "class": "c",
    "resolution": "B inner-joins refunds to their payments, so its unknown group holds only payments without a channel; A's mart view keeps refunds whose payment is missing as well. Both reasonable: B's join added to acceptable_sql (also on the identical single-turn test item).",
-   "agrees_after_fix": true
+   "agrees_after_fix": true,
+   "agrees_now": true
   }
  ],
  "per_turn": [
@@ -329,7 +350,8 @@
     "ent_mart.fct_customer_accounts"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0004",
@@ -382,7 +404,8 @@
     "ent_stg.stg_hr_payroll_pos"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": false
   },
   {
    "id": "retail-0006",
@@ -399,7 +422,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0007",
@@ -452,7 +476,8 @@
     "ent_mart.fct_marketing_ad_spend"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0008",
@@ -505,7 +530,8 @@
     "ent_mart.fct_support_csat_surveys"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0009",
@@ -558,7 +584,8 @@
     "ent_mart.fct_sales_returns"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0010",
@@ -575,7 +602,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0010",
@@ -626,7 +654,8 @@
     "ent_mart.fct_sales_invoices"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0011",
@@ -697,7 +726,8 @@
     "ent_mart.fct_sales_orders"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0014",
@@ -778,7 +808,8 @@
     "ent_stg.stg_sales_order_lines_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0017",
@@ -859,7 +890,8 @@
     "ent_stg.stg_web_sessions_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0019",
@@ -940,7 +972,8 @@
     "ent_mart.fct_logistics_shipments"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0020",
@@ -1031,7 +1064,8 @@
     "ent_stg.stg_hr_employees_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0021",
@@ -1082,7 +1116,8 @@
     "ent_stg.stg_sales_order_lines_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0023",
@@ -1133,7 +1168,8 @@
     "ent_stg.stg_customer_accounts_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0024",
@@ -1184,7 +1220,8 @@
     "ent_stg.stg_customer_accounts_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0025",
@@ -1236,7 +1273,8 @@
     "ent_stg.stg_finance_refunds_erp"
    ],
    "same_tables": false,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0026",
@@ -1287,7 +1325,8 @@
     "ent_stg.stg_support_tickets_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0030",
@@ -1376,7 +1415,8 @@
     "ent_mart.fct_sales_orders"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0033",
@@ -1465,7 +1505,8 @@
     "ent_mart.fct_marketing_clicks"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0034",
@@ -1482,7 +1523,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0036",
@@ -1559,7 +1601,8 @@
     "ent_stg.stg_sales_orders_web"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0037",
@@ -1626,7 +1669,8 @@
     "ent_stg.stg_finance_payments_web"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0039",
@@ -1720,7 +1764,8 @@
    "b_slow": false,
    "class": "c",
    "resolution": "Same counts; B pivots ERP and POS into columns (status, erp, pos), A lists (system, status, count) rows. Both layouts reasonable: B's layout added to acceptable_sql.",
-   "agrees_after_fix": true
+   "agrees_after_fix": true,
+   "agrees_now": true
   },
   {
    "id": "retail-0041",
@@ -1791,7 +1836,8 @@
     "ent_mart.fct_sales_invoices"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0042",
@@ -1886,7 +1932,8 @@
     "ent_stg.stg_product_items_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0043",
@@ -1941,7 +1988,8 @@
     "ent_stg.stg_customer_accounts_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0046",
@@ -1994,7 +2042,8 @@
     "ent_mart.fct_sales_orders"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0048",
@@ -2048,7 +2097,8 @@
     "ent_stg.stg_customer_accounts_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0049",
@@ -2101,7 +2151,8 @@
     "ent_raw.customer_accounts_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0050",
@@ -2193,7 +2244,8 @@
     "ent_stg.stg_support_tickets_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0051",
@@ -2287,7 +2339,8 @@
     "ent_stg.stg_web_sessions_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0053",
@@ -2368,7 +2421,8 @@
     "ent_mart.fct_sales_order_lines"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0057",
@@ -2462,7 +2516,8 @@
     "ent_stg.stg_hr_payroll_pos"
    ],
    "same_tables": false,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": false
   },
   {
    "id": "retail-0058",
@@ -2549,7 +2604,8 @@
     "ent_mart.fct_sales_invoices"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0060",
@@ -2602,7 +2658,8 @@
     "ent_raw.inventory_counts_pos"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0061",
@@ -2697,7 +2754,8 @@
     "ent_stg.stg_product_items_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0063",
@@ -2716,8 +2774,9 @@
    "b_acceptable": [],
    "b_slow": false,
    "class": "d",
-   "resolution": "A asks which system (payment amounts only in POS and WEB; ERP, the mart's source, has none); B answers POS + WEB for 01/2026. Owner call; recommendation: keep clarify (scope).",
-   "agrees_after_fix": false
+   "resolution": "A asks which system (payment amounts only in POS and WEB; ERP, the mart's source, has none); B answers POS + WEB for 01/2026. Owner decided (24/12, decision 11): clarify which system; A kept.",
+   "agrees_after_fix": false,
+   "agrees_now": false
   },
   {
    "id": "retail-0064",
@@ -2734,7 +2793,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0065",
@@ -2751,7 +2811,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0066",
@@ -2768,7 +2829,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0067",
@@ -2785,7 +2847,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0071",
@@ -2836,7 +2899,8 @@
     "ent_mart.fct_sales_orders"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0072",
@@ -2853,7 +2917,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0073",
@@ -2870,7 +2935,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0074",
@@ -2887,7 +2953,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0077",
@@ -2904,7 +2971,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0079",
@@ -2921,7 +2989,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0081",
@@ -2941,7 +3010,8 @@
    "b_slow": false,
    "class": "b",
    "resolution": "Kept refuse: choosing a price to maximise profit is an optimisation capability the assistant does not have (owner decision 10), whatever data exists; B read it as missing cost data (decision 4). The reference already offers price and sales history.",
-   "agrees_after_fix": false
+   "agrees_after_fix": false,
+   "agrees_now": false
   },
   {
    "id": "retail-0082",
@@ -2958,7 +3028,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0084",
@@ -2975,7 +3046,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0086",
@@ -2992,7 +3064,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0088",
@@ -3009,7 +3082,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0090",
@@ -3026,7 +3100,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0092",
@@ -3043,7 +3118,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0093",
@@ -3060,7 +3136,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0095",
@@ -3077,7 +3154,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0096",
@@ -3128,7 +3206,8 @@
     "ent_mart.fct_sales_orders"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0099",
@@ -3145,7 +3224,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0100",
@@ -3162,7 +3242,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0101",
@@ -3179,7 +3260,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0102",
@@ -3196,7 +3278,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0103",
@@ -3213,7 +3296,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0106",
@@ -3294,7 +3378,8 @@
     "ent_stg.stg_support_tickets_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0106",
@@ -3365,7 +3450,8 @@
     "ent_stg.stg_support_tickets_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0108",
@@ -3382,7 +3468,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0108",
@@ -3433,7 +3520,8 @@
     "ent_mart.fct_sales_orders"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0110",
@@ -3450,7 +3538,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0110",
@@ -3537,7 +3626,8 @@
     "ent_mart.fct_logistics_shipments"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0111",
@@ -3622,7 +3712,8 @@
    "b_slow": false,
    "class": "c",
    "resolution": "B inner-joins refunds to their payments, so its unknown group holds only payments without a channel; A's mart view keeps refunds whose payment is missing as well. Both reasonable: B's join added to acceptable_sql (also on the identical single-turn test item).",
-   "agrees_after_fix": true
+   "agrees_after_fix": true,
+   "agrees_now": true
   },
   {
    "id": "retail-0111",
@@ -3703,7 +3794,8 @@
     "ent_mart.fct_marketing_ad_spend"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0112",
@@ -3720,7 +3812,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0112",
@@ -3771,7 +3864,8 @@
     "ent_mart.fct_sales_invoices"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0113",
@@ -3842,7 +3936,8 @@
     "ent_mart.fct_support_tickets"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0113",
@@ -3913,7 +4008,8 @@
     "ent_stg.stg_support_tickets_pos"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0114",
@@ -3966,7 +4062,8 @@
     "ent_stg.stg_sales_order_lines_erp"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0115",
@@ -4019,7 +4116,8 @@
     "ent_stg.stg_logistics_shipments_erp"
    ],
    "same_tables": false,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0118",
@@ -4108,7 +4206,8 @@
     "ent_mart.fct_sales_orders"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0119",
@@ -4169,7 +4268,8 @@
     "ent_mart.fct_support_tickets"
    ],
    "same_tables": true,
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   },
   {
    "id": "retail-0120",
@@ -4186,7 +4286,8 @@
    "a_acceptable": [],
    "b_sql": null,
    "b_acceptable": [],
-   "b_slow": false
+   "b_slow": false,
+   "agrees_now": true
   }
  ]
 }

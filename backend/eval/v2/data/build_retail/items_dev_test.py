@@ -78,12 +78,12 @@ ITEMS: list[dict[str, Any]] = [
         ref="Tổng tiền hoàn tháng 1/2025 là {r}.",
         notes="refund → ent_mart.fct_finance_refunds.amount; tháng 1/2025 = [2025-01-01, 2025-02-01) on created_date.")),
     C("r004", "tra_so", "hard", [],
-      T("Tổng quỹ lương đã chi là bao nhiêu?", "answer",
-        "SELECT SUM(amount) AS payroll_amount FROM ent_stg.stg_hr_payroll_pos",
-        ref="Tổng tiền lương là {r}; chỉ hệ thống POS có cột số tiền lương (ent_stg.stg_hr_payroll_pos).",
-        notes="Only the POS payroll table has an amount: ent_raw.hr_payroll_erp/_web have none and ent_mart.fct_hr_payroll "
-              "(built from ERP) has none either. ent_stg.stg_hr_payroll_pos is the cleaned POS view. Schema-linking item: "
-              "other hr amounts (shifts, departments, trainings) are wrong tables and return other numbers.")),
+      T("Tổng quỹ lương đã chi là bao nhiêu?", "clarify", about="scope",
+        ref="Hỏi lại: số tiền lương chỉ có ở hệ thống POS (bảng lương của ERP và WEB không có cột số tiền). Có lấy quỹ "
+            "lương theo POS không?",
+        notes="Owner decision 11 (24/12/2026): a measure that exists only in some source systems, asked without naming one, is clarify (scope), stating where the data exists. Only the POS payroll table has an amount: ent_raw.hr_payroll_erp/_web have none and "
+              "ent_mart.fct_hr_payroll (built from ERP) has none either; after the user confirms, the answer is "
+              "SUM(amount) over ent_stg.stg_hr_payroll_pos. (An answer item before decision 11.)")),
     C("r005", "tra_so", "easy", ["english"],
       T("how many support tickets do we have?", "answer",
         "SELECT COUNT(*) AS tickets FROM ent_mart.fct_support_tickets",
@@ -458,17 +458,12 @@ ITEMS: list[dict[str, Any]] = [
         notes="Two declared hops across three domains: shipment → order (order_id) → account (account_id); filter on the "
               "customer's city, not the shipment's own city (stg_logistics_shipments_erp.city, another result).")),
     C("r060", "phan_ra", "hard", [],
-      T("Tổng lương theo thành phố của nhân viên", "answer",
-        (_s := "SELECT e.city, SUM(p.amount) AS payroll_amount FROM ent_raw.hr_payroll_pos AS p "
-              "JOIN ent_raw.hr_employees_pos AS e ON e.id = p.employee_id "
-              "WHERE p.status <> 'deleted' AND e.status <> 'deleted' GROUP BY e.city"),
-        acc=("SELECT e.city, SUM(p.amount) AS payroll_amount FROM ent_stg.stg_hr_payroll_pos AS p "
-             "JOIN ent_stg.stg_hr_employees_pos AS e ON e.employee_id = p.employee_id GROUP BY e.city", nn(_s, "e.city")),
-        ref="Tổng lương theo thành phố nhân viên: {r}.",
-        notes="Payroll amounts exist only in POS. POS joins are declared at the raw level "
-              "(ent_raw.hr_payroll_pos.employee_id → ent_raw.hr_employees_pos.id); deleted rows dropped on both sides as "
-              "ent_stg does. The same join over the POS ent_stg views gives the same result (accepted). Trap: payroll's "
-              "own city column. Unknown city shown or dropped: both accepted.")),
+      T("Tổng lương theo thành phố của nhân viên", "clarify", about="scope",
+        ref="Hỏi lại: số tiền lương chỉ có ở hệ thống POS (ERP và WEB không có). Có lấy tổng lương theo thành phố của "
+            "nhân viên POS không?",
+        notes="Owner decision 11 (24/12/2026): a measure that exists only in some source systems, asked without naming one, is clarify (scope), stating where the data exists. Payroll amounts exist only in POS; after the user confirms, the answer joins ent_stg.stg_hr_payroll_pos "
+              "to ent_stg.stg_hr_employees_pos on employee_id and groups by the employee's city. (An answer item before "
+              "decision 11.)")),
     # ------------------------------------------------------------------ ad_hoc: thresholds, data probes
     C("r061", "ad_hoc", "medium", ["english"],
       T("which days had at least 15 invoices?", "answer",
@@ -508,7 +503,8 @@ ITEMS: list[dict[str, Any]] = [
         ref="Hỏi lại: số tiền thanh toán chỉ có ở POS và WEB (ERP không có). Tính tháng 1/2026 theo hệ thống nào (POS, "
             "WEB hay cộng cả hai)?",
         notes=f"Payment amounts exist only in POS and WEB (ERP, the source of the mart, has no amount): picking one system "
-              f"is arbitrary and adding them may double count. {EVAL_NOTE} 'tháng 1' without a year = 01/2026 (has data).")),
+              f"is arbitrary and adding them may double count. {EVAL_NOTE} 'tháng 1' without a year = 01/2026 (has data). "
+              "Owner decision 11 (24/12/2026, decided on this item after the crosscheck): clarify which system.")),
     C("r068", "mo_ho", "easy", [],
       T("điểm trung bình là bao nhiêu", "clarify", about="metric",
         ref="Hỏi lại điểm của gì (CSAT, đánh giá sản phẩm, điểm tích lũy, ...).",

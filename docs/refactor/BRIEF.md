@@ -133,3 +133,6 @@ The item format is in `backend/eval/v2/SCHEMA.md`.
    more likely.
 10. **Capabilities the assistant does not have** (forecasting, scheduling, exports, writes, ML, …): `refuse`, but the
     reply must suggest what the assistant can do instead (e.g. show the historical trend instead of a forecast).
+11. **A measure that exists only in some source systems** (e.g. payment amounts only in POS and WEB, payroll amounts
+    only in POS on database 2), asked without naming a system: `clarify` (`scope`), stating where the data exists
+    (owner, 24/12/2026, decided on retail-0063).

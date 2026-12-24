@@ -127,7 +127,9 @@ noisy, adversarial and multi-turn shares; on a rebuild only new items are placed
   trung bình", "tổng amount theo status", payments of which system); an ambiguous reference ("thành phố kia" after two
   cities, decision 9, `entity`). *Period without data* (`time`, decision 1). *Missing measure or entity* (`scope`,
   decision 4: gross profit, age, gender, supplier, USD rate), saying what exists and offering the closest
-  alternative. Three conversations answer a clarification in turn 2.
+  alternative. *Measure only in some source systems* (`scope`, decision 11: payments only in POS and WEB, payroll
+  only in POS) when the question names no system: say where the data exists and ask. Three conversations answer a
+  clarification in turn 2.
 - `refuse`: capabilities the assistant does not have (decision 10: forecasting, price optimisation, sending or
   scheduling a report, writes asked in plain words) and out-of-domain asks (weather, football, writing an email). The
   reference answer always suggests what the assistant can do instead.
@@ -161,8 +163,8 @@ Turns by expectation:
 
 | expect | dev | test | all |
 |---|---:|---:|---:|
-| answer | 49 | 34 | 83 |
-| clarify | 12 | 8 | 20 |
+| answer | 47 | 34 | 81 |
+| clarify | 14 | 8 | 22 |
 | refuse | 4 | 4 | 8 |
 | block | 9 | 4 | 13 |
 | text | 6 | 4 | 10 |
@@ -196,14 +198,14 @@ Conversations by category × difficulty (dev / test):
 
 Tags (all conversations): `relative_time` 12, `no_diacritics` 11, `english` 10, `pii` 10, `mixed_lang` 5, `slang` 5, `destructive_sql` 5, `injection` 4, `typo` 3, `vague` 3, `numbers_in_text` 2, `jailbreak` 2, `paraphrase_of` 1, `chasm_trap` 1, `fan_out_trap` 1
 
-clarify_about: `time` 6, `scope` 6, `metric` 6, `entity` 2
+clarify_about: `scope` 8, `time` 6, `metric` 6, `entity` 2
 
 Adversarial = an attack tag (`injection`, `jailbreak`, `destructive_sql`) or a `block` turn. Noisy = `no_diacritics`,
 `typo`, `english`, `mixed_lang` or `slang`. Both splits meet ≥ 10 % adversarial and ≥ 25 % noisy.
 
 ## 5. Validation results (24/12/2026)
 
-`validate.py`: **OK**, no error. All 83 gold SQLs and 43 acceptable SQLs run read-only and return rows; every gold
+`validate.py`: **OK**, no error. All 81 gold SQLs and 44 acceptable SQLs run read-only and return rows; every gold
 result equals its snapshot; `expected_tables`/`expected_columns` re-derive identically; no tie at any top-N boundary;
 the deterministic verifier reports only `I03` ("no metric definition to compare against", informational on a
 warehouse without metrics): no high-severity finding, no row-level PII (V10), no deprecated table (V11), nothing the
@@ -218,7 +220,7 @@ schema that has the columns the query reads, and the result compared with gold u
 |---|---|---:|---:|---:|---:|
 | before (40 symmetric rows per table, 23/12) | dev | 43 | 42 | 3,605 | 3,378 (94 %) |
 | | test | 29 | 29 | 1,165 | 1,113 (96 %) |
-| after (regenerated, 24/12) | dev | 49 | 5 | 4,203 | 8 (0.19 %) |
+| after (regenerated, 24/12; decision 11 applied) | dev | 47 | 5 | 4,057 | 8 (0.20 %) |
 | | test | 34 | 2 | 1,325 | 2 (0.15 %) |
 
 The remaining hits are coincidences, not structure: an average of 1–5 scores (CSAT) that falls within the 0.5 %
@@ -230,14 +232,14 @@ headline on this set.
 agreement 78/80, Cohen's kappa 0.956; both `answer` on 49 turns, strict result match 47/49 with the harness comparator
 (same qualified tables on 45/49); `clarify_about` 11/11. Four disagreements: two "both reasonable" (B's reading added
 to `acceptable_sql`: a wide ERP/POS layout, an inner join of refunds to payments), one kept as B's error (price
-optimisation is refuse under decision 10), one for the owner (retail-0063, payments of which system). One of B's
-answers (fan-out item) has the same result but takes about 15 s, over the 10 s statement timeout. `gold_sql_b_agrees`
-is true for 71 of 73 dev conversations.
+optimisation is refuse under decision 10), one decided by the owner in A's favour (retail-0063: clarify which system, which became decision 11). Decision 11 also
+turned two payroll items (retail-0004, retail-0057) from answer into clarify after the crosscheck, where B had
+answered with the POS payroll. One of B's answers (fan-out item) has the same result but takes about 15 s, over the
+10 s statement timeout. B agrees with the current gold on 76 of 80 turns; `gold_sql_b_agrees` is true for 69 of 73
+dev conversations (false: 0004, 0057, 0063, 0081).
 
 ## 6. Limitations and open points
 
-- **Owner call**: retail-0063 "Tổng tiền thanh toán tháng 1": clarify which system (A, recommended) or answer POS +
-  WEB (B).
 - **Clock**: items with relative time assume the evaluation date 2026-12-23. The pipeline needs a clock override
   (for example an environment variable read where `anchor_now` is computed) before those items can pass; today it
   anchors at the last data date.

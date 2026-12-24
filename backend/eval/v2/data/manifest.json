@@ -17,7 +17,7 @@
     "builder": "backend/eval/v2/data/build_retail/build.py",
     "files": {
       "retail_dev.jsonl": {
-        "sha256": "0d63e89e1a454c36596c06b35ddc021c96e33bf08176051d358d89b5a8f2368b",
+        "sha256": "777d1578b45c11f9dcc1fdb49e958eee61ac579669f7d6d518621f0c7162bcbc",
         "conversations": 73,
         "turns": 80
       },
