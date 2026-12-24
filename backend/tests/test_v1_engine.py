@@ -292,3 +292,25 @@ def test_sql_check_blocks_row_level_pii_for_viewers():
     assert run["status"] == "blocked" and not run.get("result")
     ok = paths.sql_check({"database_id": DB, "role": "viewer"}, "SELECT COUNT(DISTINCT customer_unique_id) FROM mart.fct_orders")
     assert ok["status"] == "checked" and ok.get("result")
+
+
+def test_understanding_retries_once_then_gives_up(monkeypatch):
+    from lvda.rag.gateway import GatewayUnavailable
+    from lvda.v1 import engine
+
+    class Flaky:
+        def __init__(self, fails):
+            self.calls, self.fails = 0, fails
+
+        def understand(self, system, user, manifest):
+            self.calls += 1
+            if self.calls <= self.fails:
+                raise GatewayUnavailable("every model resting")
+            return engine.Reading(Understanding(kind="data"), {}, manifest, 1.0)
+
+    monkeypatch.setattr(engine, "RETRY_PAUSE_S", 0.0)
+    ok = Flaky(1)
+    assert engine._understand("s", "u", {}, und=ok).error is None and ok.calls == 2
+    bad = Flaky(5)
+    r = engine._understand("s", "u", {}, und=bad)
+    assert r.error and bad.calls == 2

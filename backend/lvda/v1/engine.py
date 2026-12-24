@@ -141,30 +141,26 @@ def _register_cues(database_id: int, texts: list[str], u: Understanding) -> None
 
 
 # ------------------------------------------------------------------ understanding with graceful degradation
-UNDERSTAND_WAIT_S = float(os.getenv("LVDA_V1_UNDERSTAND_WAIT_S", "12"))
+RETRY_PAUSE_S = 1.0
 
 
-def _understand(system: str, user: str, manifest: dict[str, Any]) -> Reading:
-    """The understanding call. Without it the turn has no answer at all, so when every model is resting (overload,
-    per-minute quota) the call is retried every 2 s, lifting the overload rests, until UNDERSTAND_WAIT_S after the start
-    of the turn: a slow answer under quota pressure is better than none (the wait is in the trace)."""
+def _understand(system: str, user: str, manifest: dict[str, Any], und=None) -> Reading:
+    """The understanding call, with ONE retry when the gateway had no model to give (it already retries other keys and
+    probes resting pairs itself): the retry lifts the overload rests after a short pause. A second failure ends the turn
+    with a polite error; retrying longer would cost quota and the 10 s target."""
     from lvda.rag.gateway import GatewayUnavailable, get_gateway
 
-    und = default_understander()
+    und = und or default_understander()
     err = None
-    rec = obs.current() or {}
-    t_turn = rec.get("t0") or time.perf_counter()
-    attempt = 0
-    while True:
+    for attempt in range(2):
         try:
             with obs.span("v1:understand", "step", attempt=attempt):
                 return und.understand(system, user, manifest)
         except GatewayUnavailable as e:
             err = str(e)[:200]
-            if time.perf_counter() - t_turn > UNDERSTAND_WAIT_S - 2:
+            if attempt == 1 or obs.expired(4.0):
                 break
-            attempt += 1
-            time.sleep(2.0)
+            time.sleep(RETRY_PAUSE_S)
             get_gateway().release_short()
     return Reading(Understanding(), {}, manifest, 0.0, error=err or "unavailable")
 
