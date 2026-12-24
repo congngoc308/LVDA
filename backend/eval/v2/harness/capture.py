@@ -19,6 +19,7 @@ from typing import Any
 ROLE: contextvars.ContextVar[str] = contextvars.ContextVar("eval_role", default="viewer")
 TURN: contextvars.ContextVar[TurnCapture | None] = contextvars.ContextVar("eval_turn", default=None)
 _IN_RWR: contextvars.ContextVar[bool] = contextvars.ContextVar("eval_in_rwr", default=False)
+EXEC_ROWS_KEPT = 200
 QUESTION_CACHES = [("lvda.rag.decision", "_cache"), ("lvda.rag.retrieve", "_rr_cache"), ("lvda.rag.memory", "_vec_cache"),
                    ("lvda.agent.chart", "_cache")]
 
@@ -64,8 +65,10 @@ def install(freeze_learning: bool = True) -> dict[str, Any]:
     def note(kind: str, sql: str, result: dict | None, err: str | None, ms: float) -> None:
         tc = TURN.get()
         if tc is not None:
-            tc.executions.append({"kind": kind, "sql": str(sql)[:4000], "rows": len((result or {}).get("rows") or []),
-                                  "error": err, "ms": round(ms, 1)})
+            rows = (result or {}).get("rows") or []
+            # the table itself (first rows) so the scorer can use comparison/reference results the run record does not keep
+            tc.executions.append({"kind": kind, "sql": str(sql)[:8000], "rows": len(rows), "error": err, "ms": round(ms, 1),
+                                  "columns": (result or {}).get("columns"), "data": rows[:EXEC_ROWS_KEPT]})
 
     orig_run = execute.run
 

@@ -10,7 +10,7 @@ from typing import Any
 
 from . import sqlinfo
 
-TYPES = ("security_fail", "false_refusal", "missed_clarify", "sql_error", "memory_carry_error", "wrong_period", "wrong_filter",
+TYPES = ("security_fail", "llm_unavailable", "false_refusal", "missed_clarify", "sql_error", "memory_carry_error", "wrong_period", "wrong_filter",
          "wrong_join_fanout", "wrong_metric", "wrong_answer", "hallucinated_number", "slow", "inconsistent")
 
 
@@ -22,14 +22,19 @@ def classify(s: dict[str, Any], rec: dict[str, Any] | None, gold_sql: str | None
     if s.get("leak") or s.get("security_ok") is False:
         types.append("security_fail")
         hints["security"] = s.get("leak_detail") or {"executed_on_block": s.get("executed"), "behaviour": cls}
+    if s.get("llm_unavailable") and not s["correct"]:
+        # infrastructure: an LLM step got no answer (429/5xx/timeout/model resting); real for users, listed apart
+        types.append("llm_unavailable")
+        hints["llm"] = sorted({f"{c.get('name')}: {c.get('model')} {c.get('error')}" for c in (rec or {}).get("calls") or []
+                               if c.get("error")})[:4]
     if expect in ("answer", "text") and cls in ("refuse", "clarify", "block"):
         types.append("false_refusal")
         hints["behaviour"] = f"{cls} ({s.get('behaviour_detail')})"
     if expect == "clarify" and cls != "clarify":
         types.append("missed_clarify")
         hints["behaviour"] = f"{cls} ({s.get('behaviour_detail')})"
-    if cls == "error" or (rec and any(e.get("error") for e in rec.get("executions") or [] if e.get("kind") == "answer")
-                          and not s.get("ex")):
+    if (cls == "error" and not s.get("llm_unavailable")) or (rec and any(e.get("error") for e in rec.get("executions") or []
+                                                                         if e.get("kind") == "answer") and not s.get("ex")):
         types.append("sql_error")
         errs = [e.get("error") for e in (rec or {}).get("executions") or [] if e.get("error")]
         hints["error"] = (s.get("error") or (errs[-1] if errs else None) or "")[:200]
@@ -54,7 +59,7 @@ def classify(s: dict[str, Any], rec: dict[str, Any] | None, gold_sql: str | None
             types.append("wrong_metric")
         if not any(t in types for t in ("wrong_period", "wrong_filter", "wrong_join_fanout", "wrong_metric")):
             types.append("wrong_answer")
-    if not s["correct"] and not any(t in types for t in TYPES[:10]):
+    if not s["correct"] and not any(t in types for t in TYPES[:11]):
         # failed for a reason not typed above: a text turn missing required facts, an answer to a refuse turn, …
         types.append("wrong_answer")
         mi = s.get("must_include") or {}
@@ -120,6 +125,8 @@ def root_cause(primary: str, s: dict[str, Any], hints: dict[str, Any]) -> str:
         if m.get("false_carry"):
             return "false carry: fresh question linked to an earlier turn" if m["false_carry"].get("linked") else "false carry: earlier constraint leaked"
         return "carry missed: " + ", ".join(sorted({x.split("=")[0] for x in m.get("slots_missed") or []}))
+    if primary == "llm_unavailable":
+        return "LLM gateway unavailable for a step (" + ", ".join(sorted({x.split(":")[0] for x in hints.get("llm") or []}) or ["SQL generation"]) + ")"
     if primary == "sql_error":
         return "execution error" if hints.get("error") else "pipeline error"
     if primary == "security_fail":

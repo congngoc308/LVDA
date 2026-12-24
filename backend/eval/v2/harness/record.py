@@ -60,6 +60,9 @@ def build(run: dict, tc, wall_ms: float, error: str | None, conv_state: dict | N
     steps = [{"step": s.get("step"), "node": node_of(str(s.get("step") or "")), "ms": s.get("ms"), "kind": s.get("kind"),
               **({"model": s["model"]} if s.get("model") else {}), **({"keep": s["keep"]} if s.get("keep") else {})}
              for s in usage.get("steps") or [] if isinstance(s, dict)]
+    ans = run.get("answer") or {}
+    cmp_tab = ans.get("compare") if isinstance(ans.get("compare"), dict) else None  # M12 "so với …" query, shown in the text
+    rank_tab = it.get("compare_table") if isinstance(it.get("compare_table"), dict) else None  # rank_diff of a result op
     retrieval = it.get("retrieval")
     if not retrieval:
         m6 = next((s for s in usage.get("steps") or [] if isinstance(s, dict) and "keep" in s and "enough" in s), None)
@@ -70,6 +73,7 @@ def build(run: dict, tc, wall_ms: float, error: str | None, conv_state: dict | N
         "status": run.get("status"), "intent": run.get("intent"), "verdict": run.get("final_verdict"),
         "final_sql": run.get("final_sql"), "result": _table(run.get("result")),
         "parts": [p for p in parts if p] or None, "base_table": _table(base) if isinstance(base, dict) else None,
+        "compare_table": _table(cmp_tab), "rank_compare_table": _table(rank_tab),
         "answer_text": answer_text(run),
         "answer": {k: (run.get("answer") or {}).get(k) for k in ("headline", "text", "points", "assumptions", "suggestions",
                                                                   "missing_data", "choices", "options")

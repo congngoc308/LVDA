@@ -10,6 +10,7 @@ run index, appended as soon as the conversation finishes, so an interrupted run 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -53,6 +54,10 @@ def dump_catalog(run_dir: Path, db_id: int) -> dict:
 
     cat = catalog_for(db_id)
     data = {"db_id": db_id, "pii": sorted(cat.pii), "schema": cat.sqlglot_schema(), "deprecated": sorted(getattr(cat, "deprecated", []))}
+    try:  # raw-layer sources of the PII columns: the same protected values read through another layer
+        data["pii_lineage"] = sorted(set(cat.to_raw(set(cat.pii))) - set(cat.pii))
+    except Exception:  # noqa: BLE001
+        data["pii_lineage"] = []
     try:
         from lvda.metrics import list_metrics
 
@@ -241,6 +246,14 @@ def main(argv: list[str]) -> None:
     for f in cfg["data_files"]:
         its, _ = schema.load(f, allow_sealed=cfg.get("allow_sealed", False))
         items += its
+    snap_dir = run_dir / "data"  # freeze the dataset version with the run: scoring later reads these copies
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    for f in cfg["data_files"]:
+        dst = snap_dir / Path(f).name
+        if not dst.exists():
+            shutil.copyfile(f, dst)
+        elif sha256_file(dst) != sha256_file(f) and not cfg.get("force"):
+            raise SystemExit(f"{Path(f).name} changed since this run started; use a new --run-id (or --force)")
     if cfg.get("only"):
         keep = set(cfg["only"])
         items = [x for x in items if x["id"] in keep]
