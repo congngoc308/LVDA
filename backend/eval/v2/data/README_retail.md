@@ -48,7 +48,7 @@ The build is deterministic (seed 20261223; gold results depend only on the wareh
   synced sources 35/42/43 carry the same flag) and db 2 already has answered runs in `app.qa_runs`. The description
   "agent chưa hỏi được" is stale. It has no metric catalog, so every data question takes the ad-hoc RAG/SQL path.
 - **Search index** (`app.rag_cards`): rebuilt on 24/12 for the new data (500 table, 4,081 column, 237 join and 2,440
-  value cards). INDEX_PLACEHOLDER
+  value cards). All 7,258 cards are embedded (BGE-M3 int8, single process, completed 24/12/2026 about 14:50).
 
 ## 2. The data (regenerated 24/12/2026, owner-approved)
 
