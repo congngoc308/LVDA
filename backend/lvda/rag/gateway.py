@@ -110,6 +110,17 @@ def _keys(provider: str) -> list[str]:
 # chỉ còn đúng model đó, không chuyển sang model mạnh hơn khi lỗi hay gửi kép. Dùng cho thí nghiệm đánh giá (đổi model là
 # biến gây nhiễu) và cho bộ chấm (phải là model đã chọn). Không ghim thì chuỗi như cũ.
 _pin: contextvars.ContextVar[str | None] = contextvars.ContextVar("lvda_llm_pin", default=None)
+# per-call hedge delay (seconds) for callers with a tighter budget (V1 understanding); None = config.LLM_HEDGE_S
+_hedge: contextvars.ContextVar[float | None] = contextvars.ContextVar("lvda_llm_hedge", default=None)
+
+
+@contextlib.contextmanager
+def hedge(seconds: float | None):
+    tok = _hedge.set(seconds)
+    try:
+        yield
+    finally:
+        _hedge.reset(tok)
 
 
 def pinned_model() -> str | None:
@@ -348,12 +359,13 @@ class ModelGateway:
             raise GatewayUnavailable("; ".join(errors[-4:]) or "Chưa cấu hình nhà cung cấp LLM nào")
         hedged = False
         while running:
-            may_hedge = not hedged and len(running) == 1 and config.LLM_HEDGE_S > 0
-            done, _ = wait(list(running), timeout=config.LLM_HEDGE_S if may_hedge else None, return_when=FIRST_COMPLETED)
+            hedge_s = _hedge.get() if _hedge.get() is not None else config.LLM_HEDGE_S
+            may_hedge = not hedged and len(running) == 1 and hedge_s > 0
+            done, _ = wait(list(running), timeout=hedge_s if may_hedge else None, return_when=FIRST_COMPLETED)
             if not done:
                 hedged = True
                 if start_next():
-                    log.info(json.dumps({"gateway": "hedge", "task": task, "after_s": config.LLM_HEDGE_S}))
+                    log.info(json.dumps({"gateway": "hedge", "task": task, "after_s": hedge_s}))
                 continue
             for f in done:
                 provider, model = running.pop(f)

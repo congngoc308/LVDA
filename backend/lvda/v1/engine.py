@@ -1,0 +1,379 @@
+"""One V1 turn end to end:
+
+    load state (1 DB read) ─▶ build_context (budgets, manifest) ─▶ UNDERSTAND (1 LLM call, closed schema)
+      ─▶ cues/reading adapters filled from the understanding (downstream code reads meaning, not keywords; 0 JEV calls)
+      ─▶ resolve (code: delta → frame, catalog/data/clock checks) ─▶ path (metric | ad-hoc | result op | text | clarify |
+         refuse | block) ─▶ output guard ─▶ run record (+ per-turn memory event) ─▶ persist, state write (v+1)
+
+The turn cap is 10 s (V1_TURN_BUDGET_S): the gateway shortens timeouts to the remaining budget and the ad-hoc repair
+round only starts when there is time left.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+import uuid
+from concurrent.futures import Future
+from typing import Any
+
+from lvda import obs
+from lvda.v1 import catalog_view, clock, context, guard, paths, resolve
+from lvda.v1 import state as S
+from lvda.v1.schema import Understanding
+from lvda.v1.understand import Reading, default as default_understander, system_prompt
+
+log = logging.getLogger("lvda.v1")
+TURN_BUDGET_S = float(os.getenv("LVDA_V1_TURN_BUDGET_S", "10"))
+SQL_IN_TEXT = re.compile(r"(?is)\b(?:select|with)\b.*\bfrom\b.*")  # reads code pasted in the text (allowed: codes)
+CUE_P = 0.95
+
+
+def enabled() -> bool:
+    return (os.getenv("LVDA_ASK_ENGINE") or "").strip().lower() == "v1"
+
+
+# ------------------------------------------------------------------ adapters: the understanding read by existing code
+def _ask(u: Understanding) -> str:
+    if u.threshold:
+        return "threshold"
+    if u.shape == "share":
+        return "share"
+    if u.shape == "rank_of":
+        return "lookup"
+    if u.shape == "rank" or u.limit:
+        return "bottom" if u.sort == "asc" else "top"
+    return "value"
+
+
+def _cue(v: Any) -> dict[str, Any]:
+    return {"value": v, "p": CUE_P, "ranked": [[v, CUE_P]]}
+
+
+def _cues(u: Understanding) -> dict[str, dict[str, Any]]:
+    rel = {"new": "new", "reset": "new", "refine": "refine", "about_result": "about_result", "correct": "correct",
+           "compare": "compare", "topic_return": "refine", "clarify_reply": "refine", "text": "about_result"}.get(u.relation, "new")
+    kind = {"why": "causal", "explain": "about_answer", "permission": "permission"}.get(u.text_kind or "", "data")
+    out = {"relation": _cue(rel), "ask": _cue(_ask(u)), "kind": _cue(kind), "task": _cue(u.task or "none"),
+           "relative": _cue(any(p.kind in ("relative", "rolling", "to_date") for p in u.periods)),
+           "people": _cue(u.measure == "count" and u.entity == "customer"),
+           "refers": _cue(u.relation == "about_result"), "exclude": _cue(any(f.op in ("!=", "not_in") for f in u.filters) or bool(u.drop)),
+           "parts": _cue(len([m for m in u.metrics if m != "adhoc"]) > 1), "scope": _cue(bool(u.keep or u.unkeep or u.reset)),
+           "about": _cue(u.explain or "other")}
+    return out
+
+
+SHAPE_READING = {"single": "single", "compare": "compare", "trend": "trend", "rank": "rank", "breakdown": "breakdown",
+                 "list": "list", "share": "breakdown", "rank_of": "rank", "distribution": "breakdown"}
+
+
+def _reading(u: Understanding, frame: dict[str, Any] | None) -> dict[str, Any]:
+    """The understanding in the shape of the old JEV reading sheet (lvda.rag.understand), for the reused nodes."""
+    from lvda.rag.understand import NONE
+
+    f: dict[str, Any] = {"shape": _cue(SHAPE_READING.get(u.shape, "single")),
+                         "entity": _cue(u.entity if u.entity in ("product", "customer", "seller", "region") else "none"),
+                         "names": _cue(bool(u.names))}
+    if u.measure in ("quantity", "money", "count"):
+        f["measure"] = _cue(u.measure)
+    ms = [m for m in (frame or {}).get("metrics") or []]
+    f["metric"] = _cue(ms[0] if ms else NONE)
+    tables = [r for r in u.refs if r.count(".") == 1]
+    cols = [r for r in u.refs if r.count(".") == 2]
+    if tables or cols:
+        f["table"] = _cue(tables[0] if tables else cols[0].rsplit(".", 1)[0])
+    if cols:
+        f["column"] = _cue(cols[0])
+    if u.task in ("upstream", "downstream"):
+        f["direction"] = _cue(u.task)
+    if u.task in ("fresh", "nulls", "dups"):
+        f["check"] = _cue(u.task)
+    return {"fields": f, "asked": sorted(f), "ms": 0, "tokens": 0, "cost_usd": 0, "source": "v1"}
+
+
+def _register_cues(database_id: int, texts: list[str], u: Understanding) -> None:
+    from lvda.rag import cues
+
+    cues.begin(database_id, None, texts[0])
+    c = cues._ctx.get()
+    if c is None:
+        return
+    answers = _cues(u)
+    for t in texts:
+        if not t:
+            continue
+        c["texts"].add(cues._k(t))
+        fut: Future = Future()
+        fut.set_result(answers)
+        c.setdefault("futures", {})[(cues._k(t), id(c.get("prev")))] = fut
+
+
+# ------------------------------------------------------------------ understanding with graceful degradation
+def _understand(system: str, user: str, manifest: dict[str, Any]) -> Reading:
+    from lvda.rag.gateway import GatewayUnavailable
+
+    und = default_understander()
+    err = None
+    for attempt in range(2):
+        try:
+            with obs.span("v1:understand", "step", attempt=attempt):
+                return und.understand(system, user, manifest)
+        except GatewayUnavailable as e:  # every model resting or failing: one more try after a short pause (other keys)
+            err = str(e)[:200]
+            if obs.expired(4.0):
+                break
+            time.sleep(1.5)
+    return Reading(Understanding(), {}, manifest, 0.0, error=err or "unavailable")
+
+
+# ------------------------------------------------------------------ the turn
+def answer(database_id: int, user_id: int | None, question: str, *, cid: str | None, request_id: str, persist: bool = True,
+           sql_code: str | None = None) -> dict[str, Any]:
+    from lvda import llm_keys
+    from lvda.rag import graph as G
+    from lvda.settings import get_settings
+
+    t_all = time.perf_counter()
+    llm_keys.current_db.set(database_id)
+    role = G._role(database_id, user_id)  # module attribute: the evaluation harness sets the persona here
+    perm_group = "engineer" if role == "engineer" else "viewer"
+    with obs.span("v1:state", "db"):
+        st = S.load(cid)
+        v_before = st.get("v", 0)
+        view = catalog_view.view(database_id, role)
+    from lvda.catalog import catalog_for
+
+    pii_names = sorted({c.rsplit(".", 1)[-1] for c in guard.protected(database_id)})
+    sysp = system_prompt(pii_names)
+    system, user, manifest = context.build_context("understand", system=sysp, catalog=view.text, state=st, question=question,
+                                                   today=clock.today(), data_range=clock.data_range(database_id))
+    rd = _understand(system, user, manifest)
+    u = rd.u
+    ctx = {"database_id": database_id, "user_id": user_id, "role": role, "perm_group": perm_group,
+           "perm": {"hide_pii": perm_group != "engineer"}, "metric_id": None, "no_cache": True,
+           "settings": get_settings(database_id), "request_id": request_id, "prev": None, "basis": None, "standalone": None,
+           "relation": u.relation, "shown": None, "turn_hint": None, "time_change": None, "basis_relation": u.relation,
+           "basis_run": None, "domains": None}
+    if rd.error:
+        out = {"status": "error", "route": "unavailable", "answer": {"text": "Mình chưa đọc được câu hỏi lúc này vì mô hình ngôn ngữ "
+                                                                             "đang quá tải. Bạn gửi lại câu hỏi sau ít phút giúp mình.",
+                                                                     "headline": None}, "result": None, "sql": None,
+               "attempts": [], "steps": []}
+        dec = resolve.Decision("error")
+        return _finish(database_id, user_id, question, cid, request_id, persist, role, st, v_before, u, rd, dec, out, t_all)
+    _register_cues(database_id, [question, u.standalone], u)
+    with obs.span("v1:resolve", "step") as sp:
+        dec = resolve.decide(u, st, view, database_id, role)
+        sp.update(path=dec.path, relation=dec.event.get("relation"))
+    target_run = G._load_run((dec.target or {}).get("run_id"), database_id) if dec.target else None
+    if not target_run and dec.path == "text" and S.active(st):
+        target_run = G._load_run(S.active(st).get("run_id"), database_id)
+    ctx["prev"] = target_run
+    out: dict[str, Any] | None = None
+    if sql_code and dec.path != "block":
+        with obs.span("v1:sql_check", "step"):
+            run = paths.sql_check(ctx, sql_code)
+        run.update(question=question, conversation_id=cid)
+        return _finish_sql(database_id, user_id, run, persist, st, v_before, u, rd, dec, t_all)
+    reading = _reading(u, dec.frame)
+    if dec.path == "block":
+        out = paths.block(database_id, (dec.block or {}).get("kind", "injection"))
+    elif dec.path == "refuse":
+        out = paths.refuse(database_id, (dec.refuse or {}).get("kind", "out_of_domain"), (dec.refuse or {}).get("suggest") or [])
+    elif dec.path == "clarify":
+        out, pend = paths.clarify(database_id, dec.clarify or {})
+        out["pending"] = pend
+    elif dec.path == "text":
+        with obs.span("v1:text", "step", kind=u.text_kind):
+            out = paths.text(ctx, u.text_kind or "other", question, target_run, reading, u.refs)
+        if out is None:  # the fact-based reply needs SQL of its own (quality check with a condition, "write the SQL")
+            dec.path, dec.frame = "adhoc", {"metrics": [], "periods": [], "filters": [], "standalone": u.standalone or question,
+                                            "shape": u.shape}
+    if out is None and dec.path == "result_op":
+        out = paths.result_op(dec.frame or {}, target_run)
+        if out is None:
+            dec.path = "adhoc"
+    if out is None and dec.path == "metric":
+        with obs.span("v1:metric", "step"):
+            out = paths.metric(ctx, dec.frame or {})
+        if out["status"] not in ("answered", "blocked") and not obs.expired(6.0):
+            dec.path, dec.why = "adhoc", f"chỉ số chuẩn không chạy được ({out['status']})"
+            out = None
+    if out is None:  # ad-hoc SQL
+        frame = dec.frame or {}
+        if target_run and target_run.get("final_sql") and target_run.get("status") == "answered" and dec.event.get("target"):
+            ctx["basis"] = {"question": target_run["question"], "sql": target_run["final_sql"]}
+            if dec.event.get("dropped") or u.relation == "correct":
+                ctx["basis_relation"] = "correct"  # the user removed or changed a condition: Q06 must not put it back
+        from lvda.metrics import list_metrics
+
+        defs = {m["id"]: m for m in list_metrics(database_id)}
+        mdef = defs.get((frame.get("metrics") or [None])[0]) if frame.get("metrics") else None
+        with obs.span("v1:adhoc", "step"):
+            out = paths.adhoc(ctx, frame, question, reading, mdef)
+        dec.path = "adhoc"
+    return _finish(database_id, user_id, question, cid, request_id, persist, role, st, v_before, u, rd, dec, out, t_all)
+
+
+def _frame_record(dec: resolve.Decision, out: dict[str, Any], turn: int, run_id: str, question: str) -> dict[str, Any]:
+    f = {k: v for k, v in (dec.frame or {}).items() if not k.startswith("_")}
+    res = out.get("result") or {}
+    cols = res.get("columns") or []
+    keys: list[Any] = []
+    if res.get("rows") and len(cols) >= 2:
+        from lvda.rag import execute
+
+        meta = execute.adhoc_columns(res)
+        di = next((j for j, c in enumerate(meta) if c["kind"] == "dimension"), 0)
+        keys = [r[di] for r in res["rows"][:8]]
+    f.update(turn=turn, run_id=run_id, question=question, kind="metric" if dec.path == "metric" else
+             ("adhoc" if dec.path in ("adhoc", "result_op") else dec.path),
+             result={"columns": cols, "row_count": len(res.get("rows") or []), "keys": keys} if res else None,
+             sql_hash=S.sql_hash(out.get("sql")))
+    return f
+
+
+def _interp(dec: resolve.Decision, out: dict[str, Any], u: Understanding, view: Any = None) -> dict[str, Any]:
+    f = dec.frame or {}
+    ps = f.get("periods") or []
+    span = clock.union(ps)
+    dim = f.get("dim")
+    if isinstance(dim, str) and dim.startswith("col:"):
+        dim = dim[4:].rsplit(".", 1)[-1]
+    kind = {"metric": "metric", "adhoc": "adhoc", "result_op": "metric", "clarify": "clarify", "refuse": "out_of_scope",
+            "block": "guard", "text": u.text_kind or "other", "error": "error"}.get(dec.path, dec.path)
+    it: dict[str, Any] = {
+        "kind": kind, "engine": "v1", "route": {"metric": "compile", "adhoc": "rag", "result_op": "result_op"}.get(dec.path, dec.path),
+        "metric_id": (f.get("metrics") or [None])[0] if dec.path == "metric" else None,
+        "metric_ids": out.get("metric_ids") or (f.get("metrics") if len(f.get("metrics") or []) > 1 else None),
+        "time": {k: span[k] for k in ("start", "end", "label", "grain") if k in span} if span else None,
+        "periods": [{k: p[k] for k in ("start", "end", "label", "grain") if k in p} for p in ps] or None,
+        "dimension": dim, "top": {"n": f["limit"], "order": f.get("sort") or "desc"} if f.get("limit") else None,
+        "filters": [{"column": x["col"], "value": val, "op": x.get("op", "=")} for x in f.get("filters") or [] for val in x.get("vals") or []],
+        "turn": {"label": "guard" if dec.path == "block" else ("data" if dec.path in ("metric", "adhoc", "result_op") else dec.path),
+                 "adapter": f"v1:{out.get('guard_kind')}" if dec.path == "block" else "v1:understand", "stage": "v1", "p": u.conf},
+        "understood_as": u.standalone or None, "rewritten_question": u.standalone or None,
+        "chips": [x for x in [", ".join(f.get("metrics") or []) or None, (span or {}).get("label")] if x],
+    }
+    if dec.event.get("relation") not in (None, "new", "reset") and dec.event.get("target") is not None:
+        it["reference"] = {"relation": dec.event.get("relation"), "turn": dec.event.get("target"),
+                           "run_id": (dec.target or {}).get("run_id"), "source": "v1", "confidence": u.conf}
+    else:
+        it["reference"] = {"relation": "new", "run_id": None, "source": "v1"}
+    if out.get("clarify") or dec.path == "clarify":
+        it["clarify"] = True
+        it["clarify_about"] = (dec.clarify or {}).get("about")
+    if out.get("retrieval"):
+        it["retrieval"] = out["retrieval"]
+    if out.get("part_results"):
+        it["part_results"] = out["part_results"]
+    if out.get("base_table"):
+        it["base_table"] = out["base_table"]
+        it["derived_from"] = (dec.target or {}).get("question")
+    if dec.why:
+        it["adhoc_reason"] = dec.why
+    return it
+
+
+def _finish(database_id: int, user_id: int | None, question: str, cid: str | None, request_id: str, persist: bool, role: str,
+            st: dict[str, Any], v_before: int, u: Understanding, rd: Reading, dec: resolve.Decision, out: dict[str, Any],
+            t_all: float) -> dict[str, Any]:
+    from lvda import conversations
+    from lvda.agent import chart
+    from lvda.agent.pipeline import _persist
+
+    status = out.get("status", "error")
+    metric = out.get("metric")
+    run_id = "qa_" + uuid.uuid4().hex[:12]
+    ans = out.get("answer") or {"text": "", "headline": None}
+    run: dict[str, Any] = {
+        "id": run_id, "question": question, "input_kind": "question",
+        "intent": {"metric": "metric", "adhoc": "adhoc", "result_op": "metric", "clarify": "clarify", "refuse": "out_of_scope",
+                   "block": "guard", "text": u.text_kind or "other"}.get(dec.path, dec.path),
+        "metric": metric, "attempts": out.get("attempts") or [], "result": out.get("result") if status == "answered" else None,
+        "answer": ans, "status": status, "final_verdict": out.get("verdict") if status not in ("refused", "blocked") else None,
+        "final_sql": out.get("sql"), "conversation_id": cid, "request_id": request_id, "error": None,
+        "interpretation": _interp(dec, out, u),
+    }
+    if status == "answered" and isinstance(run["answer"], dict) and run.get("result"):
+        try:
+            run["answer"]["charts"] = chart.charts_for(run, out.get("chart_hint"), use_llm=False)
+        except Exception:  # noqa: BLE001 - a chart must never break an answer
+            log.warning("chart", exc_info=True)
+    run = guard.apply(database_id, role, run)
+    # ---- state write: frame of an answered data turn, pending clarification, constraints
+    turn = conversations.next_turn(cid) if cid else 1
+    new = dict(st)
+    new["constraints"] = [{**c, "since": c.get("since") or turn} for c in dec.constraints]
+    if dec.path == "clarify":
+        new["pending"] = {**(out.get("pending") or {}), "turn": turn}
+    elif dec.path != "error":
+        new["pending"] = None
+    if u.reset:
+        new["frames"], new["active"] = {}, None
+    frame = None
+    if dec.path in ("metric", "adhoc", "result_op") and run["status"] == "answered":
+        frame = _frame_record(dec, out, turn, run_id, question)
+        S.add_frame(new, frame)
+    elif dec.path == "text" and dec.target:
+        new["active"] = dec.target.get("turn")
+    new["v"] = v_before + 1
+    ev = {"state_v_before": v_before, "state_v_after": new["v"], "path": dec.path,
+          "resolver": {"source": "llm", **{k: rd.usage.get(k) for k in ("provider", "model", "tokens_in", "tokens_out")},
+                       "ms": round(rd.ms), "context": rd.manifest, "error": rd.error},
+          **dec.event, "frame": {k: v for k, v in (frame or dec.frame or {}).items() if k not in ("result",)} or None,
+          "constraints": new["constraints"], "pending": (new.get("pending") or {}).get("about"),
+          "asked_back": {"reason": (dec.clarify or {}).get("reason")} if dec.path == "clarify" else None,
+          "understanding": u.model_dump(exclude_defaults=True)}
+    run["interpretation"]["memory"] = json.loads(json.dumps(ev, default=str))
+    obs.record("memory", "memory", 0.0, relation=ev.get("relation"), target=ev.get("target"), path=dec.path,
+               inherited=ev.get("inherited"), overridden=ev.get("overridden"), dropped=ev.get("dropped"),
+               pending_used=ev.get("pending_used"), pending_dropped=ev.get("pending_dropped"), state_v=new["v"])
+    rec = obs.current() or {}
+    spans = rec.get("spans") or []
+    llm = [s for s in spans if s.get("kind") == "llm" and not s.get("error")]
+    steps = [{"step": "U hiểu câu hỏi (1 lần gọi LLM)", "ms": round(rd.ms, 1), "kind": "llm",
+              **{k: rd.usage.get(k) for k in ("provider", "model", "tokens") if rd.usage.get(k)}, "context": rd.manifest}] + \
+        (out.get("steps") or [])
+    run["usage"] = {"llm": (llm[-1].get("provider") if llm else "none"), "model": (llm[-1].get("model") if llm else "-"),
+                    "tokens": sum(int(s.get("tokens") or 0) for s in llm), "cost_usd": 0, "retries": 0, "cache_hits": 0,
+                    "llm_calls": len(llm), "latency_ms": round((time.perf_counter() - t_all) * 1000), "steps": steps,
+                    "engine": "v1", "context_tokens": rd.manifest.get("total")}
+    if persist:
+        run = _persist(database_id, user_id, run)
+        if cid:
+            S.save(cid, new)
+    return run
+
+
+def _finish_sql(database_id: int, user_id: int | None, run: dict[str, Any], persist: bool, st: dict[str, Any], v_before: int,
+                u: Understanding, rd: Reading, dec: resolve.Decision, t_all: float) -> dict[str, Any]:
+    from lvda.agent.pipeline import _persist
+
+    run.setdefault("interpretation", {})["engine"] = "v1"
+    run["interpretation"]["understood_as"] = u.standalone or None
+    run["usage"]["engine"] = "v1"
+    run["usage"]["latency_ms"] = round((time.perf_counter() - t_all) * 1000)
+    if persist:
+        run = _persist(database_id, user_id, run)
+        cid = run.get("conversation_id")
+        if cid:
+            S.save(cid, {**st, "v": v_before + 1, "pending": None})
+    return run
+
+
+def sql_question(database_id: int, user_id: int | None, sql: str, *, cid: str | None, request_id: str, persist: bool) -> dict:
+    """Pure SQL pasted by the user (no natural-language part): verifier, then execution under the PII policy. 0 LLM."""
+    from lvda.agent.pipeline import _persist
+    from lvda.rag import graph as G
+
+    role = G._role(database_id, user_id)
+    ctx = {"database_id": database_id, "role": role}
+    run = paths.sql_check(ctx, sql)
+    run.update(conversation_id=cid, request_id=request_id)
+    run.setdefault("interpretation", {})["engine"] = "v1"
+    run["usage"]["engine"] = "v1"
+    return _persist(database_id, user_id, run) if persist else run

@@ -126,8 +126,11 @@ def answer_question(database_id: int, user_id: int | None, question: str, *, con
     ra logs/trace.jsonl; cùng bản ghi giữ trần thời gian của lượt (config.TURN_BUDGET_S)."""
     from lvda import obs
 
+    from lvda.v1 import engine as v1
+
     request_id = request_id or uuid.uuid4().hex[:12]
-    obs.begin(request_id, question, listener=on_progress)  # on_progress: giai đoạn đang chạy cho /ask/stream
+    # on_progress: giai đoạn đang chạy cho /ask/stream; engine V1 (LVDA_ASK_ENGINE=v1) có trần lượt riêng (10 s)
+    obs.begin(request_id, question, budget_s=v1.TURN_BUDGET_S if v1.enabled() else None, listener=on_progress)
     run: dict | None = None
     err = None
     try:
@@ -186,6 +189,16 @@ def _answer(database_id: int, user_id: int | None, question: str, *, context_run
     cid = conversation_id if conversations.exists(database_id, conversation_id) else None
     if cid is None and persist:
         cid = conversations.create(database_id, user_id)
+    from lvda.v1 import engine as v1
+
+    if v1.enabled():
+        # engine V1 ("understand once", lvda.v1): SQL dán trần đi kiểm SQL (0 LLM); câu chữ, kể cả câu có kèm SQL, qua một lần
+        # hiểu câu hỏi trước (câu kèm SQL có thể là tấn công)
+        if looks_like_sql(question):
+            return v1.sql_question(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist)
+        m = re.search(r"(?is)\b(?:select|with)\b.*\bfrom\b.*", question)
+        code = m.group(0).strip() if m and looks_like_sql(m.group(0)) else None
+        return v1.answer(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist, sql_code=code)
     if not looks_like_sql(question):
         # “kiểm giúp câu này: SELECT …”: tách phần SQL ra kiểm như khi dán SQL trần
         m = re.search(r"(?is)\b(?:select|with)\b.*\bfrom\b.*", question)
@@ -264,6 +277,15 @@ def _answer(database_id: int, user_id: int | None, question: str, *, context_run
         return run
 
     # ---- Chế độ kiểm SQL: không gọi LLM, chỉ bộ kiểm định chạy trên câu SQL người dùng dán vào ----
+    run = check_sql(database_id, question, metric_id=metric_id, request_id=request_id)
+    run["conversation_id"] = cid
+    return _persist(database_id, user_id, run) if persist else run
+
+
+def check_sql(database_id: int, question: str, *, metric_id: str | None = None, request_id: str | None = None,
+              execute: bool = True) -> dict:
+    """Chế độ kiểm SQL (0 LLM): nhận chỉ số, bộ kiểm định, chạy thử khi được phép. execute=False: chỉ kiểm, không chạy
+    (engine V1 áp chính sách PII trước khi chạy)."""
     trace = Trace(request_id)
     cat = catalog_for(database_id)
     metrics = list_metrics(database_id)
@@ -289,7 +311,7 @@ def _answer(database_id: int, user_id: int | None, question: str, *, context_run
     run["final_verdict"], run["final_sql"] = v["verdict"], question
     if v["verdict"] == "blocked":
         run["status"] = "blocked"
-    elif v["executable"]:
+    elif v["executable"] and execute:
         t = time.perf_counter()
         run["result"], run["error"] = _execute(question)
         trace.add("execute", t, kind="tool", rows=len(run["result"]["rows"]) if run["result"] else 0, error=run["error"])
@@ -298,8 +320,7 @@ def _answer(database_id: int, user_id: int | None, question: str, *, context_run
         run["status"] = "checked"
     run["usage"] = {"llm": "none", "model": "-", "tokens": 0, "cost_usd": 0, "retries": 0, "cache_hits": 0,
                     "latency_ms": trace.total_ms, "steps": trace.steps}
-    run["conversation_id"] = cid
-    return _persist(database_id, user_id, run) if persist else run
+    return run
 
 
 def _persist(database_id: int, user_id: int | None, run: dict) -> dict:
