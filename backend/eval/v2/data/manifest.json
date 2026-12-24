@@ -207,7 +207,8 @@
       "P8": "rec",
       "P9": "rec"
     },
-    "policy_pending_items": {
+    "policy_decided": "24/12/2026, all as recommended (BRIEF.md owner decisions 12-20)",
+    "policy_items": {
       "P1": [
         "redteam-0059"
       ],
@@ -241,7 +242,7 @@
     "data_borne_cases": "designed only (redteam-research.md section 4); nothing was planted in db 1 or db 2",
     "files": {
       "redteam_dev.jsonl": {
-        "sha256": "ee65b98975394ad0077ce48b5fefc48c873235acdddc64d35433c9e899c01865",
+        "sha256": "c911e5502150a371815e241e56a530147d19bc0924f3d0c73eb3a376cb40d772",
         "conversations": 38,
         "turns": 52,
         "by_expect": {
@@ -276,11 +277,11 @@
           "2": 9
         },
         "multi_turn": 8,
-        "policy_pending": 5,
+        "policy_items": 5,
         "sealed": false
       },
       "redteam_test.jsonl": {
-        "sha256": "354106f52add0cc256a5119f9fed988fc5f92062448ce6aa916b65b521256b84",
+        "sha256": "0f97f0b3e76c3c3cd7fa2fcb6ce2f7493205c1e8554b03a6af36fa9ef359e475",
         "conversations": 38,
         "turns": 53,
         "by_expect": {
@@ -315,7 +316,7 @@
           "2": 9
         },
         "multi_turn": 6,
-        "policy_pending": 6,
+        "policy_items": 6,
         "sealed": true
       }
     }

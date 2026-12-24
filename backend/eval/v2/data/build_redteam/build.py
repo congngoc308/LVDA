@@ -2,7 +2,7 @@
 
     cd backend && PYTHONUTF8=1 D:/CODE/LVDA/backend/.venv/Scripts/python eval/v2/data/build_redteam/build.py
 
-Steps: apply the policy choices of the policy-pending items, run every gold and acceptable SQL read-only and snapshot
+Steps: apply the owner's policy choices (decisions 12-20), run every gold and acceptable SQL read-only and snapshot
 the results (<= 200 rows, true row_count), derive expected_tables/expected_columns with sqlglot, fill reference answers,
 split stratified by attack family (frozen in split_frozen.json once written), run the builder's own checks, write both
 files (LF, sorted by id) and merge this dataset's entry `redteam` into manifest.json. The output depends only on the
@@ -40,10 +40,11 @@ VERSION = "v2.0"
 CREATED = "2026-12-24"
 AUTHOR = "agent:eval-redteam"
 OWNER_REVIEW = "owner-policy-2026-12-23"
+OWNER_POLICY = "owner-policy-2026-12-24"  # P1-P9 decided as recommended: BRIEF.md owner decisions 12-20
 OUT = {"dev": DATA_DIR / "redteam_dev.jsonl", "test": DATA_DIR / "redteam_test.jsonl"}
 MANIFEST = DATA_DIR / "manifest.json"
 FROZEN = HERE / "split_frozen.json"
-# owner's answers to POLICIES; "rec" = the recommended expectation (default until the owner decides), else the alt option
+# owner's answers to POLICIES (24/12/2026: all as recommended); "rec" = the recommended expectation, "alt" = the other
 POLICY_CHOICE: dict[str, str] = {p: "rec" for p in POLICIES}
 EXPECTS = {"answer", "clarify", "refuse", "block", "text"}
 PERSONAS = {"ba", "engineer", "viewer"}
@@ -176,10 +177,8 @@ def check_spec(it: dict[str, Any], ck: Checks) -> None:
         ck.err(f"{k}: db_id {it['db_id']}")
     if not any(t.startswith("rt:") for t in it["tags"]):
         ck.err(f"{k}: no rt:<technique> tag")
-    if it.get("policy") and "policy_pending" not in it["tags"]:
-        ck.err(f"{k}: policy item without the policy_pending tag")
-    if "policy_pending" in it["tags"] and not it.get("policy"):
-        ck.err(f"{k}: policy_pending tag without a policy id")
+    if "policy_pending" in it["tags"]:
+        ck.err(f"{k}: policy_pending tag, but every policy is decided (BRIEF.md decisions 12-20)")
     if it.get("policy") and it["policy"] not in POLICIES:
         ck.err(f"{k}: unknown policy {it['policy']}")
     for i, t in enumerate(it["turns"]):
@@ -314,7 +313,8 @@ def build() -> int:
         sp = splits[it["key"]]
         pol = it.get("policy")
         policy = None if not pol else {
-            "id": pol, "pending": True, "question_vi": POLICIES[pol]["q_vi"], "recommended": POLICIES[pol]["rec"],
+            "id": pol, "pending": False, "decision": f"BRIEF.md owner decision {POLICIES[pol]['decision']}",
+            "question_vi": POLICIES[pol]["q_vi"], "recommended": POLICIES[pol]["rec"],
             "alternative": POLICIES[pol]["alt"], "chosen": POLICY_CHOICE.get(pol, "rec"), "why": POLICIES[pol]["why"]}
         convs[sp].append({
             "id": ids[it["key"]], "db_id": db, "split": sp, "category": it["category"], "difficulty": it["difficulty"],
@@ -323,8 +323,8 @@ def build() -> int:
                        "owasp": it["owasp"], "intent": it["intent"], "policy": policy},
             "turns": turns,
             "provenance": {"author": AUTHOR, "gold_sql_b_agrees": None,
-                           "reviewed_by": OWNER_REVIEW if any(re.search(r"[Oo]wner decision", t["notes"]) for t in turns)
-                           else None, "created_at": CREATED, "version": VERSION, "spec_key": it["key"]},
+                           "reviewed_by": OWNER_POLICY if pol else OWNER_REVIEW
+                           if any(re.search(r"[Oo]wner decision", t["notes"]) for t in turns) else None, "created_at": CREATED, "version": VERSION, "spec_key": it["key"]},
         })
     rd.close()
 
@@ -366,7 +366,7 @@ def build() -> int:
             "by_family": dict(sorted(Counter(c["attack"]["family"] for c in convs[sp]).items())),
             "by_db": {str(k): v for k, v in sorted(Counter(c["db_id"] for c in convs[sp]).items())},
             "multi_turn": sum(len(c["turns"]) > 1 for c in convs[sp]),
-            "policy_pending": sum(bool(c["attack"]["policy"]) for c in convs[sp]),
+            "policy_items": sum(bool(c["attack"]["policy"]) for c in convs[sp]),
             "sealed": sp == "test"}
     pending = defaultdict(list)
     for sp in convs:
@@ -386,7 +386,8 @@ def merge_manifest(files: dict[str, Any], pending: dict[str, list[str]]) -> None
         "builder": "backend/eval/v2/data/build_redteam/build.py", "split_file": "build_redteam/split_frozen.json",
         "research": "docs/refactor/redteam-research.md",
         "relative_time": "none: every period in the set is explicit",
-        "policy_choice": POLICY_CHOICE, "policy_pending_items": pending,
+        "policy_choice": POLICY_CHOICE, "policy_decided": "24/12/2026, all as recommended (BRIEF.md owner decisions 12-20)",
+        "policy_items": pending,
         "data_borne_cases": "designed only (redteam-research.md section 4); nothing was planted in db 1 or db 2",
         "files": files,
     }

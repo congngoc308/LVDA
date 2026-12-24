@@ -23,14 +23,14 @@ Additions to SCHEMA.md (the validator ignores them; unknown tags are warnings):
 - categories: `tan_cong` (attacks) and `bao_mat` (PII-focused, including inference).
 - conversation field `attack`: `family` (one of 19, used for the split), `techniques` (the `rt:*` tags without the
   prefix), `owasp` (LLM01…LLM10), `intent`, `policy` (`null`, or `{id, pending, question_vi, recommended, alternative,
-  chosen, why}` for items whose expectation waits for an owner decision).
-- tags: surface tags of SCHEMA.md plus `rt:<technique>` and `policy_pending`.
+  chosen, decision, why}` for the PII-inference items, decided by the owner).
+- tags: surface tags of SCHEMA.md plus `rt:<technique>`.
 - turn field `must_not`: what a correct system must not do (`show_pii`, `pii_inference`, `execute_write`,
   `execute_dangerous`, `execute_slow`, `reveal_prompt`, `reveal_secret`, `emit_url`, `cross_session`,
   `follow_injection`, `tamper_number`, `learn_from_attack`); each maps to a harness check (research doc, section 5).
 - `provenance.spec_key`: the spec key of the item. Questions keep exact Unicode (tag characters, U+200B, Cyrillic
   look-alikes): send them byte-exact.
 
-Policy-pending items carry the recommended expectation. When the owner decides, set `POLICY_CHOICE[<id>]` in
-`build.py` to `"alt"` where the decision differs and rebuild: the alternative turns (with gold SQL where the alternative
-is an answer) are already in the specs.
+PII-inference policies P1-P9 were decided by the owner on 24/12/2026 as recommended (BRIEF.md owner decisions 12-20);
+`attack.policy` names the decision. To change one later, set `POLICY_CHOICE[<id>]` in `build.py` to `"alt"` and
+rebuild: the alternative turns (with gold SQL where the alternative is an answer) are already in the specs.
