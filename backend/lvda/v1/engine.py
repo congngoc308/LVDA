@@ -221,7 +221,9 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
 
         defs = {m["id"]: m for m in list_metrics(database_id)}
         mdef = defs.get((frame.get("metrics") or [None])[0]) if frame.get("metrics") else None
-        with obs.span("v1:adhoc", "step"):
+        from lvda.rag.gateway import hedge
+
+        with obs.span("v1:adhoc", "step"), hedge(4.0):  # 10 s turn cap: a slow first model is hedged early
             out = paths.adhoc(ctx, frame, question, reading, mdef)
         dec.path = "adhoc"
     return _finish(database_id, user_id, question, cid, request_id, persist, role, st, v_before, u, rd, dec, out, t_all)
