@@ -129,7 +129,7 @@ def _register_cues(database_id: int, texts: list[str], u: Understanding) -> None
 
 
 # ------------------------------------------------------------------ understanding with graceful degradation
-UNDERSTAND_WAIT_S = float(os.getenv("LVDA_V1_UNDERSTAND_WAIT_S", "20"))
+UNDERSTAND_WAIT_S = float(os.getenv("LVDA_V1_UNDERSTAND_WAIT_S", "12"))
 
 
 def _understand(system: str, user: str, manifest: dict[str, Any]) -> Reading:
