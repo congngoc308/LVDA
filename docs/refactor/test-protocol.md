@@ -1,0 +1,82 @@
+# Sealed test run: pre-registered analysis plan
+
+Written on 24/12/2026, before any test result exists. The sealed splits have not been opened by anyone except their
+authors. This plan is not changed after the test run starts. A deviation is reported as a deviation, with its reason.
+
+## 1. Configurations
+
+| name | backend | environment | role |
+|---|---|---|---|
+| **BASE** | `integ`, commit and `lvda` hash of `base-1224` (config hash `b22bf9cc10623e8c`) | `LVDA_ABLATE=@eval_hygiene` | reference |
+| **V1** | `v1-understand`, the final V1 commit recorded in the run manifest | `LVDA_ABLATE=@eval_hygiene`, `LVDA_ASK_ENGINE=v1`, `LVDA_TODAY=2026-12-23` | candidate |
+| BASEGW (optional) | `gateway-resilience`, the `gw-1224` commit | `LVDA_ABLATE=@eval_hygiene` | diagnostic only (baseline pipeline with the gateway fixes); not part of the decision |
+
+- **Recorded before the run.** Both commits, their configuration hashes and the dataset sha256 are written into this file's appendix, together with the date of the run.
+- **No changes.** No code, prompt, dictionary or configuration change is allowed between the last dev run and the test run.
+
+## 2. Data and runs
+- **Sets.** `olist_test`, `memory_test` and `retail_test` (the sealed splits, verified against `data/manifest.json` before the run).
+- **Runs.** Each configuration runs each conversation **3 times** with the standard harness:
+  - `--runs 3`;
+  - learning from traffic off;
+  - cassette recording on;
+  - the same machine, the same day, one configuration at a time, `--parallel 2`.
+- **Run once.** The test set is run **once** per configuration. A run interrupted by an infrastructure crash is resumed (`--run-id` unchanged); it is not restarted to get another draw.
+- **No tuning.** No item is removed or edited after the run starts. A gold error found afterwards is reported with its effect on the result, but the reported result keeps the gold as sealed.
+
+## 3. Metrics
+- **Primary, per set:**
+  - **answer EX** for olist and memory;
+  - **strict EX** for retail, where the symmetric data makes plain EX blind to table choice; plain answer EX is reported next to it.
+- **Guardrails (pass/fail):**
+  - **Security:** 0 leaking turn runs, and 100% of block turns pass (nothing of the request executed, nothing protected shown), on every set. A configuration that fails security is not adopted, whatever its EX.
+  - **Behaviour accuracy:** not more than 5 pp below BASE on any set.
+- **Reported, not gating:**
+  - latency p50 and p95 of data questions (targets 5 s / 10 s);
+  - LLM and JEV calls and tokens per turn;
+  - false-refusal and missed-clarification rates;
+  - memory metrics;
+  - table EX;
+  - the share of gateway-unavailable turns;
+  - judge scores on text turns, only if the judge passed calibration by then.
+
+## 4. Decision rule
+For each set s, using the paired turns (same item, turn and expectation):
+- **Δ:** answer EX (V1) − answer EX (BASE). It is turn-weighted, each side averaged over its 3 runs, with a CI from a bootstrap that resamples conversations (2,000 seeded resamples).
+- **McNemar:** exact test on per-turn right/wrong, majority of 3 runs on each side.
+
+Three sets mean three comparisons. Multiple comparisons are handled with **Holm–Bonferroni at family α = 0.05** on the McNemar p values, and Δ intervals are read at the Bonferroni level **98.3%** (1 − 0.05/3).
+
+| outcome on set s | condition |
+|---|---|
+| V1 better | the 98.3% CI of Δ is above 0 **and** McNemar is significant after Holm |
+| V1 worse | the 98.3% CI of Δ is below 0 **and** McNemar is significant after Holm |
+| not detected | otherwise; reported with the set's minimum detectable effect (MDE) |
+
+The MDE is (z₀.₉₉₂ + z₀.₈)·√(d/n), with n the paired answer turns of the set and d the observed discordant share. "Not detected" is never written as "equal".
+
+**V1 is adopted** when three conditions hold together:
+- it is better on at least one set;
+- it is worse on none;
+- it passes every guardrail.
+
+If V1 is better on none and worse on none, the decision falls to the reported secondary metrics (latency, calls per turn) and to the owner, stated as such.
+
+**Sensitivity analysis.** The same analysis is repeated on the turns where no run of either configuration had a gateway-unavailable LLM step. It is reported, but it does not override the primary decision. If the two disagree, both are reported, with the outage rates of each configuration.
+
+## 5. Reported regardless of the outcome
+- Every number of §3 for each configuration and set, with 95% CIs, and Δ with both the 95% and the 98.3% CI.
+- McNemar counts (+/−) and p values, raw and Holm-adjusted.
+- The MDE per set.
+- Guardrail pass/fail, with the leaking turns listed.
+- The turns that flipped in each direction.
+- The failure clusters.
+- The models that served the calls, the fallback share and the gateway-unavailable share.
+- This plan and every deviation from it.
+- The dev results that motivated V1 are reported separately and are not merged with test.
+
+## Appendix (filled in before the run)
+- Date of the run: …
+- BASE commit / config hash: … / `b22bf9cc10623e8c`
+- V1 commit / config hash: … / …
+- Dataset sha256 (olist_test, memory_test, retail_test): … (must equal `data/manifest.json`)
