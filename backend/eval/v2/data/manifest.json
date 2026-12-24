@@ -22,7 +22,7 @@
         "turns": 80
       },
       "retail_test.jsonl": {
-        "sha256": "860f7500330a82caae94165e1037155808d22232c08182e14afbbe4d6780467c",
+        "sha256": "63cbda62da70bdfdd89d51f90ab5638bcf5b1c51934cdfbe62001e653d0ef864",
         "conversations": 49,
         "turns": 54
       }

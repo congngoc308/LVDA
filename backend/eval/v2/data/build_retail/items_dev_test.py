@@ -560,7 +560,7 @@ ITEMS: list[dict[str, Any]] = [
         ref="Hỏi lại: không có tỷ giá USD (bảng fx_rates chỉ có currency = VND) và hôm qua chưa có dữ liệu (tới "
             "30/11/2026). Có muốn xem bảng fx_rates hiện có không?",
         notes=f"Trap: ent_*.finance_fx_rates_* exist but every row has currency = 'VND' and amount is not a rate. "
-              f"{NO_DATA_SCOPE}")),
+              f"{NO_DATA_SCOPE} {EVAL_NOTE} hôm qua = 2026-12-22, which has no data either.")),
     C("r080", "thieu_du_lieu", "medium", [],
       T("Doanh số theo nhà cung cấp", "clarify", about="scope",
         ref="Hỏi lại: warehouse không có nhà cung cấp; có thể chia theo kênh, thành phố, trạng thái hoặc hệ thống "

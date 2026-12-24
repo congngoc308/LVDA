@@ -8,6 +8,13 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 23,
+    "same_result": 1,
+    "examples": [
+     "ent_mart.fct_logistics_routes"
+    ]
    }
   },
   {
@@ -18,6 +25,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 23,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -27,6 +39,13 @@
     "verdict": "yellow",
     "findings": [
      "I03"
+    ]
+   },
+   "collisions": {
+    "swaps": 139,
+    "same_result": 1,
+    "examples": [
+     "ent_mart.agg_logistics_routes_daily"
     ]
    }
   },
@@ -38,6 +57,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 23,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -48,6 +72,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 65,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -58,6 +87,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 20,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -68,6 +102,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 64,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -78,6 +117,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 5,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -88,6 +132,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 9,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -98,6 +147,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 13,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -108,6 +162,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 199,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -118,6 +177,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 65,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -128,6 +192,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 23,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -138,6 +207,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 139,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -148,6 +222,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 23,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -158,6 +237,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 14,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -168,6 +252,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 9,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -178,6 +267,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 23,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -188,6 +282,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 40,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -198,6 +297,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 5,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -208,6 +312,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 36,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -218,6 +327,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 28,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -228,6 +342,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 14,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -238,6 +357,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 23,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -248,6 +372,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 52,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -258,6 +387,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 23,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -268,6 +402,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 16,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -278,6 +417,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 4,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -288,6 +432,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 4,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -298,6 +447,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 64,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -308,6 +462,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 30,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -318,6 +477,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 23,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -328,6 +492,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 64,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -338,6 +507,11 @@
     "findings": [
      "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 20,
+    "same_result": 0,
+    "examples": []
    }
   }
  ],
