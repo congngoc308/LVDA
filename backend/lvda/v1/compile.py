@@ -92,15 +92,19 @@ def _filter_sql(f: dict[str, Any], present: set[str]) -> tuple[str | None, str |
     alias = expr.split(".", 1)[0]
     if alias in present or alias == "o":
         return _pred(expr, f.get("op") or "=", f.get("vals") or []), None
+    # an order with several rows in the other table: "không dùng voucher" excludes the order when ANY of its rows has the
+    # value (NOT EXISTS … IN), not when one of its rows lacks it (EXISTS … NOT IN keeps a voucher + card order)
+    neg = (f.get("op") or "=") in ("!=", "not_in")
+    op, wrap = ("in", "NOT EXISTS") if neg else (f.get("op") or "=", "EXISTS")
     if alias == "s":
-        inner = _pred("s.state", f.get("op") or "=", f.get("vals") or [])
+        inner = _pred("s.state", op, f.get("vals") or [])
         if "i" in present:
             return _pred(expr, f.get("op") or "=", f.get("vals") or []), None  # build joins s through the item row
-        return None, ("EXISTS (SELECT 1 FROM mart.fct_order_items AS fi JOIN mart.dim_sellers AS s ON s.seller_id = fi.seller_id "
+        return None, (f"{wrap} (SELECT 1 FROM mart.fct_order_items AS fi JOIN mart.dim_sellers AS s ON s.seller_id = fi.seller_id "
                       f"WHERE fi.order_id = o.order_id AND {inner})")
     table = next(t for t, (a, _) in CHILD.items() if a == alias)
-    inner = _pred(f"x.{expr.split('.', 1)[1]}", f.get("op") or "=", f.get("vals") or [])
-    return None, f"EXISTS (SELECT 1 FROM {table} AS x WHERE x.order_id = o.order_id AND {inner})"
+    inner = _pred(f"x.{expr.split('.', 1)[1]}", op, f.get("vals") or [])
+    return None, f"{wrap} (SELECT 1 FROM {table} AS x WHERE x.order_id = o.order_id AND {inner})"
 
 
 def compile_frame(frame: dict[str, Any], metric: dict[str, Any]) -> dict[str, Any]:

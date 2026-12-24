@@ -321,3 +321,19 @@ def test_several_metrics_with_the_first_failing_answer_with_the_table_that_ran(m
     monkeypatch.setattr(paths, "_one_metric", lambda ctx, frame, m: bad_part if m["id"] == "gmv" else ok_part)
     out = paths.metric({"database_id": DB}, {"metrics": ["gmv", "order_count"], "periods": []})
     assert out["status"] == "answered" and out["result"] == ok_part["result"]
+
+
+@pytest.mark.parametrize("op", ["!=", "not_in"])
+def test_excluding_a_value_of_another_table_excludes_the_order(op):
+    """"số đơn không dùng voucher": an order paid with voucher + credit card has a non-voucher payment row, so
+    EXISTS(payment_type <> voucher) still counted it (8,346 instead of 7,626). The order-level exclusion is NOT EXISTS."""
+    from lvda import db
+    from lvda.metrics import list_metrics
+    from lvda.v1 import compile as C
+
+    m = {x["id"]: x for x in list_metrics(DB)}["order_count"]
+    c = C.compile_frame({"periods": [], "filters": [{"col": "mart.fct_payments.payment_type", "op": op, "vals": ["voucher"]}]}, m)
+    got = db.run_readonly(c["sql"])["rows"][0][0]
+    want = db.run_readonly("SELECT COUNT(DISTINCT o.order_id) FROM mart.fct_orders o WHERE o.order_status NOT IN ('canceled', 'unavailable') "
+                           "AND NOT EXISTS (SELECT 1 FROM mart.fct_payments x WHERE x.order_id = o.order_id AND x.payment_type = 'voucher')")
+    assert got == want["rows"][0][0]
