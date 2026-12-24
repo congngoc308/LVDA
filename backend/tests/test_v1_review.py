@@ -193,3 +193,16 @@ def test_period_spec_without_kind_is_read_from_its_fields():
     assert clock.resolve({"start": "2017-01", "end": "2017-06"}, DB)["period"]["end"] == "2017-07-01"
     assert clock.resolve({"unknown": "năm tài chính"}, DB)["ask"]["reason"] == "unknown_calendar"
     assert clock.resolve({"kind": "none"}, DB) == {"period": None, "all": False}
+
+
+@pytest.mark.parametrize("dim", ["product", "seller", "customer"])
+def test_grouping_the_catalog_cannot_name_is_not_answered_as_a_total(dim):
+    """"doanh thu theo sản phẩm năm 2018" read as dim=product (no such dimension or column): the grouping must not vanish
+    into a compiled total; the SQL step gets the question."""
+    from lvda.v1 import catalog_view, resolve
+    from lvda.v1 import state as S
+    from lvda.v1.schema import Understanding
+
+    u = Understanding.model_validate({"metrics": ["gmv"], "dim": dim, "shape": "rank", "periods": [{"kind": "absolute", "year": 2018}]})
+    d = resolve.decide(u, S.empty(), catalog_view.view(DB, "viewer"), DB, "viewer")
+    assert d.path == "adhoc" and d.why

@@ -177,6 +177,7 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
     frame["entity"] = u.entity or (base.get("entity") if following else None)
     # dimension
     dim_changed = False
+    dim_unknown = None  # a grouping the catalog has no dimension or column for: the SQL step reads it from the question
     if u.dim in ("none", "null"):
         dim_changed = bool(base.get("dim"))
         if dim_changed:
@@ -188,6 +189,7 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
             d = next((k for k, c in C.DIM_COL.items() if cols and canonical(v, cols[0]) == c), None) or \
                 (f"col:{cols[0]}" if cols else None)
         frame["dim"] = d
+        dim_unknown = u.dim if d is None else None
         dim_changed = d != base.get("dim")
         if following:
             ev["overridden" if dim_changed else "inherited"].append("dimension")
@@ -328,7 +330,7 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
         return d
     # ---- path
     metrics = frame["metrics"]
-    if metrics and not str(frame["dim"] or "").startswith("col:"):
+    if metrics and not str(frame["dim"] or "").startswith("col:") and not dim_unknown:
         from lvda.metrics import list_metrics
 
         defs = {m["id"]: m for m in list_metrics(database_id)}
