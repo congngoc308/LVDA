@@ -151,7 +151,8 @@ def test_gateway_switches_model_when_quota_runs_out(monkeypatch):
 
 
 def test_gateway_moves_on_at_once_when_model_is_overloaded(monkeypatch):
-    """503: không thử lại cùng model (mỗi lần có thể chờ lâu), sang model kế tiếp ngay; model quá tải chỉ nghỉ vài phút."""
+    """503 với khóa duy nhất: không còn khóa khác để thử lại cùng model, sang model kế tiếp ngay; model quá tải chỉ nghỉ ngắn
+    (cầu dao mở lần đầu BUSY_BASE_S, không phải vài phút)."""
     import httpx
     from pydantic import BaseModel
 
@@ -174,7 +175,7 @@ def test_gateway_moves_on_at_once_when_model_is_overloaded(monkeypatch):
     gw = gateway.ModelGateway()
     assert gw.chat_json("fast", "t", "x", Out).model == "small-model" and sent == ["big-model", "small-model"]
     st = gw.model_states("groq", key.key, list(key.models))["models"][0]
-    assert st["state"] == "skipped" and st["until"] - __import__("time").time() <= gateway.BUSY_SECONDS + 1
+    assert st["state"] == "skipped" and st["until"] - __import__("time").time() <= gateway.BUSY_BASE_S + 1
     # quá tải không lưu như hết hạn mức ngày
     assert not db.fetch_one("SELECT 1 FROM app.llm_model_state WHERE key_hash = %s", (gateway._key_hash(key.key),))
 
