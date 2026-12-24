@@ -31,6 +31,7 @@ another key before it moves on.
 | Pin the generator model | `--pin gemini:gemini-3.1-flash-lite` (no fallback to a stronger model; failures are errors) |
 | Report | `$PY -m eval.v2.report base-1223` |
 | Compare with a baseline | `$PY -m eval.v2.report abl-m2 --baseline base-1223` |
+| Paired comparison, baseline split over runs | `$PY -m eval.v2.compare --baseline base-1224 --baseline base-retail-1224r --run abl-x [--base-index 0] --out cmp.md` (turn-weighted Δ with a conversation bootstrap, McNemar vs the baseline majority, the same without gateway-unavailable turns, per set/category/tag, flips, per-node latency) |
 | Judge text/refuse turns | `$PY -m eval.v2.judge pointwise base-1223`, then re-run the report |
 | Blind A/B of two runs | `$PY -m eval.v2.judge pairwise base-1223 abl-m2 --expect answer,text,refuse` |
 | Calibrate the judge | `$PY -m eval.v2.calibrate planted base-1223`; `... export base-1223 --n 50`; owner labels; `... import base-1223 labelling_sheet.csv` |
