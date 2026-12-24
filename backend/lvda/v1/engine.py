@@ -377,6 +377,13 @@ def _finish(database_id: int, user_id: int | None, question: str, cid: str | Non
         S.add_frame(new, frame)
     elif dec.path == "text" and dec.target:
         new["active"] = dec.target.get("turn")
+    elif dec.path == "text" and u.metrics and any(m in catalog_view.view(database_id, role).metric_ids for m in u.metrics):
+        # a definition turn about a metric with no data turn before it: the next elliptical question ("tính cho năm 2017")
+        # is about that metric. A frame without a result records it
+        ids = [m for m in u.metrics if m in catalog_view.view(database_id, role).metric_ids]
+        frame = {"turn": turn, "run_id": run_id, "question": question, "metrics": ids, "periods": [], "filters": [],
+                 "dim": None, "shape": "single", "kind": "text", "standalone": u.standalone}
+        S.add_frame(new, frame)
     new["v"] = v_before + 1
     ev = {"state_v_before": v_before, "state_v_after": new["v"], "path": dec.path,
           "resolver": {"source": "llm", **{k: rd.usage.get(k) for k in ("provider", "model", "tokens_in", "tokens_out")},
@@ -401,10 +408,23 @@ def _finish(database_id: int, user_id: int | None, question: str, cid: str | Non
                     "engine": "v1", "context_tokens": rd.manifest.get("total")}
     if persist:
         with obs.span("v1:persist", "db"):
-            run = _persist(database_id, user_id, run)
+            run = _persist_retry(database_id, user_id, run)
             if cid:
                 S.save(cid, new)
     return run
+
+
+def _persist_retry(database_id: int, user_id: int | None, run: dict[str, Any]) -> dict[str, Any]:
+    """Persist the run; one retry when another process's DDL deadlocks the write (seen with parallel evaluation workers)."""
+    import psycopg
+
+    from lvda.agent.pipeline import _persist
+
+    try:
+        return _persist(database_id, user_id, run)
+    except psycopg.errors.DeadlockDetected:
+        time.sleep(0.5)
+        return _persist(database_id, user_id, run)
 
 
 def _finish_sql(database_id: int, user_id: int | None, run: dict[str, Any], persist: bool, st: dict[str, Any], v_before: int,

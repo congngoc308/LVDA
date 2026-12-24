@@ -218,8 +218,15 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
     asks = []
     if u.periods:
         ps, all_time = [], False
+        base_year = None
+        if following and base.get("periods"):
+            base_year = int(str(base["periods"][-1]["start"])[:4])
         for p in u.periods:
-            r = clock.resolve(p.model_dump(), database_id)
+            spec = p.model_dump()
+            if base_year and spec.get("kind") in ("absolute", "event") and not spec.get("year"):
+                spec["year"] = base_year  # "tháng 4" after a turn on 3/2018: the year slot is inherited, not asked again
+                ev["inherited"].append("year")
+            r = clock.resolve(spec, database_id)
             if r.get("ask"):
                 asks.append(r["ask"])
             elif r.get("all"):
