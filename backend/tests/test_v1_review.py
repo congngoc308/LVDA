@@ -160,3 +160,36 @@ def test_filter_on_another_table_of_the_order_compiles_for_a_review_metric(col, 
     c = C.compile_frame(frame, m)
     assert c["exists"]
     db.run_readonly("EXPLAIN " + c["sql"])
+
+
+# ------------------------------------------------------------------ period specs: an empty spec is "not said", a spec without kind is read from its fields
+def _target_2017():
+    from lvda.v1 import clock
+    from lvda.v1 import state as S
+
+    st = S.empty()
+    S.add_frame(st, {"turn": 1, "run_id": "qa_x", "metrics": ["gmv"], "periods": [clock.resolve({"kind": "absolute", "year": 2017}, DB)["period"]],
+                     "filters": [{"col": "mart.fct_order_items.category", "op": "=", "vals": ["toys"]}], "dim": None, "shape": "single",
+                     "kind": "metric"})
+    return st
+
+
+@pytest.mark.parametrize("periods", [[{}], [{"kind": "none"}], [{"kind": "none", "grain": "month"}]])
+def test_follow_up_with_an_empty_period_spec_keeps_the_target_period(periods):
+    from lvda.v1 import catalog_view, resolve
+    from lvda.v1.schema import Understanding
+
+    u = Understanding.model_validate({"relation": "refine", "target": 1, "metrics": ["order_count"], "dim": "customer_state",
+                                      "periods": periods})
+    d = resolve.decide(u, _target_2017(), catalog_view.view(DB, "viewer"), DB, "viewer")
+    assert [p["start"] for p in d.frame["periods"]] == ["2017-01-01"]
+    assert [f["vals"] for f in d.frame["filters"]] == [["toys"]]  # not read as a self-contained new question
+
+
+def test_period_spec_without_kind_is_read_from_its_fields():
+    from lvda.v1 import clock
+
+    assert clock.resolve({"year": 2017, "month": 3}, DB)["period"]["start"] == "2017-03-01"
+    assert clock.resolve({"start": "2017-01", "end": "2017-06"}, DB)["period"]["end"] == "2017-07-01"
+    assert clock.resolve({"unknown": "năm tài chính"}, DB)["ask"]["reason"] == "unknown_calendar"
+    assert clock.resolve({"kind": "none"}, DB) == {"period": None, "all": False}

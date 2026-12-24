@@ -18,6 +18,7 @@ from typing import Any
 
 from lvda.rag import calendar_vn as cal
 from lvda.rag.m0 import _add_months, _period, _span
+from lvda.v1.schema import period_kind
 
 GRAINS = ("day", "week", "month", "quarter", "year")
 
@@ -153,7 +154,7 @@ def resolve(spec: dict[str, Any] | None, database_id: int, now: date | None = No
     now = now or today()
     r = data_range(database_id)
     spec = dict(spec or {})
-    kind = spec.get("kind") or "none"
+    kind = period_kind(spec)
     if kind == "none":
         return {"period": None, "all": False}
     if kind == "all":

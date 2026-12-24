@@ -33,6 +33,23 @@ def _drop_nulls(data: Any) -> Any:
     return data
 
 
+def period_kind(spec: dict[str, Any]) -> str:
+    """The kind of a period spec; a spec written without one (the default "none") is read from the fields it sets: "none"
+    only when it sets nothing, "incomplete" when only offset/n say that there is a period."""
+    kind = spec.get("kind") or "none"
+    if kind != "none":
+        return kind
+    if spec.get("unknown") or spec.get("event"):
+        return "event"
+    if spec.get("start") or spec.get("end"):
+        return "range"
+    if any(spec.get(k) for k in ("year", "quarter", "month", "day")):
+        return "absolute"
+    if spec.get("offset") is not None or spec.get("n"):
+        return "incomplete"
+    return "none"
+
+
 class FilterSpec(BaseModel):
     _nulls = model_validator(mode="before")(classmethod(lambda cls, d: _drop_nulls(d)))
     col: str = ""
@@ -69,6 +86,13 @@ class PeriodSpec(BaseModel):
     @classmethod
     def _blank(cls, v: Any) -> Any:
         return None if v in ("", "none", "null") else v
+
+    @model_validator(mode="after")
+    def _kind(self) -> PeriodSpec:
+        k = period_kind(self.__dict__)
+        if k != "incomplete":
+            self.kind = k  # type: ignore[assignment]
+        return self
 
 
 class Threshold(BaseModel):
@@ -123,6 +147,12 @@ class Understanding(BaseModel):
     @classmethod
     def _sort(cls, v: Any) -> Any:
         return "" if v in (None, "none", "null") else v
+
+    @field_validator("periods", mode="after")
+    @classmethod
+    def _said(cls, v: list[PeriodSpec]) -> list[PeriodSpec]:
+        """A spec that sets nothing ({} or kind "none") says no period: a follow-up keeps the target's period."""
+        return [p for p in v if period_kind(p.__dict__) != "none"]
 
     @field_validator("metrics", "drop", "unkeep", "refs", "suggest", mode="before")
     @classmethod
