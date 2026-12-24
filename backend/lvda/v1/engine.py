@@ -255,8 +255,9 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
         with obs.span("v1:text", "step", text_kind=tk):
             out = paths.text(ctx, tk, question, target_run, reading, u.refs, [m for m in u.metrics if m in view.metric_ids])
         if out is None:  # the fact-based reply needs SQL of its own (quality check with a condition, "write the SQL")
-            dec.path, dec.frame = "adhoc", {"metrics": [], "periods": [], "filters": [], "standalone": u.standalone or question,
-                                            "shape": u.shape}
+            scopes = [{k: c[k] for k in ("col", "op", "vals") if k in c} | {"constraint": True} for c in dec.constraints]
+            dec.path, dec.frame = "adhoc", {"metrics": [], "periods": [], "filters": scopes,  # the scopes still apply
+                                            "standalone": u.standalone or question, "shape": u.shape}
     if out is None and dec.path == "result_op":
         out = paths.result_op(dec.frame or {}, target_run)
         if out is None:

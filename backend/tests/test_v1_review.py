@@ -267,3 +267,28 @@ def test_share_of_a_group_on_an_ad_hoc_table_is_not_answered_with_the_table():
         d = resolve.decide(u, st, catalog_view.view(DB, "viewer"), DB, "viewer")
         out = paths.result_op(d.frame, base_run) if d.path == "result_op" else None
         assert out is None or "toys" in out["answer"]["text"].split(";")[0], (shape, out)
+
+
+def test_text_turn_that_needs_sql_keeps_the_conversation_scopes(monkeypatch):
+    """"viết SQL tính doanh thu theo tháng" under the scope "chỉ xét SP": the fact-based reply needs SQL of its own, and the
+    SQL step must still get the scope."""
+    from lvda import conversations
+    from lvda.v1 import engine, paths
+    from lvda.v1 import state as S
+    from lvda.v1.schema import Understanding
+
+    seen = {}
+
+    def fake_adhoc(ctx, frame, question, reading, mdef, pre=None):
+        seen["frame"] = frame
+        return {"status": "error", "answer": {"text": "", "headline": None}, "result": None, "sql": None, "attempts": [],
+                "steps": []}
+
+    monkeypatch.setattr(S, "load", lambda cid: _scoped_state())
+    monkeypatch.setattr(conversations, "next_turn", lambda cid: 2)
+    u = Understanding.model_validate({"kind": "text", "text_kind": "sql", "standalone": "viết SQL tính doanh thu theo tháng"})
+    monkeypatch.setattr(engine, "_understand", lambda s, q, m, und=None: engine.Reading(u, {}, m, 1.0))
+    monkeypatch.setattr(paths, "text", lambda *a, **k: None)
+    monkeypatch.setattr(paths, "adhoc", fake_adhoc)
+    engine.answer(DB, None, "viết SQL tính doanh thu theo tháng", cid="c_review", request_id="r2", persist=False)
+    assert [f["col"] for f in seen["frame"]["filters"]] == [SCOPE["col"]]
