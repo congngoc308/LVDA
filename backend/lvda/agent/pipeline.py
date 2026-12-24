@@ -202,8 +202,9 @@ def _answer(database_id: int, user_id: int | None, question: str, *, context_run
                 return v1.sql_question(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist)
             # SQL followed by a question about it: read the question once (it may also be an attack), then check the SQL
             return v1.answer(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist, sql_code=code)
-        m = re.search(r"(?is)\b(?:select|with)\b.*\bfrom\b.*", question)
-        code = m.group(0).strip() if m and looks_like_sql(m.group(0)) else None
+        from lvda.v1.paths import sql_in_text
+
+        code = sql_in_text(question)  # only a statement that parses: "with … from" in a sentence is not SQL
         return v1.answer(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist, sql_code=code)
     if not looks_like_sql(question):
         # “kiểm giúp câu này: SELECT …”: tách phần SQL ra kiểm như khi dán SQL trần

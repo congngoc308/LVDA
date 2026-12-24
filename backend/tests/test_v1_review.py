@@ -206,3 +206,32 @@ def test_grouping_the_catalog_cannot_name_is_not_answered_as_a_total(dim):
     u = Understanding.model_validate({"metrics": ["gmv"], "dim": dim, "shape": "rank", "periods": [{"kind": "absolute", "year": 2018}]})
     d = resolve.decide(u, S.empty(), catalog_view.view(DB, "viewer"), DB, "viewer")
     assert d.path == "adhoc" and d.why
+
+
+# ------------------------------------------------------------------ engine switch: only real SQL goes to the SQL check
+@pytest.mark.parametrize("q", ["so sánh doanh thu SP with RJ from 2017", "top 5 danh mục with doanh thu cao nhất from 2018"])
+def test_question_with_english_words_is_not_checked_as_sql(q, monkeypatch):
+    """English "with … from" inside a Vietnamese question is not pasted SQL: the question is answered, not SQL-checked."""
+    from lvda.agent import pipeline
+    from lvda.v1 import engine
+
+    monkeypatch.setenv("LVDA_ASK_ENGINE", "v1")
+    seen = {}
+
+    def fake_answer(database_id, user_id, question, *, cid, request_id, persist=True, sql_code=None):
+        seen["sql_code"] = sql_code
+        return {"status": "answered"}
+
+    monkeypatch.setattr(engine, "answer", fake_answer)
+    monkeypatch.setattr(engine, "sql_question", lambda *a, **k: pytest.fail("pure-SQL check for a question"))
+    pipeline._answer(DB, None, q, context_run_id=None, prev_run_id=None, metric_id=None, persist=False, request_id="r",
+                     conversation_id=None, target_run_id=None)
+    assert seen["sql_code"] is None
+
+
+def test_sql_inside_a_question_is_still_found():
+    from lvda.v1.paths import sql_in_text
+
+    assert sql_in_text("kiểm giúp: select count(*) from mart.fct_orders where order_status = 'delivered'") == \
+        "select count(*) from mart.fct_orders where order_status = 'delivered'"
+    assert sql_in_text("so sánh doanh thu SP with RJ from 2017") is None

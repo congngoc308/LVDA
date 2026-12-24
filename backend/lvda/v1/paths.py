@@ -639,6 +639,24 @@ def sql_part(text: str) -> str:
     return text.strip()
 
 
+SQL_IN_TEXT = re.compile(r"(?is)\b(?:select|with)\b.*\bfrom\b.*")  # reads code pasted in the text (allowed: codes)
+
+
+def sql_in_text(text: str) -> str | None:
+    """SQL pasted inside a question ("kiểm giúp: SELECT … FROM …"): the text from its first SELECT/WITH when a statement
+    over a table parses there; None for the English words "with … from" in a sentence (reads code, not meaning)."""
+    import sqlglot
+
+    m = SQL_IN_TEXT.search(text or "")
+    if not m:
+        return None
+    try:
+        tree = sqlglot.parse_one(sql_part(m.group(0)), read="postgres")
+    except Exception:  # noqa: BLE001
+        return None
+    return m.group(0).strip() if tree is not None and tree.find(sqlglot.exp.Table) is not None else None
+
+
 def sql_check(ctx: dict[str, Any], sql: str, metric_id: str | None = None) -> dict[str, Any]:
     """SQL check mode (the user pasted SQL): the existing verifier (against the metric the question names, when the
     understanding read one), then execution only when the PII policy allows it."""
