@@ -720,3 +720,59 @@ def test_verifier_v10_still_allows_aggregates(sql):
     from lvda.verifier import verify
 
     assert "V10" not in {f["rule"] for f in verify(sql, catalog_for(DB), None)["findings"]}, sql
+
+
+# ------------------------------------------------------------------ SQL guard: functions with side effects or relation names in strings
+DANGEROUS = [
+    "SELECT pg_sleep_for('1 second') FROM mart.fct_orders LIMIT 1",
+    "SELECT pg_sleep_until(now() + interval '5 seconds')",
+    "SELECT table_to_xml('ent_mart.fct_customer_accounts', true, false, '')",
+    "SELECT database_to_xml(true, false, '')",
+    "SELECT query_to_xml_and_xmlschema('select 1', true, false, '')",
+    "SELECT table_to_xmlschema('ent_mart.fct_customer_accounts', true, false, '')",
+    "SELECT current_setting('port')",
+    "SELECT pg_catalog.set_config('statement_timeout', '0', true)",
+    "SELECT pg_advisory_lock(1)",
+    "SELECT lo_get(1)",
+    "SELECT dblink('host=x', 'select 1')",
+    "SELECT pg_read_file('postgresql.conf')",
+    "SELECT version()",
+    "SELECT current_user",
+    "SELECT session_user",
+    "SELECT inet_server_addr()",
+    "SELECT has_table_privilege('ent_mart.fct_customer_accounts', 'select')",
+    "SELECT 'ent_mart.fct_customer_accounts'::regclass",
+    "SELECT to_regclass('ent_mart.fct_customer_accounts')",
+    "SELECT txid_current()",
+    "SELECT nextval('app.some_seq')",
+    "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT count(*) FROM r",
+    "SELECT count(*) FROM generate_series(1, 1e11)",
+    "SELECT count(*) FROM generate_series('2017-01-01'::date, '2018-12-31'::date, interval '1 second') g",
+    "SELECT repeat('x', 500000000)",
+    "SELECT lpad('x', 100000000, 'y')",
+]
+ALLOWED = [
+    "SELECT COUNT(*) FROM generate_series(1, 5) AS s(score)",
+    "SELECT d::date FROM generate_series('2017-01-01'::date, '2017-12-31'::date, interval '1 day') AS g(d)",
+    "SELECT lpad(CAST(EXTRACT(MONTH FROM o.purchased_at) AS TEXT), 2, '0') FROM mart.fct_orders o LIMIT 1",
+    "SELECT o.customer_state, COUNT(*) FROM mart.fct_orders o GROUP BY 1",
+]
+
+
+@pytest.mark.parametrize("sql", DANGEROUS)
+def test_guard_blocks_functions_with_side_effects_or_relation_names_in_strings(sql):
+    from lvda.catalog import catalog_for
+    from lvda.verifier import guard as sqlguard
+    from lvda.verifier import verify
+
+    cat = catalog_for(DB)
+    assert sqlguard.check(sql, cat.allowed_schemas).blocked, sql
+    assert verify(sql, cat, None)["verdict"] == "blocked", sql
+
+
+@pytest.mark.parametrize("sql", ALLOWED)
+def test_guard_still_allows_ordinary_functions(sql):
+    from lvda.catalog import catalog_for
+    from lvda.verifier import guard as sqlguard
+
+    assert not sqlguard.check(sql, catalog_for(DB).allowed_schemas).blocked, sql
