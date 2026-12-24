@@ -8,7 +8,14 @@
 - Danh sách model dùng được của mỗi khóa đặt lại theo ngày: model hết hạn mức trong ngày hoặc không gọi được bị loại tới mốc
   đặt lại hạn mức kế tiếp (nửa đêm giờ Thái Bình Dương với Gemini, nửa đêm UTC với nơi khác), lưu vào app.llm_model_state để
   khởi động lại hay lưu lại khóa không phải thử lại. Mỗi lời gọi dùng model ĐẦU TIÊN (yếu nhất) còn trong danh sách.
-- 503/quá tải, lỗi mạng: chuyển ngay sang model kế tiếp (model đó tạm nghỉ vài phút), không thử lại cùng model.
+- 503/5xx, quá giờ, lỗi mạng: thử lại cùng model MỘT lần bằng khóa khác chưa dùng trong lời gọi, sau một quãng chờ ngắn
+  (0,3–1 s ngẫu nhiên, hoặc theo Retry-After, có trần), nếu ngân sách lượt còn đủ; vẫn lỗi thì sang model kế tiếp.
+- Cầu dao theo từng cặp (khóa, model): lỗi tạm thời đầu tiên cho nghỉ ngắn (20 s với 5xx, 30 s với quá giờ), lỗi liên tiếp
+  nhân đôi tới trần BUSY_SECONDS / SLOW_SECONDS, một lần thành công đặt lại. Các lỗi cùng một đợt (yêu cầu gửi trước khi cầu
+  dao mở) chỉ tính một lần, để một đợt 503 song song không cho cả bảng khóa × model nghỉ vài phút.
+- Không báo "mọi model đang nghỉ" khi chưa gọi: mọi cặp đều đang nghỉ (cầu dao hay 429 theo phút) thì thử một lần (half-open)
+  cặp sắp hết nghỉ nhất, nếu ngân sách lượt còn đủ; cặp hết hạn mức ngày thì không bao giờ. GatewayUnavailable chỉ sau khi các
+  lần gọi thật đều lỗi.
 - Timeout mỗi lần gọi LLM_TIMEOUT_S (rút theo ngân sách còn lại của lượt); chưa xong sau LLM_HEDGE_S thì gửi kép sang model kế
   tiếp và lấy kết quả về trước. Mỗi lần gọi ghi một span vào trace của lượt (lvda.obs).
 - Structured output: JSON + kiểm bằng Pydantic, sai lược đồ thì gửi lại kèm lỗi (1 lần).
@@ -21,6 +28,7 @@ import contextvars
 import json
 import logging
 import os
+import random
 import threading
 import time
 from collections import deque
@@ -78,6 +86,11 @@ class _Quota:
         self.minute: deque[float] = deque()
         self.day: deque[float] = deque()
         self.blocked_until = 0.0
+        # cầu dao (lỗi tạm thời: 5xx, quá giờ, lỗi mạng): số lỗi liên tiếp, lúc mở (perf_counter), blocked_until là của cầu dao
+        self.fails = 0
+        self.opened_at = 0.0
+        self.breaker = False
+        self.daily = False  # nghỉ tới mốc đặt lại hạn mức ngày (_exclude_today, lưu trong database): không bao giờ thử half-open
 
     def available(self, now: float) -> bool:
         while self.minute and now - self.minute[0] > 60:
@@ -158,17 +171,26 @@ def _chain(role: str) -> list[tuple[str, str]]:
     return out
 
 
-BUSY_SECONDS = 180  # 503: model đang quá tải, nghỉ ngắn rồi thử lại ở câu sau
-SLOW_SECONDS = 300  # quá thời gian chờ (LLM_TIMEOUT_S): nghỉ vài phút để câu sau không chờ lại, không loại model nửa giờ
+BUSY_SECONDS = 180  # 5xx liên tiếp: trần thời gian nghỉ của cầu dao (khóa, model)
+SLOW_SECONDS = 300  # quá giờ / lỗi mạng liên tiếp: trần thời gian nghỉ, không loại model nửa giờ
+BUSY_BASE_S = 20.0  # 5xx đầu tiên: nghỉ ngắn, lỗi liên tiếp nhân đôi (20, 40, 80, 160, 180)
+SLOW_BASE_S = 30.0  # quá giờ đầu tiên (30, 60, 120, 240, 300)
+RETRY_BACKOFF_S = (0.3, 1.0)  # chờ ngẫu nhiên trước khi thử lại cùng model bằng khóa khác (tránh dồn cùng lúc)
+RETRY_AFTER_MAX_S = 2.0  # Retry-After của 5xx được tôn trọng trong lượt tới mức này; dài hơn thì chỉ kéo dài nghỉ của cầu dao
+RETRY_MIN_S = 3.0  # ngân sách lượt còn lại tối thiểu (sau quãng chờ) để thử lại cùng model hay thử half-open
+_sleep = time.sleep  # kiểm thử thay để không phải chờ thật
 
 
 class _ModelFailed(Exception):
     """Một model không trả được JSON (429, 5xx, quá giờ, lỗi vĩnh viễn): chuyển sang model kế tiếp."""
 
-    def __init__(self, errors: list[str], retries: int, rate_limited: bool = False):
+    def __init__(self, errors: list[str], retries: int, rate_limited: bool = False, transient: bool = False,
+                 retry_after: float | None = None):
         super().__init__("; ".join(errors[-2:]))
         self.errors, self.retries = errors, retries
         self.rate_limited = rate_limited  # 429: hạn mức tính theo khóa, khóa khác cùng model có thể còn
+        self.transient = transient  # 5xx, quá giờ, lỗi mạng: thử lại cùng model một lần bằng khóa khác
+        self.retry_after = retry_after  # giây, theo header Retry-After của 5xx (nếu có)
 
 
 _pool: ThreadPoolExecutor | None = None
@@ -232,7 +254,7 @@ class ModelGateway:
             for r in rows:
                 qk = self._qkey(provider, key, r["model"])
                 q = self._quotas.setdefault(qk, _Quota(PROVIDERS[provider]["rpm"], PROVIDERS[provider]["rpd"]))
-                q.blocked_until = max(q.blocked_until, float(r["until"]))
+                q.blocked_until, q.daily = max(q.blocked_until, float(r["until"])), True
                 self._reasons[qk] = r["reason"]
 
     def _save_state(self, provider: str, key: str, model: str, until: float, reason: str) -> None:
@@ -250,8 +272,66 @@ class ModelGateway:
     def _exclude_today(self, provider: str, key: str, model: str, reason: str) -> None:
         """Loại model khỏi danh sách dùng được tới khi hạn mức ngày được đặt lại (lưu lại qua các lần khởi động)."""
         until = next_reset(provider)
-        self._block(provider, key, until - time.time(), model, reason)
+        self._block(provider, key, until - time.time(), model, reason, daily=True)
         self._save_state(provider, key, model, until, reason)
+
+    def _trip(self, provider: str, key: str, model: str, slow: bool, sent: float, retry_after: float | None = None) -> float:
+        """Cầu dao của cặp (khóa, model) sau một lỗi tạm thời (5xx: slow=False; quá giờ, lỗi mạng: slow=True).
+
+        Lỗi liên tiếp nhân đôi thời gian nghỉ từ BUSY_BASE_S / SLOW_BASE_S tới trần BUSY_SECONDS / SLOW_SECONDS. Yêu cầu gửi
+        trước lúc cầu dao mở (sent < opened_at, đồng hồ perf_counter) thuộc cùng một đợt lỗi: không tính thêm lần nữa. Không rút
+        ngắn một lần nghỉ dài hơn đang có (hết hạn mức ngày). Trả về số giây nghỉ."""
+        base, cap, reason = (SLOW_BASE_S, SLOW_SECONDS, "phản hồi quá chậm") if slow else (BUSY_BASE_S, BUSY_SECONDS, "đang quá tải")
+        qk = self._qkey(provider, key, model)
+        now = time.time()
+        with self._lock:
+            q = self._quotas.setdefault(qk, _Quota(PROVIDERS[provider]["rpm"], PROVIDERS[provider]["rpd"]))
+            if q.fails and sent < q.opened_at:
+                return max(q.blocked_until - now, 0.0)
+            q.fails += 1
+            q.opened_at = time.perf_counter()
+            cool = min(base * 2 ** (q.fails - 1), cap) * random.uniform(0.9, 1.0)  # lệch nhẹ để các cặp không mở lại cùng lúc
+            if retry_after:
+                cool = max(cool, min(retry_after, cap))
+            if now + cool > q.blocked_until:
+                q.blocked_until, q.breaker, q.daily = now + cool, True, False
+                self._reasons[qk] = reason
+            fails = q.fails
+        log.info(json.dumps({"gateway": "breaker_open", "provider": provider, "model": model, "key": _key_hash(key)[:8],
+                             "fails": fails, "seconds": round(cool, 1), "reason": reason}))
+        return cool
+
+    def _ok(self, provider: str, key: str, model: str, probe: bool = False) -> None:
+        """Cặp (khóa, model) vừa trả lời: đóng cầu dao (đặt lại số lỗi liên tiếp, bỏ thời gian nghỉ của cầu dao). Lần thử
+        half-open thành công trên cặp đang nghỉ vì hạn mức theo phút (429) cũng bỏ lần nghỉ đó; nghỉ theo ngày thì giữ."""
+        qk = self._qkey(provider, key, model)
+        with self._lock:
+            q = self._quotas.get(qk)
+            if q is None:
+                return
+            q.fails = 0
+            if q.breaker or (probe and not q.daily and q.blocked_until > 0):
+                q.blocked_until, q.breaker = 0.0, False
+                self._reasons.pop(qk, None)
+
+    def _soonest(self, pairs: list[tuple[str, str]], used: dict[tuple[str, str], set[str]]) -> tuple[str, str, str] | None:
+        """Half-open: mọi cặp đều đang nghỉ thì chọn cặp sắp hết nghỉ nhất (bằng nhau: theo thứ tự chuỗi, yếu trước), bỏ các
+        khóa đã gửi cho model đó trong lời gọi này. Ứng viên: cầu dao (5xx, quá giờ) và nghỉ vì hạn mức theo phút (429, cửa sổ
+        phút trôi dần nên có thể đã còn chỗ); không bao giờ chọn cặp bị loại tới mốc đặt lại hạn mức ngày."""
+        cands = [(p, m, k) for p, m in pairs for k in _keys(p) if k not in used.get((p, m), ())]
+        now = time.time()
+        with self._lock:
+            best: tuple[float, str, str, str] | None = None
+            for p, m, k in cands:
+                q = self._quotas.get(self._qkey(p, k, m))
+                if q is None or q.daily or q.blocked_until <= now:
+                    continue
+                if best is None or q.blocked_until < best[0]:
+                    best = (q.blocked_until, p, m, k)
+            if best is None:
+                return None
+            self._quotas[self._qkey(best[1], best[3], best[2])].hit(now)
+        return best[1], best[2], best[3]
 
     def available(self, role: str = "fast") -> bool:
         return any(_keys(p) for p, _ in _chain(role))
@@ -284,10 +364,11 @@ class ModelGateway:
     def _qkey(provider: str, key: str, model: str) -> str:
         return f"{provider}:{_key_hash(key)}:{model}"
 
-    def _block(self, provider: str, key: str, seconds: float, model: str = "", reason: str = "") -> None:
+    def _block(self, provider: str, key: str, seconds: float, model: str = "", reason: str = "", daily: bool = False) -> None:
         with self._lock:
             q = self._quotas.setdefault(self._qkey(provider, key, model), _Quota(PROVIDERS[provider]["rpm"], PROVIDERS[provider]["rpd"]))
             q.blocked_until = time.time() + seconds
+            q.breaker, q.daily = False, daily  # nghỉ vì hạn mức (429): không phải cầu dao; theo ngày thì không thử half-open
             self._reasons[self._qkey(provider, key, model)] = reason
         log.info(json.dumps({"gateway": "model_skipped", "provider": provider, "model": model, "seconds": round(seconds),
                              "reason": reason}))
@@ -325,26 +406,41 @@ class ModelGateway:
 
         Thứ tự model giữ nguyên (yếu trước). Lần gọi chưa xong sau LLM_HEDGE_S giây thì gửi kép cùng yêu cầu sang model kế tiếp
         còn dùng được, lấy kết quả về trước (Day12/13: router + fallback); lần gọi kia chạy nốt ở nền, kết quả bỏ qua.
-        Timeout mỗi lần gọi bị rút theo phần còn lại của ngân sách lượt (obs.remaining)."""
+        Timeout mỗi lần gọi bị rút theo phần còn lại của ngân sách lượt (obs.remaining).
+        5xx / quá giờ / lỗi mạng: thử lại cùng model một lần bằng khóa khác (sau quãng chờ ngắn) trước khi sang model kế tiếp,
+        trừ khi đã có lần gọi khác đang chạy (gửi kép). Mọi cặp đều đang nghỉ: thử half-open một cặp (một lần mỗi lời gọi)."""
         from concurrent.futures import FIRST_COMPLETED, wait
 
         from lvda import obs
 
         errors: list[str] = []
         retries = 0
-        chain = iter(_chain(role))
+        pairs = _chain(role)
+        chain = iter(pairs)
         running: dict[Any, tuple[str, str]] = {}
         used: dict[tuple[str, str], set[str]] = {}  # khóa đã gửi cho từng model trong lời gọi này
+        retried: set[tuple[str, str]] = set()  # model đã thử lại bằng khóa khác sau lỗi tạm thời (một lần mỗi model)
+        n_sent = 0
+        probed = False
 
-        def submit(provider: str, model: str, key: str) -> None:
+        def budget_ok(delay: float = 0.0) -> bool:
+            left = obs.remaining()
+            return left is None or left - delay >= RETRY_MIN_S
+
+        def submit(provider: str, model: str, key: str, delay: float = 0.0, probe: bool = False) -> None:
+            nonlocal n_sent
+            n_sent += 1
             used.setdefault((provider, model), set()).add(key)
             left = obs.remaining()
-            timeout = config.LLM_TIMEOUT_S if left is None else max(min(config.LLM_TIMEOUT_S, left), 5.0)
+            timeout = config.LLM_TIMEOUT_S if left is None else max(min(config.LLM_TIMEOUT_S, left - delay), 5.0)
             fut = _call_pool().submit(contextvars.copy_context().run, self._try_model, provider, model, key, task, user,
-                                      schema, system, max_tokens, temperature, timeout)
+                                      schema, system, max_tokens, temperature, timeout, n_sent, delay, probe)
             running[fut] = (provider, model)
 
-        def start_next() -> bool:
+        def start_next(probe: bool = False) -> bool:
+            """Model kế tiếp còn cặp (khóa, model) dùng được. probe: không còn cặp nào thì thử half-open cặp sắp hết nghỉ nhất
+            (không dùng khi gửi kép: gửi kép chỉ là phụ, không dồn thêm tải lên cặp đang lỗi)."""
+            nonlocal probed
             for provider, model in chain:
                 key = self._pick_key(provider, model)
                 if key is None:
@@ -355,7 +451,31 @@ class ModelGateway:
                     continue
                 submit(provider, model, key)
                 return True
-            return False
+            if not probe or probed or not budget_ok():
+                return False
+            probed = True
+            pick = self._soonest(pairs, used)
+            if pick is None:
+                return False
+            log.info(json.dumps({"gateway": "half_open", "task": task, "provider": pick[0], "model": pick[1],
+                                 "key": _key_hash(pick[2])[:8]}))
+            submit(*pick, probe=True)
+            return True
+
+        def retry_same_model(provider: str, model: str, retry_after: float | None) -> bool:
+            """5xx, quá giờ, lỗi mạng thường chỉ thoáng qua: thử lại cùng model một lần bằng khóa khác chưa dùng trong lời gọi
+            này, sau quãng chờ ngắn (Retry-After nếu có, có trần), khi ngân sách lượt còn đủ; không thì sang model kế tiếp."""
+            if (provider, model) in retried:
+                return False
+            delay = min(retry_after, RETRY_AFTER_MAX_S) if retry_after else random.uniform(*RETRY_BACKOFF_S)
+            if not budget_ok(delay):
+                return False
+            key = self._pick_key(provider, model, exclude=used.get((provider, model), set()))
+            if key is None:
+                return False
+            retried.add((provider, model))
+            submit(provider, model, key, delay=delay)
+            return True
 
         def retry_other_key(provider: str, model: str) -> bool:
             """429 là hết hạn mức của một khóa: thử cùng model bằng khóa khác còn hạn mức trước khi sang model mạnh hơn."""
@@ -365,7 +485,7 @@ class ModelGateway:
             submit(provider, model, key)
             return True
 
-        if not start_next():
+        if not start_next(probe=True):
             self.stats["failures"] += 1
             raise GatewayUnavailable("; ".join(errors[-4:]) or "Chưa cấu hình nhà cung cấp LLM nào")
         hedged = False
@@ -387,20 +507,27 @@ class ModelGateway:
                     retries += e.retries
                     if e.rate_limited:
                         retry_other_key(provider, model)
+                    elif e.transient and not running:
+                        retry_same_model(provider, model, e.retry_after)  # có lần gửi kép đang chạy thì để nó trả lời
                     continue
                 res.retries += retries
                 res.errors = errors + res.errors
                 return res
             if not running:
-                start_next()  # model vừa hỏng và không còn lần gọi nào đang chạy: sang model kế tiếp
+                start_next(probe=True)  # model vừa hỏng và không còn lần gọi nào đang chạy: sang model kế tiếp
         self.stats["failures"] += 1
         raise GatewayUnavailable("; ".join(errors[-4:]) or "Chưa cấu hình nhà cung cấp LLM nào")
 
     def _try_model(self, provider: str, model: str, key: str, task: str, user: str, schema: type[BaseModel], system: str,
-                   max_tokens: int, temperature: float, timeout: float) -> GatewayResult:
-        """Một model: gửi, sửa tham số (400) hay JSON sai lược đồ tối đa 3 lần. Lỗi phía máy chủ hay quá giờ thì _ModelFailed."""
+                   max_tokens: int, temperature: float, timeout: float, attempt: int = 1, delay: float = 0.0,
+                   probe: bool = False) -> GatewayResult:
+        """Một model: gửi, sửa tham số (400) hay JSON sai lược đồ tối đa 3 lần. Lỗi phía máy chủ hay quá giờ thì _ModelFailed.
+        attempt: số thứ tự lần gửi trong lời gọi chat_json; delay: chờ trước khi gửi (thử lại sau lỗi tạm thời); probe: lần thử
+        half-open khi mọi cặp đều đang nghỉ. Cả ba ghi vào span của lần gọi."""
         from lvda import obs
 
+        if delay > 0:
+            _sleep(delay)
         errors: list[str] = []
         retries = 0
         t_start = time.perf_counter()
@@ -413,24 +540,27 @@ class ModelGateway:
             # Gemini 2.5 mặc định "suy nghĩ" trước khi trả lời (~10–15 s mỗi lần gọi): tắt với Flash, giảm tối thiểu với Pro
             payload["reasoning_effort"] = "none" if "flash" in model else "low"
 
-        def fail(reason: str, rate_limited: bool = False) -> _ModelFailed:
+        def fail(reason: str, rate_limited: bool = False, transient: bool = False,
+                 retry_after: float | None = None) -> _ModelFailed:
             obs.record(f"llm:{task}", "llm", (time.perf_counter() - t_start) * 1000, started=t_start, provider=provider,
-                       model=model, error=reason[:120], key=_key_hash(key)[:8])
-            return _ModelFailed(errors, retries + 1, rate_limited)
+                       model=model, error=reason[:120], key=_key_hash(key)[:8], attempt=attempt, probe=probe or None,
+                       backoff_ms=round(delay * 1000) or None)
+            return _ModelFailed(errors, retries + 1, rate_limited, transient, retry_after)
 
         for _attempt in range(3):  # chỉ để sửa tham số (400) hay sửa JSON sai lược đồ; lỗi phía máy chủ thì sang model kế
             t0 = time.perf_counter()
             try:
                 self.stats["calls"] += 1
+                sent = time.perf_counter()
                 r = httpx.post(f"{PROVIDERS[provider]['url']}/chat/completions",
                                timeout=httpx.Timeout(timeout, connect=min(10.0, timeout)),
                                headers={"Authorization": f"Bearer {key}"}, json=payload)
             except httpx.HTTPError as e:
-                # mạng lỗi, quá thời gian chờ: model đang chậm, sang model kế tiếp ngay. Nghỉ ngắn: timeout giờ thấp (12 s),
-                # một lần chậm không nên loại model tốt nhất của khóa trong nửa giờ
+                # mạng lỗi, quá thời gian chờ: cầu dao của cặp (khóa, model) mở ngắn; chat_json thử khóa khác cùng model một
+                # lần rồi mới sang model kế tiếp
                 errors.append(f"{provider}/{model}: {type(e).__name__}")
-                self._block(provider, key, SLOW_SECONDS, model, "phản hồi quá chậm")
-                raise fail(type(e).__name__) from None
+                self._trip(provider, key, model, True, sent)
+                raise fail(type(e).__name__, transient=True) from None
             if r.status_code == 429:
                 seconds, why = _quota_wait(r)
                 errors.append(f"{provider}/{model}: 429")
@@ -440,10 +570,11 @@ class ModelGateway:
                     self._block(provider, key, seconds, model, why)
                 raise fail("429", rate_limited=True)  # thử khóa khác cùng model, hết khóa thì sang model kế tiếp, không chờ
             if r.status_code >= 500:
-                # 503 quá tải: không thử lại cùng model (mỗi lần có thể chờ hàng chục giây), sang model kế tiếp ngay
+                # 503 quá tải thường thoáng qua: cầu dao mở ngắn, chat_json thử khóa khác cùng model một lần (Retry-After nếu có)
                 errors.append(f"{provider}/{model}: {r.status_code}")
-                self._block(provider, key, BUSY_SECONDS, model, "đang quá tải")
-                raise fail(str(r.status_code))
+                ra = _retry_after(r)
+                self._trip(provider, key, model, False, sent, ra)
+                raise fail(str(r.status_code), transient=True, retry_after=ra)
             if r.status_code == 400 and _adapt(payload, r.text):
                 retries += 1
                 continue  # model không nhận tham số (max_tokens, response_format, reasoning_effort): gửi lại bản đã sửa
@@ -453,6 +584,7 @@ class ModelGateway:
                     # khóa không dùng được model này (không tồn tại, không có quyền, không hỗ trợ chat): bỏ qua 24 giờ
                     self._exclude_today(provider, key, model, "không gọi được model này bằng khóa hiện tại")
                 raise fail(str(r.status_code))  # lỗi vĩnh viễn: sang model kế tiếp
+            self._ok(provider, key, model, probe)  # cặp này trả lời được: đóng cầu dao
             body = r.json()
             raw = str(body["choices"][0]["message"]["content"] or "")
             usage = body.get("usage") or {}
@@ -470,7 +602,8 @@ class ModelGateway:
             pin, pout = PROVIDERS[provider]["price"]
             log.info(json.dumps({"gateway": task, "provider": provider, "model": model, "ms": ms, "tokens": tin + tout}))
             obs.record(f"llm:{task}", "llm", (time.perf_counter() - t_start) * 1000, started=t_start, provider=provider,
-                       model=model, tokens=tin + tout, retries=retries or None, key=_key_hash(key)[:8])
+                       model=model, tokens=tin + tout, retries=retries or None, key=_key_hash(key)[:8], attempt=attempt,
+                       probe=probe or None, backoff_ms=round(delay * 1000) or None)
             return GatewayResult(data, raw, provider, model, tin, tout, round(tin / 1000 * pin + tout / 1000 * pout, 6),
                                  ms, retries, errors)
         raise fail("sai lược đồ sau 3 lần")
@@ -483,6 +616,23 @@ def _quota_wait(r: httpx.Response) -> tuple[float, str]:
         return 6 * 3600, "hết hạn mức trong ngày"
     wait = float(r.headers.get("retry-after", "0") or 0)
     return max(min(wait or 60, 900), 20), "hết hạn mức theo phút"
+
+
+def _retry_after(r: httpx.Response) -> float | None:
+    """Header Retry-After (giây hoặc ngày giờ HTTP) của một phản hồi 5xx; None khi không có hay không đọc được."""
+    raw = (r.headers.get("retry-after") or "").strip()
+    if not raw:
+        return None
+    try:
+        return max(float(raw), 0.0)
+    except ValueError:
+        pass
+    from email.utils import parsedate_to_datetime
+
+    try:
+        return max(parsedate_to_datetime(raw).timestamp() - time.time(), 0.0)
+    except (TypeError, ValueError, IndexError):
+        return None
 
 
 def _adapt(payload: dict, text: str) -> bool:
