@@ -279,11 +279,9 @@ def adhoc(ctx: dict[str, Any], frame: dict[str, Any], question: str, reading: di
         node("m10", G.n_m10)
         if (st.get("outcome") or {}).get("status") == "error" and st.get("sql_source") == "none" and not retried \
                 and not obs.expired(5.0):
-            # the gateway had no model left (overload rests): lift the short rests once and generate again
-            from lvda.rag.gateway import get_gateway
-
+            # the gateway had no model left (overload rests): generate once more after a pause; the gateway probes a resting
+            # pair itself (half-open), the rests shared by every conversation are not lifted
             retried = True
-            get_gateway().release_short()
             time.sleep(0.8)
             st["outcome"] = {}
             continue

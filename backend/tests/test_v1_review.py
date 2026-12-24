@@ -563,3 +563,38 @@ def test_sql_check_runs_go_through_the_output_guard(mixed, monkeypatch):
     else:
         engine.sql_question(DB, None, sql, cid=None, request_id="r5", persist=False)
     assert calls
+
+
+# ------------------------------------------------------------------ gateway: one turn does not lift every rest of the process
+def test_understanding_retry_does_not_lift_the_rests_of_other_conversations(monkeypatch):
+    from lvda.rag import gateway
+    from lvda.rag.gateway import GatewayUnavailable
+    from lvda.v1 import engine
+    from lvda.v1.schema import Understanding
+
+    class Gw:
+        def release_short(self, *a, **k):
+            pytest.fail("release_short lifts the breaker rests of every concurrent conversation")
+
+    monkeypatch.setattr(gateway, "get_gateway", lambda: Gw())
+    monkeypatch.setattr(engine, "RETRY_PAUSE_S", 0.0)
+
+    class Flaky:
+        calls = 0
+
+        def understand(self, system, user, manifest):
+            Flaky.calls += 1
+            if Flaky.calls == 1:
+                raise GatewayUnavailable("every model resting")
+            return engine.Reading(Understanding(), {}, manifest, 1.0)
+
+    r = engine._understand("s", "u", {}, und=Flaky())
+    assert r.error is None and Flaky.calls == 2  # still one retry
+
+
+def test_adhoc_generation_retry_does_not_lift_the_rests_of_other_conversations():
+    import inspect
+
+    from lvda.v1 import paths
+
+    assert "release_short" not in inspect.getsource(paths.adhoc)

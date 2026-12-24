@@ -148,10 +148,11 @@ RETRY_PAUSE_S = 1.0
 
 
 def _understand(system: str, user: str, manifest: dict[str, Any], und=None) -> Reading:
-    """The understanding call, with ONE retry when the gateway had no model to give (it already retries other keys and
-    probes resting pairs itself): the retry lifts the overload rests after a short pause. A second failure ends the turn
-    with a polite error; retrying longer would cost quota and the 10 s target."""
-    from lvda.rag.gateway import GatewayUnavailable, get_gateway
+    """The understanding call, with ONE retry after a short pause when the gateway had no model to give (it already retries
+    other keys and probes the resting pair closest to the end of its rest, half-open). The retry does not lift the breaker
+    rests: they are shared by every conversation of the process. A second failure ends the turn with a polite error;
+    retrying longer would cost quota and the 10 s target."""
+    from lvda.rag.gateway import GatewayUnavailable
 
     und = und or default_understander()
     err = None
@@ -164,7 +165,6 @@ def _understand(system: str, user: str, manifest: dict[str, Any], und=None) -> R
             if attempt == 1 or obs.expired(4.0):
                 break
             time.sleep(RETRY_PAUSE_S)
-            get_gateway().release_short()
     return Reading(Understanding(), {}, manifest, 0.0, error=err or "unavailable")
 
 
