@@ -391,6 +391,8 @@ def result_op(frame: dict[str, Any], base_run: dict[str, Any] | None) -> dict[st
     cols, rows = res.get("columns") or [], res.get("rows") or []
     if not rows or res.get("truncated"):
         return None
+    if frame.get("shape") in ("share", "rank_of"):
+        return None  # a group's share or rank needs every group (the table may be a top N): SQL computes it
     meta = execute.adhoc_columns(res)
     mi = max((j for j, c in enumerate(meta) if c["kind"] == "measure"), default=None)
     di = next((j for j, c in enumerate(meta) if c["kind"] == "dimension"), None)

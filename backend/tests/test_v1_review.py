@@ -246,3 +246,24 @@ def test_reset_relation_drops_the_scopes_even_without_the_flag():
     u = Understanding.model_validate({"relation": "reset", "metrics": ["gmv"], "periods": [{"kind": "absolute", "year": 2018}]})
     d = resolve.decide(u, _scoped_state(), catalog_view.view(DB, "viewer"), DB, "viewer")
     assert d.constraints == [] and not d.frame["filters"]
+
+
+# ------------------------------------------------------------------ operation on the previous ad-hoc table
+def test_share_of_a_group_on_an_ad_hoc_table_is_not_answered_with_the_table():
+    """"toys chiếm bao nhiêu phần" after an ad-hoc table: the operation on the table neither computes the share nor knows
+    whether the table holds every group (top N), so the turn needs SQL; it must not answer with the first rows."""
+    from lvda.v1 import catalog_view, paths, resolve
+    from lvda.v1 import state as S
+    from lvda.v1.schema import Understanding
+
+    base_run = {"question": "doanh thu theo danh mục năm 2018", "final_verdict": "green",
+                "result": {"columns": ["category", "revenue"], "rows": [["bed_bath_table", 300.0], ["toys", 100.0], ["auto", 50.0]]}}
+    st = S.empty()
+    S.add_frame(st, {"turn": 1, "run_id": "qa_b", "metrics": [], "periods": [], "filters": [], "dim": "category", "shape": "breakdown",
+                     "kind": "adhoc", "result": {"columns": ["category", "revenue"], "row_count": 3, "keys": ["bed_bath_table", "toys", "auto"]}})
+    for shape in ("share", "rank_of"):
+        u = Understanding.model_validate({"relation": "about_result", "target": 1, "metrics": ["adhoc"], "shape": shape,
+                                          "filters": [{"col": "category", "vals": ["toys"]}]})
+        d = resolve.decide(u, st, catalog_view.view(DB, "viewer"), DB, "viewer")
+        out = paths.result_op(d.frame, base_run) if d.path == "result_op" else None
+        assert out is None or "toys" in out["answer"]["text"].split(";")[0], (shape, out)
