@@ -166,6 +166,11 @@ def check_sql(c: dict, db: bool, cross: list) -> None:
             err(wt, f"unqualified columns {unq}")
         if tabs != t["expected_tables"] or cols != t["expected_columns"]:
             err(wt, "expected_tables/columns differ from sqlglot")
+        for q in [t["gold_sql"], *t["acceptable_sql"]]:
+            for left in q.split("/ NULLIF(")[:-1]:
+                tail = left[-90:]
+                if "CAST(" not in tail and "100.0 *" not in tail:
+                    err(wt, "ratio without CAST to NUMERIC: bigint / bigint is integer division in Postgres")
         if any(x.startswith("raw.") or x == "mart.fct_orders_v1" for x in tabs):
             err(wt, "gold uses raw or deprecated tables")
         lim = t["slots"].get("limit") if t["slots"] else None

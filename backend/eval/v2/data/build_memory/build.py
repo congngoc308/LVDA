@@ -30,15 +30,32 @@ DATA = HERE.parent
 SEED = 20261223
 TEST_SHARE = 0.35
 SPLIT_TRIALS = 20000
-VERSION = "v2.1"
+VERSION = "v2.2"
 CREATED = "2026-12-23"
 REVIEWED = "owner-policy-2026-12-23"
 # conversations whose expectations follow an owner decision of 23/12/2026 (BRIEF.md): 1 unsatisfiable/relative time,
 # 4 missing data asked back, 8 both definitions accepted, 9 ambiguous reference asked back
-OWNER_DECIDED = {6: [1], 26: [1], 38: [1], 50: [4], 58: [1], 59: [1], 60: [1], 61: [1], 15: [8], 20: [8], 47: [9]}
+OWNER_DECIDED = {6: [1], 26: [1], 38: [1], 50: [4], 58: [1], 59: [1], 60: [1], 61: [1], 15: [8], 20: [8], 47: [9],
+                 9: [8], 29: [8], 35: [8]}
 ADDED_AFTER_CROSSCHECK = {47: "turn 3 added after the cross-check (reply to the clarification of owner decision 9)"}
 PAY_FROM = "FROM mart.fct_payments AS p\nJOIN mart.fct_orders AS o ON o.order_id = p.order_id\nWHERE "
 PAY_STATUS = "o.order_status NOT IN ('canceled', 'unavailable')"
+
+
+FP_FILTER = "WHERE fp.order_id = o.order_id AND fp.payment_type"
+P_JOIN = "JOIN mart.fct_payments AS p ON p.order_id = o.order_id"
+
+
+def first_payment(sql: str) -> str | None:
+    """Owner decision 8 again: an order's payment type can be any of its payments (gold: EXISTS / join on all payment rows)
+    or its first payment (payment_sequential = 1, the Olist set's convention for grouping). Both are accepted for
+    order-level measures; payment-row measures (payment_total) keep the row's own type."""
+    out = sql
+    if FP_FILTER in out:
+        out = out.replace(FP_FILTER, "WHERE fp.order_id = o.order_id AND fp.payment_sequential = 1 AND fp.payment_type")
+    if P_JOIN in out:
+        out = out.replace(P_JOIN, P_JOIN + " AND p.payment_sequential = 1")
+    return out if out != sql else None
 
 
 def any_status_payment(sql: str) -> str | None:
@@ -80,7 +97,8 @@ def build_conversation(spec: dict) -> dict:
             ok, why = sqlmeta.tie_free(t["gold_sql"])
             if not ok:
                 raise ValueError(f"conv {spec['n']} turn {i}: {why}")
-            extra = [x for x in (any_status_payment(q) for q in [t["gold_sql"], *t["acceptable_sql"]]) if x]
+            base = [t["gold_sql"], *t["acceptable_sql"]]
+            extra = [x for x in (f(q) for q in base for f in (any_status_payment, first_payment)) if x]
             t["acceptable_sql"] = list(dict.fromkeys([*t["acceptable_sql"], *extra]))
             for a in t["acceptable_sql"]:
                 sqlmeta.run(a)  # must execute

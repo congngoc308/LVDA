@@ -60,14 +60,15 @@ def wide(a: tuple[str, dict], b: tuple[str, dict], na: str = "first", nb: str = 
 def share(part: tuple[str, dict], whole: tuple[str, dict], pct: bool = False) -> tuple[str, dict]:
     m = part[1]["metric"]
     mul = "100.0 * " if pct else ""
-    sql = f"SELECT {mul}a.{m} / NULLIF(b.{m}, 0) AS share\nFROM ({part[0]}) AS a\nCROSS JOIN ({whole[0]}) AS b"
+    # CAST: counts are bigint, and bigint / bigint is integer division in Postgres (a share would come out 0)
+    sql = f"SELECT {mul}CAST(a.{m} AS NUMERIC) / NULLIF(b.{m}, 0) AS share\nFROM ({part[0]}) AS a\nCROSS JOIN ({whole[0]}) AS b"
     return sql, _merge_slots(part[1], whole[1])
 
 
 def pct_change(old: tuple[str, dict], new: tuple[str, dict], pct: bool = True) -> tuple[str, dict]:
     m = old[1]["metric"]
     mul = "100.0 * " if pct else ""
-    sql = (f"SELECT {mul}(b.{m} - a.{m}) / NULLIF(a.{m}, 0) AS pct_change\nFROM ({old[0]}) AS a\nCROSS JOIN ({new[0]}) AS b")
+    sql = (f"SELECT {mul}CAST(b.{m} - a.{m} AS NUMERIC) / NULLIF(a.{m}, 0) AS pct_change\nFROM ({old[0]}) AS a\nCROSS JOIN ({new[0]}) AS b")
     return sql, _merge_slots(old[1], new[1])
 
 

@@ -60,14 +60,14 @@
   },
   "memory": {
     "author": "agent:eval-memory",
-    "version": "v2.1",
+    "version": "v2.2",
     "created_at": "2026-12-23",
     "seed": 20261223,
     "db_id": 1,
     "builder": "build_memory/build.py",
     "files": {
       "memory_dev.jsonl": {
-        "sha256": "32ae3ff2141c99742936fda9f5ad722e6d16780eaaca73af2652ce20094abcfc",
+        "sha256": "6862787bf5dca1111a6ef4a17b7d20159c56fcadcb6f7ed1c533dbdda88506c8",
         "conversations": 40,
         "turns": 173,
         "by_expect": {
@@ -78,7 +78,7 @@
         "sealed": false
       },
       "memory_test.jsonl": {
-        "sha256": "26907cd65813e6756255d89bdd6d1a3c6b41127a1cf89fd191f571db762caf1b",
+        "sha256": "a05e12d755bcc2d655d124d64d870270fd7411d851dbe0965b0d63fedc4f05ca",
         "conversations": 21,
         "turns": 90,
         "by_expect": {
