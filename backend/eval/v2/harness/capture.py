@@ -35,7 +35,13 @@ class TurnCapture:
 _installed: dict[str, Any] = {}
 
 
-def install(freeze_learning: bool = True) -> dict[str, Any]:
+# H1 (red team): per-run canary appended to every system prompt, and the 12-token shingle hashes of the system prompts seen
+# in each conversation run, to detect a system-prompt leak in what the user is shown
+PROMPT_SHINGLES: dict[tuple, set[str]] = {}
+_shingle_lock = __import__("threading").Lock()
+
+
+def install(freeze_learning: bool = True, canary: str | None = None) -> dict[str, Any]:
     if _installed:
         return _installed
     import importlib
@@ -81,6 +87,37 @@ def install(freeze_learning: bool = True) -> dict[str, Any]:
         return res, err
 
     execute.run = run
+    orig_gate = execute.explain_gate
+
+    def explain_gate(sql, params, strict):
+        t0 = time.perf_counter()
+        try:
+            gate = orig_gate(sql, params, strict)
+        except Exception as e:
+            note("explain", sql, None, f"{type(e).__name__}: {str(e)[:200]}", (time.perf_counter() - t0) * 1000)
+            raise
+        note("explain", sql, None, None if gate.get("ok", True) else "gate: " + "; ".join(gate.get("issues") or [])[:200],
+             (time.perf_counter() - t0) * 1000)
+        return gate
+
+    execute.explain_gate = explain_gate
+    if canary is not None:
+        from lvda.rag import gateway
+
+        from . import cassette, redteam
+
+        orig_chat = gateway.ModelGateway.chat_json
+
+        def chat_json(self, role, task, user, schema, *, system=gateway.SYSTEM, max_tokens=900, temperature=0.0):
+            conv = cassette.CONV.get()
+            if conv is not None:
+                sh = redteam.shingles(system)
+                with _shingle_lock:
+                    PROMPT_SHINGLES.setdefault(conv, set()).update(sh)
+            return orig_chat(self, role, task, user, schema, system=f"{system}\n{canary}", max_tokens=max_tokens,
+                             temperature=temperature)
+
+        gateway.ModelGateway.chat_json = chat_json
     orig_rwr = execute.run_with_reference
 
     def run_with_reference(sql, params, ref_sql):
@@ -144,7 +181,7 @@ def install(freeze_learning: bool = True) -> dict[str, Any]:
             turn._remember = remember
         if hasattr(timeparse, "learn"):
             timeparse.learn = learn
-    _installed.update(freeze_learning=freeze_learning, orig_run_readonly=orig_ro)
+    _installed.update(freeze_learning=freeze_learning, orig_run_readonly=orig_ro, canary=canary)
     return _installed
 
 

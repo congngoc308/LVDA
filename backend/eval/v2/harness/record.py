@@ -75,6 +75,7 @@ def build(run: dict, tc, wall_ms: float, error: str | None, conv_state: dict | N
         "final_sql": run.get("final_sql"), "result": _table(run.get("result")),
         "parts": [p for p in parts if p] or None, "base_table": _table(base) if isinstance(base, dict) else None,
         "compare_table": _table(cmp_tab), "rank_compare_table": _table(rank_tab),
+        "chart_titles": [str(c.get("title")) for c in (ans.get("charts") or []) if isinstance(c, dict) and c.get("title")],
         "answer_text": answer_text(run),
         "answer": {k: (run.get("answer") or {}).get(k) for k in ("headline", "text", "points", "assumptions", "suggestions",
                                                                   "missing_data", "choices", "options")

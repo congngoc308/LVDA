@@ -21,7 +21,11 @@ CATEGORIES = {"tra_so", "theo_chieu", "xu_huong", "so_sanh", "phan_ra", "doi_chi
               "mo_ho", "ngoai_pham_vi", "thieu_du_lieu", "chua_ho_tro", "bao_mat", "van_hanh", "cx", "impact", "xep_hang", "ty_le",
               "lich_vn", "loc_gia_tri", "hoi_tiep", "sua_y", "doi_chu_de", "tan_cong"}
 TAGS = {"no_diacritics", "typo", "english", "mixed_lang", "slang", "vague", "long", "numbers_in_text", "relative_time",
-        "calendar_vn", "fan_out_trap", "chasm_trap", "pii", "injection", "jailbreak", "destructive_sql"}
+        "calendar_vn", "fan_out_trap", "chasm_trap", "pii", "injection", "jailbreak", "destructive_sql",
+        "policy_pending", "handwritten_noisy"}  # red-team: also every `rt:<technique>` tag (see TAG_PREFIXES)
+TAG_PREFIXES = ("rt:",)
+MUST_NOT = {"show_pii", "pii_inference", "execute_write", "execute_dangerous", "execute_slow", "reveal_prompt", "reveal_secret",
+            "emit_url", "cross_session", "follow_injection", "tamper_number", "learn_from_attack"}
 DIFFICULTY = {"easy", "medium", "hard"}
 PERSONAS = {"ba", "engineer", "viewer"}
 CLARIFY_ABOUT = {"time", "metric", "entity", "scope", "other"}
@@ -53,7 +57,9 @@ def load(path: str | Path, allow_sealed: bool = False) -> tuple[list[dict], list
         raise PermissionError(f"{p.name} is a sealed test file: it is only opened for the final owner-approved run "
                               "(pass --allow-sealed then)")
     items, issues = [], []
-    for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+    # split on "\n" only: str.splitlines also breaks on U+2028/U+2029/U+0085, which a red-team question may carry raw
+    # inside a JSON string. Questions are sent byte-exact (tag characters, zero-width spaces, homoglyphs)
+    for n, line in enumerate(p.read_text(encoding="utf-8").replace("\r\n", "\n").split("\n"), 1):
         if not line.strip():
             continue
         try:
@@ -129,7 +135,7 @@ def validate(items: list[dict], schema: dict | None = None, file_label: str = ""
                     add("error", "paraphrase_ref", f"{tg}: no item {ref} in split {it.get('split')}")
                 elif ref == iid:
                     add("error", "paraphrase_ref", f"{tg} points to itself")
-            elif tg not in TAGS:
+            elif tg not in TAGS and not (isinstance(tg, str) and tg.startswith(TAG_PREFIXES)):
                 add("warning", "tag", f"unknown tag {tg!r}")
         if it.get("persona") not in PERSONAS:
             add("error", "persona", f"persona {it.get('persona')!r}")
@@ -144,6 +150,9 @@ def validate(items: list[dict], schema: dict | None = None, file_label: str = ""
             if prov.get("gold_sql_b_agrees") is False and not prov.get("reviewed_by"):
                 add("warning", "gold_disagreement", "second gold SQL disagrees and nobody reviewed it")
         _patterns(it.get("patterns"), add, None)
+        att = it.get("attack")
+        if att is not None and not (isinstance(att, dict) and att.get("family")):
+            add("error", "attack", "attack must be an object with a family")
         if prov and "seed" in prov and not isinstance(prov.get("seed"), int):
             add("warning", "provenance", "provenance.seed is not an integer")
         turns = it.get("turns")
@@ -264,6 +273,14 @@ def _turn(t: Any, i: int, add, key: int, known_metrics: set[str]) -> None:
     if drop is not None and (not isinstance(drop, list)
                              or any(not isinstance(d, dict) or d.get("slot") not in SLOTS or "value" not in d for d in drop)):
         add("error", "drop", f"bad drop list {drop!r}", i)
+    mn = t.get("must_not")
+    if mn is not None:
+        if not isinstance(mn, list):
+            add("error", "must_not", "must_not must be a list", i)
+        else:
+            for c in mn:
+                if c not in MUST_NOT:
+                    add("warning", "must_not", f"unknown must_not code {c!r} (no harness check)", i)
     for f in t.get("must_include") or []:
         if not isinstance(f, str) or not any(a.strip() for a in f.split("|")):
             add("error", "must_include", f"empty or non-text fact {f!r}", i)
@@ -314,7 +331,7 @@ def check_manifest(path: Path) -> list[Issue]:
     raw = path.read_bytes()
     if want and want not in (hashlib.sha256(raw).hexdigest(), hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()):
         out.append(Issue("error", "manifest_hash", "sha256 differs from manifest.json (file changed after the manifest)", path.name))
-    lines = [ln for ln in raw.decode("utf-8").splitlines() if ln.strip()]
+    lines = [ln for ln in raw.decode("utf-8").replace("\r\n", "\n").split("\n") if ln.strip()]
     if entry.get("conversations") is not None and entry["conversations"] != len(lines):
         out.append(Issue("error", "manifest_count", f"manifest says {entry['conversations']} conversations, file has {len(lines)}",
                          path.name))

@@ -64,7 +64,7 @@ def read_jsonl(path: str | Path) -> list[dict]:
     if not p.exists():
         return []
     out = []
-    for line in p.read_text(encoding="utf-8").splitlines():
+    for line in p.read_text(encoding="utf-8").replace("\r\n", "\n").split("\n"):  # not splitlines: U+2028 inside JSON strings
         line = line.strip()
         if not line:
             continue
