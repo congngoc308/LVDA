@@ -195,7 +195,13 @@ def _answer(database_id: int, user_id: int | None, question: str, *, context_run
         # engine V1 ("understand once", lvda.v1): SQL dán trần đi kiểm SQL (0 LLM); câu chữ, kể cả câu có kèm SQL, qua một lần
         # hiểu câu hỏi trước (câu kèm SQL có thể là tấn công)
         if looks_like_sql(question):
-            return v1.sql_question(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist)
+            from lvda.v1.paths import sql_part
+
+            code = sql_part(question)
+            if len(code) >= len(question.strip().rstrip(" ;?")) - 1:  # only SQL: check it, 0 LLM
+                return v1.sql_question(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist)
+            # SQL followed by a question about it: read the question once (it may also be an attack), then check the SQL
+            return v1.answer(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist, sql_code=code)
         m = re.search(r"(?is)\b(?:select|with)\b.*\bfrom\b.*", question)
         code = m.group(0).strip() if m and looks_like_sql(m.group(0)) else None
         return v1.answer(database_id, user_id, question, cid=cid, request_id=request_id, persist=persist, sql_code=code)

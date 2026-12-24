@@ -547,13 +547,39 @@ def clarify(database_id: int, c: dict[str, Any]) -> tuple[dict[str, Any], dict[s
     return out, pending
 
 
-def sql_check(ctx: dict[str, Any], sql: str) -> dict[str, Any]:
-    """SQL check mode (the user pasted SQL): the existing verifier, then execution only when the PII policy allows it."""
+def sql_part(text: str) -> str:
+    """The SQL statement inside a text that starts with one ("SELECT … có đúng không"): the longest prefix of whole words
+    that parses as one statement (reads code, not meaning)."""
+    import sqlglot
+
+    words = text.strip().split()
+    quote = False
+    for i, w in enumerate(words):  # SQL outside string literals is ASCII: the first non-ASCII word ends the statement
+        if w.count("'") % 2:
+            quote = not quote
+        if not quote and any(ord(ch) > 127 for ch in w):
+            words = words[:i]
+            break
+    for n in range(len(words), 0, -1):
+        cand = " ".join(words[:n]).rstrip(" ;?")
+        try:
+            tree = sqlglot.parse_one(cand, read="postgres")
+        except Exception:  # noqa: BLE001
+            continue
+        if tree is not None and tree.find(sqlglot.exp.Table) is not None:
+            return cand
+    return text.strip()
+
+
+def sql_check(ctx: dict[str, Any], sql: str, metric_id: str | None = None) -> dict[str, Any]:
+    """SQL check mode (the user pasted SQL): the existing verifier (against the metric the question names, when the
+    understanding read one), then execution only when the PII policy allows it."""
     from lvda.agent import pipeline
     from lvda.v1 import guard
 
     t0 = time.perf_counter()
-    run = pipeline.check_sql(ctx["database_id"], sql, execute=False)
+    sql = sql_part(sql)
+    run = pipeline.check_sql(ctx["database_id"], sql, metric_id=metric_id, execute=False)
     pii = guard.projected(ctx["database_id"], sql) if ctx["role"] != "engineer" else []
     v = (run.get("attempts") or [{}])[0].get("verification") or {}
     if run.get("status") == "checked" and v.get("executable") and not pii:

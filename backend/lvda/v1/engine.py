@@ -197,7 +197,8 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
     out: dict[str, Any] | None = None
     if sql_code and dec.path != "block":
         with obs.span("v1:sql_check", "step"):
-            run = paths.sql_check(ctx, sql_code)
+            mids = [m for m in u.metrics if m in view.metric_ids]
+            run = paths.sql_check(ctx, sql_code, mids[0] if len(mids) == 1 else None)
         run.update(question=question, conversation_id=cid)
         return _finish_sql(database_id, user_id, run, persist, st, v_before, u, rd, dec, t_all)
     reading = _reading(u, dec.frame)
