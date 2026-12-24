@@ -204,6 +204,7 @@ def adhoc(ctx: dict[str, Any], frame: dict[str, Any], question: str, reading: di
 
     q = frame.get("standalone") or question
     norm, qa = m0.normalize(q)
+    hints = _frame_hints(frame, metric_def)
     ps = frame.get("periods") or []
     main = ps[-1] if len(ps) == 2 else clock.union(ps)
     tc: dict[str, Any] = {"main": _plain_span(main), "compare": _plain_span(ps[0]) if len(ps) == 2 else None,
@@ -228,7 +229,8 @@ def adhoc(ctx: dict[str, Any], frame: dict[str, Any], question: str, reading: di
     if pre_rows is None:
         qvec = onnx_models.embed_one(q)
     st: dict[str, Any] = {
-        "ctx": ctx, "question_raw": question, "question_norm": norm, "question_ascii": qa, "rewritten_question": q,
+        "ctx": ctx, "question_raw": question, "question_norm": norm, "question_ascii": qa,
+        "rewritten_question": q + (f"\nCách hiểu đã xác định: {hints}." if hints else ""),
         "canonical": "", "turn_memory": {}, "followup": {"mode": "v1" if ctx.get("basis") else "none"}, "flags": [],
         "time_ctx": tc, "clarify_time": None, "concept": None, "lexicon_hits": [], "value_mentions": mentions, "qvec": qvec,
         "reading": reading, "turn": {"label": "data"}, "intent": {"intent": "adhoc"},
@@ -312,6 +314,35 @@ def adhoc(ctx: dict[str, Any], frame: dict[str, Any], question: str, reading: di
         node("held", G.n_held)
         break
     return _adhoc_out(st)
+
+
+def _frame_hints(frame: dict[str, Any], metric_def: dict[str, Any] | None) -> str:
+    """The resolved frame in words for the SQL step (grouping, filters, ranking, threshold, share): structured fields the
+    understanding and the resolver settled, so generation does not re-guess them from the sentence."""
+    from lvda.v1.compose import dim_label
+
+    parts = []
+    dim = frame.get("dim")
+    if isinstance(dim, str) and dim.startswith("col:"):
+        parts.append(f"nhóm theo cột {dim[4:]}, mỗi giá trị của cột một dòng (không chia khoảng)")
+    elif dim:
+        parts.append(f"nhóm theo {dim_label(dim)}")
+    for f in frame.get("filters") or []:
+        vals = ", ".join(map(str, f.get("vals") or []))
+        parts.append(f"lọc {f['col']} {f.get('op') or '='} {vals}")
+    if frame.get("limit"):
+        parts.append(f"sắp {'tăng' if frame.get('sort') == 'asc' else 'giảm'} dần theo số đo, lấy {frame['limit']} dòng"
+                     + (f" sau khi bỏ {frame['offset']} dòng đầu" if frame.get("offset") else ""))
+    if frame.get("threshold"):
+        t = frame["threshold"]
+        parts.append(f"chỉ giữ nhóm có số đo {t.get('op')} {t.get('value'):g}{'%' if t.get('pct') else ''}")
+    if frame.get("shape") == "share":
+        parts.append("trả tỉ trọng (phần trăm) trên tổng")
+    if len(frame.get("periods") or []) > 1:
+        parts.append("so các kỳ: " + "; ".join(p["label"] for p in frame["periods"]) + " (mỗi kỳ một dòng)")
+    if metric_def:
+        parts.append(f"số đo gần với chỉ số {metric_def['name_vi']}")
+    return "; ".join(parts)
 
 
 def _plain_span(sp: dict[str, Any] | None) -> dict[str, Any] | None:
