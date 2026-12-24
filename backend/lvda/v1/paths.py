@@ -51,7 +51,7 @@ def metric(ctx: dict[str, Any], frame: dict[str, Any]) -> dict[str, Any]:
             "answer": {"text": " ".join(p["answer"]["text"] for p in parts if p.get("answer")), "headline": None,
                        "points": [pt for p in parts for pt in (p["answer"].get("points") or [])][:12],
                        "assumptions": list(dict.fromkeys(a for p in parts for a in p["answer"].get("assumptions") or []))},
-            "result": merged or first.get("result"), "sql": ";\n\n".join(p["sql"] for p in parts if p.get("sql")),
+            "result": merged or (ok or [first])[0].get("result"), "sql": ";\n\n".join(p["sql"] for p in parts if p.get("sql")),
             "attempts": [a for p in parts for a in p["attempts"]], "steps": [s for p in parts for s in p["steps"]],
             "verdict": _worst([p.get("verdict") for p in parts]), "metric": ms[0], "metric_ids": [m["id"] for m in ms],
             "part_results": [{"question": m["name_vi"], "result": p.get("result")} for m, p in zip(ms, parts, strict=False)]}

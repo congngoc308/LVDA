@@ -309,3 +309,15 @@ def test_compare_of_nested_periods_is_not_compiled_into_one_row(outer):
     assert not ok and why
     y17 = clock.resolve({"kind": "absolute", "year": 2017}, DB)["period"]
     assert C.supports({"periods": [y17, big]}, m)[0]  # periods side by side still compile
+
+
+def test_several_metrics_with_the_first_failing_answer_with_the_table_that_ran(monkeypatch):
+    from lvda.v1 import paths
+
+    ok_part = {"status": "answered", "answer": {"text": "Số đơn: 10.", "headline": "10"}, "result": {"columns": ["order_count"], "rows": [[10]]},
+               "sql": "SELECT 1", "attempts": [], "steps": [], "verdict": "green"}
+    bad_part = {"status": "error", "answer": {"text": "Lỗi khi chạy SQL", "headline": None}, "sql": "SELECT 2", "attempts": [], "steps": [],
+                "verdict": "red"}
+    monkeypatch.setattr(paths, "_one_metric", lambda ctx, frame, m: bad_part if m["id"] == "gmv" else ok_part)
+    out = paths.metric({"database_id": DB}, {"metrics": ["gmv", "order_count"], "periods": []})
+    assert out["status"] == "answered" and out["result"] == ok_part["result"]
