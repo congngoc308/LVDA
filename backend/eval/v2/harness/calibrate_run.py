@@ -183,7 +183,9 @@ def planted(rd: Path, n: int, workers: int, model: str) -> dict[str, Any]:
                "detection_rate": (sum(all_v) / len(all_v)) if all_v else None, "by_type": by_type,
                "false_alarm_on_correct": (sum(1 for s in origs if s <= 3) / len(origs)) if origs else None,
                "mean_score_correct": stats.mean(origs), "api_calls": judge.calls, "cache_hits": judge.cached, "errors": judge.errors[:5],
+               "cases": len(rows), "unjudged": sum(1 for r in rows if not r["judge"]), "judge_stopped": judge.exhausted,
                "at": now_iso(), "run": rd.name}
+    summary["complete"] = summary["unjudged"] == 0
     write_json(rd / "calibration_planted.json", {"summary": summary, "rows": rows})
     g = read_json(GLOBAL, {}) or {}
     g["planted"] = summary
@@ -298,10 +300,12 @@ def import_labels(rd: Path, csv_path: Path) -> dict[str, Any]:
     else:
         with csv_path.open(encoding="utf-8-sig") as f:
             rows = list(csv.DictReader(f))
-    pairs, second = [], []
+    pairs, second, unjudged = [], [], 0
     for r in rows:
         k = key.get((r.get("sheet_id") or "").strip())
         lab = (r.get("label") or "").strip()
+        if k and lab and k.get("judge_score") is None:
+            unjudged += 1
         if not k or not lab or k.get("judge_score") is None:
             continue
         h = int(float(lab))
@@ -320,7 +324,8 @@ def import_labels(rd: Path, csv_path: Path) -> dict[str, Any]:
              "by_kind": {k: stats.mean([float(abs(h - j) <= 1) for h, j, kk in pairs if kk.startswith(k)])
                          for k in ("original_right", "original_wrong", "planted")},
              "pass": len(pairs) >= N_MIN and ((rho or 0) >= RHO_MIN or (kb or 0) >= KAPPA_MIN or (kq or 0) >= KAPPA_MIN),
-             "thresholds": {"n": N_MIN, "spearman": RHO_MIN, "kappa": KAPPA_MIN}, "at": now_iso(), "run": rd.name}
+             "thresholds": {"n": N_MIN, "spearman": RHO_MIN, "kappa": KAPPA_MIN}, "labelled": sum(1 for r in rows if (r.get("label") or "").strip()),
+             "unjudged": unjudged, "complete": unjudged == 0, "at": now_iso(), "run": rd.name}
     write_json(rd / "calibration_human.json", human)
     g = read_json(GLOBAL, {}) or {}
     g["human"] = human
@@ -331,12 +336,14 @@ def import_labels(rd: Path, csv_path: Path) -> dict[str, Any]:
 
 def _decide(g: dict) -> None:
     pl, hu = g.get("planted") or {}, g.get("human") or {}
-    planted_ok = (pl.get("detection_rate") or 0) >= PLANTED_MIN
+    planted_ok = (pl.get("detection_rate") or 0) >= PLANTED_MIN and pl.get("complete", True)
     g["pass"] = bool(hu.get("pass")) and planted_ok
     g["summary"] = {"model": pl.get("model") or JUDGE_MODEL, "planted_detection": pl.get("detection_rate"), "planted_ok": planted_ok,
                     "human_n": hu.get("n"), "spearman": hu.get("spearman"), "kappa_pass_fail": hu.get("kappa_pass_fail"),
                     "kappa_quadratic": hu.get("kappa_quadratic"), "human_ok": bool(hu.get("pass")),
-                    "verdict": "PASS" if g["pass"] else ("pending human labels" if not hu else "FAIL")}
+                    "verdict": "PASS" if g["pass"] else ("pending human labels" if not hu else
+                                                         "incomplete (judge quota)" if not (pl.get("complete", True) and hu.get("complete", True))
+                                                         else "FAIL")}
 
 
 def render(g: dict) -> str:
@@ -353,11 +360,16 @@ def render(g: dict) -> str:
         fa = pl.get("false_alarm_on_correct")
         L += ["", f"Overall detection {'n/a' if dr is None else f'{dr * 100:.0f}%'} (bar {PLANTED_MIN * 100:.0f}%); false alarm on "
                   f"uncorrupted correct answers {'n/a' if fa is None else f'{fa * 100:.0f}%'}.", ""]
+        if not pl.get("complete", True):
+            L += [f"Incomplete: {pl['unjudged']} of {pl['cases']} cases have no verdict (judge quota); rerun the same command to "
+                  "finish from the cache.", ""]
     if hu:
         L += [f"## Agreement with human labels (n = {hu['n']})", "",
               f"Spearman ρ = {_f(hu['spearman'])}, Cohen's κ (pass/fail at 4) = {_f(hu['kappa_pass_fail'])}, quadratic-weighted κ = "
               f"{_f(hu['kappa_quadratic'])}; pass/fail agreement {_f(hu['agreement_pass_fail'])}. Bar: n ≥ {N_MIN} and ρ ≥ {RHO_MIN} or "
               f"κ ≥ {KAPPA_MIN}: {'met' if hu['pass'] else 'not met'}."]
+        if hu.get("unjudged"):
+            L += ["", f"Incomplete: {hu['unjudged']} labelled items have no judge verdict yet (judge quota); rerun the import."]
     else:
         L += ["## Agreement with human labels", "", "Not imported yet: `python -m eval.v2.calibrate export <run>`, label the sheet, "
               "then `python -m eval.v2.calibrate import <run> labelling_sheet.csv`."]

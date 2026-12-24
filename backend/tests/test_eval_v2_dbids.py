@@ -70,3 +70,22 @@ def test_validator_uses_the_allowlist():
     assert "db_forbidden" in codes(43, {1, 2, 43})  # an allowlist can never let 42/43 in
     assert "db_forbidden" in codes(42)
     assert "db_id" in codes("1", {1, 2}) and "db_id" in codes(None, {1, 2}) and "db_id" in codes(True, {1, 2})
+
+
+def test_judge_stops_after_consecutive_failures(tmp_path, monkeypatch):
+    from eval.v2.harness import judge_core
+    from lvda.rag import gateway
+
+    class Down:
+        n = 0
+
+        def chat_json(self, *a, **k):
+            Down.n += 1
+            raise RuntimeError("429 quota exceeded")
+
+    monkeypatch.setattr(judge_core, "BACKOFF_S", (0, 0))
+    monkeypatch.setattr(gateway, "get_gateway", lambda: Down())
+    j = judge_core.Judge(cache=tmp_path / "c.jsonl", max_failures=2)
+    for i in range(5):
+        assert j.pointwise(f"q{i}", "a", None, [], None, "(first turn)", "answer") is None
+    assert j.exhausted and Down.n == 4 and j.skipped == 3 and len(j.errors) == 2
