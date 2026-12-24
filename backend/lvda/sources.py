@@ -1326,7 +1326,7 @@ def _domains_by_prefix(schema: str, names: list[str], infos: dict[str, TableInfo
             label = prefix
             for t in ts:
                 c = (infos.get(t).comment if infos.get(t) else None) or ""
-                if c.startswith("[") and "]" in c:
+                if c.startswith("[") and "]" in c and c.index("]") <= 41:  # a short group label, not a sentence
                     label = c[1:c.index("]")]
                     break
             out[prefix] = {"label": label, "tables": [f"{schema}.{t}" for t in ts]}
@@ -1381,8 +1381,10 @@ def _refresh_catalog(database_id: int, schema: str, names: list[str], infos: dic
     if rows:
         with db.app_conn() as conn:
             with conn.cursor() as cur:
+                # COMMENT ON text is external input (it can carry instructions for a model): it lands as a draft and is used
+                # as a fact only after an engineer approves it (tab Dữ liệu, POST …/descriptions/approve)
                 cur.executemany("""INSERT INTO app.column_descriptions (database_id, column_name, description, status, source)
-                                   VALUES (%s, %s, %s, 'approved', 'source') ON CONFLICT (database_id, column_name) DO NOTHING""", rows)
+                                   VALUES (%s, %s, %s, 'draft', 'source') ON CONFLICT (database_id, column_name) DO NOTHING""", rows)
             conn.commit()
     rebuild_catalog(database_id)
     explorer.invalidate(database_id)

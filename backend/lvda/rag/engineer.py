@@ -163,7 +163,10 @@ def _desc(database_id: int) -> dict[str, dict[str, Any]]:
 
 
 def _d(desc: dict[str, dict[str, Any]], key: str) -> str:
-    s = ((desc.get(key) or {}).get("description") or "").strip()
+    d = desc.get(key) or {}
+    if d.get("source") == "source" and not d.get("updated_by_name"):
+        return ""  # copied from a source's COMMENT ON (external input): a fact only once an engineer approved or edited it
+    s = (d.get("description") or "").strip()
     return re.split(r"(?<=[.!?])\s", s, maxsplit=1)[0].rstrip(".") if s else ""
 
 
