@@ -76,16 +76,23 @@ def answer(metric: dict[str, Any], frame: dict[str, Any], result: dict[str, Any]
         gi = cols.index(grain_key)
         other = [j for j in range(len(cols)) if j not in (gi, mi)]
         g = grain_key if grain_key in TIME_LABEL else None
+        # the group key is the start date of each period: name it by its own label (quý 2/2018, Tết 2018), not as a month
+        by_start = {str(p.get("start"))[:10]: p["label"] for p in periods if p.get("label")}
+
+        def plab(v: Any) -> str:
+            return by_start.get(str(v)[:10]) or key_label(v, g)
+
         if not other:
             seq = sorted(rows, key=lambda r: str(r[gi]))
-            parts = [f"{key_label(r[gi], g)}: {fv(r[mi])}" for r in seq]
+            parts = [f"{plab(r[gi])}: {fv(r[mi])}" for r in seq]
             text = f"{name}: " + "; ".join(parts) + "."
             if len(seq) == 2 and seq[0][mi] is not None and seq[1][mi] is not None:
                 a, b = float(seq[0][mi]), float(seq[1][mi])
                 d = b - a
                 word = "tăng" if d >= 0 else "giảm"
                 pc = _pct(b, a)
-                text += f" {key_label(seq[1][gi], g).capitalize()} so với {key_label(seq[0][gi], g)}: {word} {fv(abs(d))}" + (f" ({pc})" if pc else "") + "."
+                later = plab(seq[1][gi])
+                text += f" {later[:1].upper() + later[1:]} so với {plab(seq[0][gi])}: {word} {fv(abs(d))}" + (f" ({pc})" if pc else "") + "."
                 numbers += [fv(abs(d)).split(" ")[0].rstrip("%"), (pc or "").strip("+−%")]
             return {"text": text, "headline": fv(seq[-1][mi]), "columns": columns, "numbers": numbers}
         oi = other[0]
@@ -95,7 +102,7 @@ def answer(metric: dict[str, Any], frame: dict[str, Any], result: dict[str, Any]
         parts = []
         for k, rs in groups.items():
             rs = sorted(rs, key=lambda r: str(r[gi]))
-            parts.append(f"{_label(k)}: " + ", ".join(f"{key_label(r[gi], g)} {fv(r[mi])}" for r in rs))
+            parts.append(f"{_label(k)}: " + ", ".join(f"{plab(r[gi])} {fv(r[mi])}" for r in rs))
         return {"text": f"{name} theo {dim_label(cols[oi])}: " + "; ".join(parts) + ".", "headline": None, "columns": columns}
     if not dim:
         out = compose(metric, {"time": periods[0] if len(periods) == 1 else None, "dimension": None}, result)

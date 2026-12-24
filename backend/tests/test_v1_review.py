@@ -337,3 +337,17 @@ def test_excluding_a_value_of_another_table_excludes_the_order(op):
     want = db.run_readonly("SELECT COUNT(DISTINCT o.order_id) FROM mart.fct_orders o WHERE o.order_status NOT IN ('canceled', 'unavailable') "
                            "AND NOT EXISTS (SELECT 1 FROM mart.fct_payments x WHERE x.order_id = o.order_id AND x.payment_type = 'voucher')")
     assert got == want["rows"][0][0]
+
+
+def test_comparison_of_periods_of_different_grains_names_each_period():
+    """"tháng 3/2018 so với quý 2/2018": the group key is the start date of each period, which was printed as a month
+    ("tháng 4/2018" for the quarter, "tháng 2/2018" for Tết)."""
+    from lvda.metrics import list_metrics
+    from lvda.v1 import clock, compose
+
+    m = {x["id"]: x for x in list_metrics(DB)}["gmv"]
+    mar = clock.resolve({"kind": "absolute", "year": 2018, "month": 3}, DB)["period"]
+    q2 = clock.resolve({"kind": "absolute", "year": 2018, "quarter": 2}, DB)["period"]
+    res = {"columns": ["period", "gmv"], "rows": [[mar["start"], 100.0], [q2["start"], 300.0]]}
+    text = compose.answer(m, {"periods": [mar, q2], "_grain_key": "period"}, res)["text"]
+    assert q2["label"] in text and mar["label"] in text and "tháng 4/2018" not in text
