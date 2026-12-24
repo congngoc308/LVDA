@@ -233,6 +233,11 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
                 all_time = True
             elif r.get("period"):
                 ps.append(r["period"])
+        if u.relation == "compare" and len(ps) == 1 and following and len(base.get("periods") or []) == 1 \
+                and (ps[0]["start"], ps[0]["end"]) != (base["periods"][0]["start"], base["periods"][0]["end"]):
+            # "so với quý 1" on a turn about quý 2: a comparison keeps the target's period next to the new one
+            ps = sorted([base["periods"][0], ps[0]], key=lambda p: p["start"])
+            ev["inherited"].append("period")
         frame["periods"], frame["all_time"] = clock.dedup(ps), all_time and not ps
         if following:
             ev["overridden"].append("period")

@@ -248,3 +248,20 @@ def test_sql_part_cuts_the_statement_out_of_text():
 def test_column_dimension_goes_ad_hoc(view):
     d = resolve.decide(U(metrics=["order_count"], dim="mart.fct_orders.order_status"), S.empty(), view, DB, "viewer")
     assert d.path == "adhoc" and d.frame["dim"] == "col:mart.fct_orders.order_status"
+
+
+def test_compare_keeps_the_target_period_next_to_the_new_one(view):
+    st = S.empty()
+    q2 = clock.resolve({"kind": "absolute", "year": 2018, "quarter": 2}, DB)["period"]
+    _frame(st, periods=[q2])
+    d = resolve.decide(U(relation="compare", target=1, metrics=["gmv"], periods=[{"kind": "absolute", "year": 2018, "quarter": 1}]),
+                       st, view, DB, "viewer")
+    assert [p["start"] for p in d.frame["periods"]] == ["2018-01-01", "2018-04-01"]
+
+
+def test_follow_up_month_takes_the_year_of_the_target(view):
+    st = S.empty()
+    _frame(st, periods=[clock.resolve({"kind": "absolute", "year": 2018, "month": 3}, DB)["period"]])
+    d = resolve.decide(U(relation="refine", target=1, metrics=["gmv"], periods=[{"kind": "absolute", "month": 4}]), st, view, DB,
+                       "viewer")
+    assert d.path == "metric" and d.frame["periods"][0]["start"] == "2018-04-01"

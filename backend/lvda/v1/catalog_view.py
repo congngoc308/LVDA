@@ -23,7 +23,7 @@ TIME_DIMS = ("day", "week", "month", "quarter", "year")
 # dimensions the metric compiler can group by on the sample warehouse (lvda.agent.metric_sql.DIM_EXPR + time grains);
 # customer_city is grouped by o.customer_city in lvda.v1.compile
 METRIC_DIMS = {
-    "customer_state": ("Bang của khách", "mart.fct_orders.customer_state"),
+    "customer_state": ("Bang của khách (mặc định khi chỉ nói bang hay khu vực)", "mart.fct_orders.customer_state"),
     "customer_city": ("Thành phố của khách", "mart.fct_orders.customer_city"),
     "seller_state": ("Bang của người bán", "mart.dim_sellers.state"),
     "category": ("Danh mục sản phẩm", "mart.fct_order_items.category"),

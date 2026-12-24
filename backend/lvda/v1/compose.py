@@ -42,7 +42,7 @@ def dim_label(dim: str | None) -> str:
     if dim in TIME_LABEL:
         return TIME_LABEL[dim].lower()
     if dim in METRIC_DIMS:
-        return METRIC_DIMS[dim][0].lower()
+        return METRIC_DIMS[dim][0].split(" (", 1)[0].lower()
     return str(dim)
 
 
