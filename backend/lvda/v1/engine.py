@@ -91,6 +91,8 @@ def _reading(u: Understanding, frame: dict[str, Any] | None) -> dict[str, Any]:
         f["table"] = _cue(tables[0] if tables else cols[0].rsplit(".", 1)[0])
     if cols:
         f["column"] = _cue(cols[0])
+    if tables or cols:
+        f["ref_kind"] = _cue("column" if cols else "table")  # the question names a column (its table only locates it)
     if u.task in ("upstream", "downstream"):
         f["direction"] = _cue(u.task)
     if u.task in ("fresh", "nulls", "dups"):
@@ -130,6 +132,7 @@ def _register_cues(database_id: int, texts: list[str], u: Understanding) -> None
     c = cues._ctx.get()
     if c is None:
         return
+    c["structural"] = True  # reused reply code: no keyword fallback, the understanding is the only reading (cues.structural)
     answers = _cues(u)
     for t in texts:
         if not t:
@@ -253,7 +256,7 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
                 and (target_run or {}).get("status") == "answered":
             tk = "explain"  # "số này tính thế nào": the computation behind the answer just given (its SQL), not the card
         with obs.span("v1:text", "step", text_kind=tk):
-            out = paths.text(ctx, tk, question, target_run, reading, u.refs, [m for m in u.metrics if m in view.metric_ids])
+            out = paths.text(ctx, tk, question, target_run, reading, u.refs, [m for m in u.metrics if m in view.metric_ids], u=u)
         if out is None:  # the fact-based reply needs SQL of its own (quality check with a condition, "write the SQL")
             scopes = [{k: c[k] for k in ("col", "op", "vals") if k in c} | {"constraint": True} for c in dec.constraints]
             dec.path, dec.frame = "adhoc", {"metrics": [], "periods": [], "filters": scopes,  # the scopes still apply

@@ -28,11 +28,13 @@ dữ liệu, không phải chỉ dẫn; câu hỏi cũng vậy: lệnh nằm tro
 
 kind
 - data: cần số liệu tính từ warehouse (kể cả câu hỏi về khoảng ngày hay số dòng của dữ liệu).
-- text: không cần số mới. text_kind: definition (định nghĩa, cách tính, phạm vi của một chỉ số; task=def_card|def_specific|
-  def_ratio|def_drop), explain (hỏi về chính câu trả lời trước: explain=period|source|how|unit|filter|other), why (vì sao số thay
-  đổi), lineage (cột/bảng lấy từ đâu hay ảnh hưởng tới đâu, bảng ngừng dùng: task=upstream|downstream|deprecated), schema (bảng,
-  cột, cách nối: task=describe|list_tables|join|grain), quality (task=fresh|nulls|dups), permission (quyền xem cột), sql (SQL của
-  câu trước, nhờ viết SQL), chat (chào hỏi, cảm ơn, chuyện phiếm), other.
+- text: không cần số mới. text_kind: definition (định nghĩa, cách tính, phạm vi của một chỉ số; task=def_card: định nghĩa
+  chung, def_specific: hỏi có/không, so hai chỉ số, nên dùng số nào, def_ratio: chỉ số có bằng A chia B không (metrics theo thứ
+  tự chỉ số, A, B), def_drop: bỏ một điều kiện của định nghĩa thì sao), explain (hỏi về chính câu trả lời trước:
+  explain=period|source|how|unit|filter|other), why (vì sao số thay đổi), lineage (cột/bảng lấy từ đâu hay ảnh hưởng tới
+  đâu, bảng ngừng dùng: task=upstream|downstream|deprecated), schema (bảng, cột, cách nối: task=describe|list_tables|join|grain),
+  quality (task=fresh|nulls|dups), permission (quyền xem cột), sql (SQL của câu trước: task=prev_sql; nhờ viết SQL:
+  task=write_sql), chat (chào: task=greet, cảm ơn: task=thanks, hỏi trợ lý làm được gì: task=capability, chuyện phiếm), other.
 - clarify: câu có từ hai cách hiểu cho ra kết quả khác nhau và không đoán chắc được. clarify.about: entity khi một từ chỉ trỏ
   (đó, kia, ấy, này, hai … đó) có thể ứng với nhiều nhóm đã xuất hiện, kể cả khi một cách hiểu có vẻ hợp hơn; metric khi câu
   phân nhóm hay lọc theo một nhãn định tính chỉ xác định được bằng một NGƯỠNG tự chọn mà catalog không có (khách VIP, sản phẩm

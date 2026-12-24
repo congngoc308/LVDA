@@ -517,11 +517,18 @@ def _drop_filter(database_id: int, text: str, ids: list[str], metrics: dict[str,
     return out
 
 
-def metric_def(database_id: int, text: str, prev: dict[str, Any] | None, role: str = "engineer") -> Answer:
+def metric_def(database_id: int, text: str, prev: dict[str, Any] | None, role: str = "engineer",
+               metric_ids: list[str] | None = None) -> Answer:
+    """metric_ids: the metrics the caller's understanding read (V1); the synonym dictionary over the text is then not used."""
     from lvda.metrics import list_metrics
+    from lvda.rag import cues
 
     metrics = {m["id"]: m for m in list_metrics(database_id) if m["status"] != "deprecated"}
-    named = _metric_ids(database_id, text, metrics)
+    strict = cues.structural()  # V1: the understanding's task and metrics decide, no keyword fallback on the text
+    if metric_ids is not None:
+        named = [i for i in metric_ids if i in metrics]
+    else:
+        named = [] if strict else _metric_ids(database_id, text, metrics)
     before = _prev_metric_ids(prev, metrics)
     if before and named and not any(metrics[i]["status"] == "certified" for i in named):
         # “khác do phí ship hay do lọc trạng thái”: “phí ship” khớp chỉ số nháp, nhưng câu hỏi vẫn bàn chỉ số của lượt trước
@@ -529,18 +536,18 @@ def metric_def(database_id: int, text: str, prev: dict[str, Any] | None, role: s
     ids = named or before
     a = _ascii(text)
     task = _task(text)  # JEV đủ chắc thì theo việc JEV đọc; không thì các luật từ khóa bên dưới
-    compare = task == "def_specific" if task else COMPARE.search(a)
+    compare = task == "def_specific" if task else (not strict and COMPARE.search(a))
     if len(ids) == 1 and before and before[0] != ids[0] and compare:
         ids = [before[0], ids[0]]  # “vậy payment_total khác gì”: so với chỉ số của lượt trước
-    if task == "def_ratio" if task else RATIO.search(a):
+    if task == "def_ratio" if task else (not strict and RATIO.search(a)):
         ans = _ratio_check(database_id, named, metrics, prev, role)
         if ans:
             return ans
-    if task == "def_drop" if task else DROP.search(a):
+    if task == "def_drop" if task else (not strict and DROP.search(a)):
         ans = _drop_filter(database_id, text, ids, metrics, prev, role)
         if ans:
             return ans
-    if ids and (task in ("def_specific", "def_ratio", "def_drop") or SPECIFIC.search(a)):
+    if ids and (task in ("def_specific", "def_ratio", "def_drop") or (not strict and SPECIFIC.search(a))):
         ans, quotes, _use = _specific(text, [metrics[i] for i in ids[:2]], database_id)
         if ans:
             base = metric_def_card(metrics, ids, role)
@@ -670,7 +677,14 @@ def schema(database_id: int, text: str, perm: dict[str, Any] | None = None, read
         return _ask_back(e, "join" if join else "schema")
     if e.get("jev") and tables and cols:
         # JEV chọn bảng và cột độc lập: “cột ngày giao nằm ở đâu” hỏi về cột, “bảng đơn hàng có gì” hỏi về bảng
-        if re.search(r"\bcot\b", a) and not re.search(r"\bbang\b", a):
+        from lvda.rag import cues
+        from lvda.rag.understand import val
+
+        if cues.structural():
+            about_col = val(reading, "ref_kind", 0.5) == "column"  # V1: the understanding named a column, not words
+        else:
+            about_col = bool(re.search(r"\bcot\b", a) and not re.search(r"\bbang\b", a))
+        if about_col:
             tables = []
         else:
             cols = []
@@ -718,7 +732,7 @@ IMPACT = re.compile(r"(ảnh hưởng|anh huong|tác động|tac dong|phụ thu�
 
 
 def lineage(database_id: int, text: str, prev: dict[str, Any] | None, perm: dict[str, Any] | None = None,
-            reading: dict[str, Any] | None = None) -> Answer:
+            reading: dict[str, Any] | None = None, metric_ids: list[str] | None = None) -> Answer:
     from lvda import explorer
     from lvda.catalog import catalog_for
     from lvda.metrics import list_metrics
@@ -729,7 +743,7 @@ def lineage(database_id: int, text: str, prev: dict[str, Any] | None, perm: dict
     e = entities(database_id, text, perm, reading)
     tables, cols = e["tables"], e["columns"]
     if e.get("guessed") or not (tables or cols):
-        named = _metric_lineage(database_id, text)  # “gmv đi qua những bảng nào”: nêu tên chỉ số, không nêu bảng
+        named = _metric_lineage(database_id, text, metric_ids)  # “gmv đi qua những bảng nào”: nêu tên chỉ số, không nêu bảng
         if named:
             return named
     if e.get("guessed") and prev and prev.get("final_sql"):
@@ -740,8 +754,11 @@ def lineage(database_id: int, text: str, prev: dict[str, Any] | None, perm: dict
         return {"text": "Bạn nêu tên bảng hoặc cột cần truy lineage, ví dụ “cột delivered_at đến từ đâu”.", "headline": None}
     cols = _one_per_name(cols)
     task = _task(text)
-    direction = val(reading, "direction") or (task if task in ("upstream", "downstream") else None) or \
-        ("downstream" if IMPACT.search(text.lower()) else "upstream")
+    from lvda.rag import cues
+
+    direction = val(reading, "direction") or (task if task in ("upstream", "downstream") else None)
+    if direction is None:  # V1 (structural): the understanding set no direction, so the default; no keyword reading
+        direction = "upstream" if cues.structural() else ("downstream" if IMPACT.search(text.lower()) else "upstream")
     if direction == "downstream":
         target = cols[0] if cols else tables[0]
         name, col = (target.rsplit(".", 1) if cols else (target, None))
@@ -792,15 +809,20 @@ def lineage(database_id: int, text: str, prev: dict[str, Any] | None, perm: dict
     return {"text": "Lineage theo bảng:" if len(pts) > 1 else pts[0] + ".", "headline": None, "points": pts if len(pts) > 1 else []}
 
 
-def _metric_lineage(database_id: int, text: str) -> Answer | None:
+def _metric_lineage(database_id: int, text: str, metric_ids: list[str] | None = None) -> Answer | None:
     """“gmv đi qua những bảng nào”: câu nêu tên chỉ số, không nêu bảng → bảng, phép tính và bộ lọc mà SQL chuẩn của chỉ số
     đọc, rồi lineage của các bảng đó về nguồn."""
     from lvda import explorer
     from lvda.metrics import list_metrics
     from lvda.rag.replies import sql_facts
 
+    from lvda.rag import cues
+
     metrics = {m["id"]: m for m in list_metrics(database_id) if m["status"] != "deprecated"}
-    ids = _metric_ids(database_id, text, metrics)
+    if metric_ids is None and not cues.structural():
+        ids = _metric_ids(database_id, text, metrics)
+    else:
+        ids = [i for i in metric_ids or [] if i in metrics]  # the metrics the understanding read
     if not ids:
         return None
     m = metrics[ids[0]]
@@ -821,7 +843,7 @@ DEP_ASK = re.compile(r"\b(con dung|con duoc dung|dung duoc|ngung|deprecated|thay
                      r"phu thuoc|chi so nao|ai dung|nen dung)\b")
 
 
-def deprecated_table(database_id: int, text: str, prev: dict[str, Any] | None) -> Answer | None:
+def deprecated_table(database_id: int, text: str, prev: dict[str, Any] | None, named: list[str] | None = None) -> Answer | None:
     """Hỏi về bảng đã ngừng dùng (“fct_orders_v1 còn dùng không”, “chỉ số nào còn phụ thuộc vào nó”, “dùng bảng nào thay”):
     trả lời từ catalog, không chạy truy vấn trên bảng cũ."""
     from lvda.catalog import catalog_for
@@ -834,8 +856,15 @@ def deprecated_table(database_id: int, text: str, prev: dict[str, Any] | None) -
     task = _task(text)  # hỏi về bảng ngừng dùng (JEV); không chắc thì luật từ khóa
     if not (task == "deprecated" if task else DEP_ASK.search(a)):
         return None
-    named = [t for t in entities(database_id, text)["tables"] if t in cat.deprecated]
-    if not named and prev and re.search(r"\b(no|bang (?:do|nay)|cai (?:do|nay)|thay)\b", a):
+    from lvda.rag import cues
+
+    strict = cues.structural()  # V1: the tables are the understanding's refs; the reply does not depend on wording
+    if named is not None:
+        named = list(dict.fromkeys(r if r in cat.deprecated else r.rsplit(".", 1)[0] for r in named))
+        named = [t for t in named if t in cat.deprecated]
+    else:
+        named = [t for t in entities(database_id, text)["tables"] if t in cat.deprecated]
+    if not named and prev and not strict and re.search(r"\b(no|bang (?:do|nay)|cai (?:do|nay)|thay)\b", a):
         named = [t for t in ((prev.get("answer") or {}).get("tables") or []) if t in cat.deprecated] or \
             [t for t in entities(database_id, prev.get("question") or "")["tables"] if t in cat.deprecated]
     if not named:
@@ -851,7 +880,10 @@ def deprecated_table(database_id: int, text: str, prev: dict[str, Any] | None) -
         pts.append(f"Bảng thay thế: {repl}")
     if desc:
         pts.append(f"Ghi chú: {desc}")
-    if re.search(r"\b(phu thuoc|chi so nao|ai dung)\b", a):
+    if strict:  # one reply that answers every part (still used? by what? replaced by?), whatever the wording
+        lead = (f"{t} đã ngừng dùng" + (f", thay bằng {repl}" if repl else "")
+                + (f"; còn {len(deps)} chỉ số đọc bảng này: {', '.join(deps)}." if deps else "; không chỉ số nào còn đọc bảng này."))
+    elif re.search(r"\b(phu thuoc|chi so nao|ai dung)\b", a):
         lead = f"Còn {len(deps)} chỉ số đọc {t}: {', '.join(deps)}." if deps else f"Không chỉ số nào còn đọc {t}."
     elif re.search(r"\b(thay|bang nao|nen dung)\b", a) and repl:
         lead = f"Dùng {repl} thay cho {t}."
@@ -879,10 +911,13 @@ def quality(database_id: int, text: str, perm: dict[str, Any] | None = None, rea
     a = _ascii(text)
     cat = catalog_for(database_id)
     task = _task(text)
+    from lvda.rag import cues
+
     check = val(reading, "check") or (task if task in ("fresh", "nulls", "dups") else None)
-    fresh = check == "fresh" or check is None and FRESH.search(a)
-    nulls = check == "nulls" or check is None and NULLS.search(a)
-    dups = check == "dups" or check is None and DUPS.search(a)
+    rules = check is None and not cues.structural()  # V1: no check in the understanding → None (the SQL step), no keywords
+    fresh = check == "fresh" or rules and FRESH.search(a)
+    nulls = check == "nulls" or rules and NULLS.search(a)
+    dups = check == "dups" or rules and DUPS.search(a)
     if fresh:
         e = entities(database_id, text, perm, reading)
         if e.get("guessed") or not e["tables"]:
@@ -952,12 +987,20 @@ WRITE_SQL = re.compile(r"\b(viet|tao|sinh|cho (toi|minh|xin)|lam)\b.*\b(sql|quer
 VERDICT_VI = {"green": "Xanh", "yellow": "Vàng", "red": "Đỏ", "blocked": "bị chặn"}
 
 
-def sql(database_id: int, text: str, prev: dict[str, Any] | None) -> Answer | None:
-    """Nhờ viết SQL → None (pipeline số liệu viết và kiểm). Hỏi về SQL vừa chạy → SQL và kết quả kiểm của câu trước."""
+def sql(database_id: int, text: str, prev: dict[str, Any] | None, task: str | None = None) -> Answer | None:
+    """Nhờ viết SQL → None (pipeline số liệu viết và kiểm). Hỏi về SQL vừa chạy → SQL và kết quả kiểm của câu trước.
+    task: write_sql | prev_sql đã đọc sẵn (V1)."""
+    from lvda.rag import cues
     from lvda.rag.replies import sql_facts
 
-    task = _task(text)  # nhờ viết SQL mới hay hỏi SQL vừa chạy (JEV); không chắc thì luật từ khóa
-    if task == "write_sql" if task in ("write_sql", "prev_sql") else WRITE_SQL.search(_ascii(text)):
+    task = task or _task(text)  # nhờ viết SQL mới hay hỏi SQL vừa chạy (JEV); không chắc thì luật từ khóa
+    if task in ("write_sql", "prev_sql"):
+        write = task == "write_sql"
+    elif cues.structural():
+        write = not (prev and prev.get("final_sql"))  # V1 without a task: no keyword reading of the verb
+    else:
+        write = bool(WRITE_SQL.search(_ascii(text)))
+    if write:
         return None
     if prev and prev.get("final_sql"):
         f = sql_facts(prev["final_sql"])

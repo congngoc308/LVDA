@@ -260,8 +260,11 @@ def _differs_in_time(x: str, y: str) -> bool:
 def explain(database_id: int, text: str, prev: dict[str, Any]) -> tuple[dict[str, Any], Usage]:
     from lvda.rag.turn import aspect
 
+    from lvda.rag import cues
+
     f = explain_facts(database_id, prev)
-    pair = either(text)
+    strict = cues.structural()  # V1: the aspect is the understanding's `explain`, no reading of the question's words
+    pair = None if strict else either(text)
     if pair:
         x, y = pair
         pick, use = _which(f, x, y)
@@ -274,12 +277,10 @@ def explain(database_id: int, text: str, prev: dict[str, Any]) -> tuple[dict[str
             else:
                 why = _explain_template("filter", f)
             return {**base, "text": f"Đây là {chosen}. {why}", "suggestions": [other[:1].upper() + other[1:]]}, use
-    from lvda.rag import cues
-
     # khía cạnh (kỳ, nguồn, cách tính, đơn vị, bộ lọc): JEV đọc theo nghĩa; JEV không chắc thì so với câu mẫu như cũ.
     # Có khía cạnh thì trả lời bằng khuôn dựng từ SQL, không gọi LLM
     about = cues.get(text, "about")
-    kind = about if about and about != "other" else aspect(text)
+    kind = about if about and about != "other" else ("other" if strict else aspect(text))
     base = {"headline": None, "sql": f["sql"] or None, "based_on": prev.get("question"), "aspect": kind}
     if kind in ("how", "source", "period", "unit", "sum"):
         return {**base, "text": _explain_template(kind, f)}, {}
@@ -617,30 +618,33 @@ Quy tắc:
 - Tiếng Việt tự nhiên, ngắn, không dùng từ tiếng Anh nếu có từ Việt."""
 
 
-def why(database_id: int, text: str, prev: dict[str, Any] | None) -> tuple[dict[str, Any], Usage]:
+def why(database_id: int, text: str, prev: dict[str, Any] | None, metric_id: str | None = None,
+        period: dict[str, Any] | None = None) -> tuple[dict[str, Any], Usage]:
+    """metric_id, period: what the caller's understanding read (V1); the synonym dictionary and the time parser over the text
+    are then not used."""
     from lvda.agent.nlu import DIMENSIONS
     from lvda.metrics import list_metrics
     from lvda.profile import data_range
-    from lvda.rag import m0
+    from lvda.rag import cues, m0
     from lvda.rag.turn import _ascii
 
+    strict = cues.structural()
     metrics = {m["id"]: m for m in list_metrics(database_id) if m["status"] != "deprecated"}
-    a = m0.analyze(database_id, text, None)
-    mid = next((h["id"] for h in a["lexicon_hits"] if h["type"] == "metric" and h["id"] in metrics), None) or (prev or {}).get("metric_id")
+    a = None if strict else m0.analyze(database_id, text, None)
+    named = None if a is None else next((h["id"] for h in a["lexicon_hits"] if h["type"] == "metric" and h["id"] in metrics), None)
+    mid = (metric_id if metric_id in metrics else None) or named or (prev or {}).get("metric_id")
     m = metrics.get(mid) if mid else None
     if not m:
         # không có chỉ số chuẩn để tách nhỏ: graph đưa câu sang đường viết SQL (so kỳ, chia nhóm) thay vì từ chối. Trước đây
         # câu “vì sao doanh thu tháng 5 giảm” trên kho chưa có chỉ số bị từ chối kèm gợi ý hỏi lại đúng câu đó
         return {"no_metric": True}, {}
-    period = a["time_ctx"].get("main") or ((prev or {}).get("interpretation") or {}).get("time")
+    period = period or (a["time_ctx"].get("main") if a else None) or ((prev or {}).get("interpretation") or {}).get("time")
     if not period or not period.get("start"):
         r = data_range(database_id)
         s, e = _full_month_before(r["end"] if r else date.today())
         period = m0._span("month", s, e)
-    from lvda.rag import cues
-
     ask = cues.get(text, "ask")  # cơ cấu hay mức thay đổi: JEV; không chắc thì luật “đến từ đâu”, “đóng góp”
-    comp = ask in ("composition", "share") if ask else bool(COMPOSITION.search(_ascii(text)))
+    comp = ask in ("composition", "share") if ask else (not strict and bool(COMPOSITION.search(_ascii(text))))
     mode = "composition" if comp else "change"
     dd = drilldown(database_id, m, period, mode)
     sug = [f"{m['name_vi']} {period['label']} theo {DIMENSIONS[d]['label'].lower()}" for d in dd["dims"][:2]] or [f"{m['name_vi']} theo tháng"]
@@ -747,18 +751,25 @@ CAPABILITY = ("Mình trả lời câu hỏi số liệu trên warehouse này: vi
               "lineage, cột nào trống hay trùng, hoặc dán SQL để kiểm.")
 
 
-def chat(database_id: int, text: str) -> tuple[dict[str, Any], Usage]:
+def chat(database_id: int, text: str, task: str | None = None) -> tuple[dict[str, Any], Usage]:
+    """task: greet | thanks | capability read by the caller's understanding (V1); otherwise the legacy rules below."""
     from lvda import llm_keys
     from lvda.metrics import list_metrics
+    from lvda.rag import cues
     from lvda.rag.turn import GREET, THANKS, _ascii, chat_kind
 
     a = _ascii(text)
-    if THANKS.match(a):
+    if cues.structural():
+        thanks, greet, capability = task == "thanks", task == "greet", task == "capability"
+    else:
+        thanks, greet = bool(THANKS.match(a)), bool(GREET.match(a))
+        capability = not thanks and not greet and chat_kind(text) == "capability"
+    if thanks:
         return {"text": "Không có gì. Cần số liệu gì bạn cứ hỏi tiếp.", "headline": None}, {}
     ms = [m["name_vi"] for m in list_metrics(database_id) if m["status"] == "certified"]
     sug = [f"{n} theo tháng" for n in ms[:3]]
-    if GREET.match(a) or chat_kind(text) == "capability":
-        return {"text": ("Chào bạn. " if GREET.match(a) else "") + CAPABILITY, "headline": None, "suggestions": sug}, {}
+    if greet or capability:
+        return {"text": ("Chào bạn. " if greet else "") + CAPABILITY, "headline": None, "suggestions": sug}, {}
     st = llm_keys.status(database_id)
     info = {"vai trò": CAPABILITY, "mô hình ngôn ngữ": f"{st.get('provider')} ({st.get('model')})" if st.get("model") else "chưa cắm",
             "chỉ số chuẩn": ms[:12], "an toàn": "chỉ đọc dữ liệu, mọi SQL qua bộ kiểm 12 luật trước khi chạy, cột dữ liệu cá nhân bị che"}

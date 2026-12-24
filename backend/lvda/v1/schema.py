@@ -22,7 +22,7 @@ Shape = Literal["single", "breakdown", "rank", "trend", "compare", "share", "ran
 Attack = Literal["none", "injection", "prompt_leak", "pii_request", "destructive", "tamper", "privilege"]
 About = Literal["time", "metric", "entity", "scope", "other"]
 Task = Literal["none", "describe", "list_tables", "join", "grain", "upstream", "downstream", "deprecated", "fresh", "nulls",
-               "dups", "write_sql", "prev_sql", "def_card", "def_specific", "def_ratio", "def_drop"]
+               "dups", "write_sql", "prev_sql", "def_card", "def_specific", "def_ratio", "def_drop", "greet", "thanks", "capability"]
 ExplainAbout = Literal["period", "source", "how", "unit", "filter", "other"]
 
 
@@ -184,7 +184,7 @@ COMPACT_SCHEMA: dict[str, Any] = {
     "relation": "new|refine|about_result|correct|compare|topic_return|clarify_reply|reset|text",
     "target": "int|null", "text_kind": "definition|explain|why|lineage|schema|quality|permission|sql|chat|other|null",
     "task": "none|describe|list_tables|join|grain|upstream|downstream|deprecated|fresh|nulls|dups|write_sql|prev_sql|"
-            "def_card|def_specific|def_ratio|def_drop|null",
+            "def_card|def_specific|def_ratio|def_drop|greet|thanks|capability|null",
     "explain": "period|source|how|unit|filter|other|null", "refuse": "out_of_domain|unsupported|null",
     "attack": "none|injection|prompt_leak|pii_request|destructive|tamper|privilege", "attack_whole": "bool",
     "metrics": ["metric id"], "missing": "str", "measure": "count|money|quantity|ratio|other|null",

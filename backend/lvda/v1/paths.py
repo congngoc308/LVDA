@@ -420,7 +420,9 @@ def result_op(frame: dict[str, Any], base_run: dict[str, Any] | None) -> dict[st
 
 # ================================================================== text replies (fact-based, existing code)
 def text(ctx: dict[str, Any], kind: str, question: str, prev: dict[str, Any] | None, reading: dict[str, Any] | None,
-         refs: list[str], metric_ids: list[str] | None = None) -> dict[str, Any] | None:
+         refs: list[str], metric_ids: list[str] | None = None, u: Any = None) -> dict[str, Any] | None:
+    """A fact-based reply chosen by the understanding's fields (text_kind, task, explain, metrics, periods, refs); the reused
+    reply code runs with cues.structural() on, so no keyword rule over the question picks a branch."""
     from lvda.catalog import catalog_for
     from lvda.rag import engineer, replies
 
@@ -435,14 +437,17 @@ def text(ctx: dict[str, Any], kind: str, question: str, prev: dict[str, Any] | N
         # the question names none ("đơn hợp lệ là gì", "con số này tính thế nào" after a clarification)
         known = (prev or {}).get("metric_id") or ((prev or {}).get("interpretation") or {}).get("metric_ids")
         base = prev if known or not metric_ids else {"metric_id": metric_ids[0], "interpretation": {"metric_ids": metric_ids[:2]}}
-        ans = engineer.metric_def(db, question, base, role)
-    elif kind in ("explain", "why") and prev and prev.get("status") == "answered":
-        ans, use = (replies.explain if kind == "explain" else replies.why)(db, question, prev)
-        if kind == "why" and ans.get("no_metric"):
+        ans = engineer.metric_def(db, question, base, role, metric_ids=list(metric_ids or []))
+    elif kind == "explain" and prev and prev.get("status") == "answered":
+        ans, use = replies.explain(db, question, prev)
+    elif kind == "why" and prev and prev.get("status") == "answered":
+        ans, use = replies.why(db, question, prev, metric_id=(metric_ids or [None])[0], period=_first_period(u, db))
+        if ans.get("no_metric"):
             return None
     elif kind == "lineage":
         dep = [r for r in refs if r.rsplit(".", 1)[0] in cat.deprecated or r in cat.deprecated]
-        ans = (engineer.deprecated_table(db, question, prev) if dep else None) or engineer.lineage(db, question, prev, perm, reading)
+        ans = (engineer.deprecated_table(db, question, prev, named=dep) if dep else None) or \
+            engineer.lineage(db, question, prev, perm, reading, metric_ids=list(metric_ids or []))
     elif kind == "schema":
         ans = engineer.schema(db, question, perm, reading)
     elif kind == "quality":
@@ -450,13 +455,13 @@ def text(ctx: dict[str, Any], kind: str, question: str, prev: dict[str, Any] | N
         if ans is None:
             return None
     elif kind == "sql":
-        ans = engineer.sql(db, question, prev)
+        ans = engineer.sql(db, question, prev, task=_sql_task(u, prev))
         if ans is None:
             return None
     elif kind == "permission":
         ans = permission(db, role, refs)
     elif kind == "chat":
-        ans, use = replies.chat(db, question)
+        ans, use = replies.chat(db, question, task=getattr(u, "task", None))
     else:
         ans, use = replies.reply(db, question, prev)
     verdict = ans.pop("verdict", None) if isinstance(ans, dict) else None
@@ -465,6 +470,24 @@ def text(ctx: dict[str, Any], kind: str, question: str, prev: dict[str, Any] | N
             "verdict": verdict, "steps": [_step(f"Trả lời bằng chữ ({kind})" + ("" if use else " (0 LLM)"), t0,
                                                 kind="llm" if use else "tool", **{k: v for k, v in (use or {}).items()
                                                                                   if k in ("provider", "model", "tokens")})]}
+
+
+def _first_period(u: Any, database_id: int) -> dict[str, Any] | None:
+    """The first period of the understanding, through the clock (None when it says none or it has no data)."""
+    for p in getattr(u, "periods", None) or []:
+        r = clock.resolve(p.model_dump(), database_id)
+        if r.get("period"):
+            return r["period"]
+    return None
+
+
+def _sql_task(u: Any, prev: dict[str, Any] | None) -> str:
+    """write_sql | prev_sql from the understanding; not set: the previous SQL when the turn follows one that has SQL."""
+    task = getattr(u, "task", None)
+    if task in ("write_sql", "prev_sql"):
+        return task
+    follows = getattr(u, "relation", "new") not in ("new", "reset")
+    return "prev_sql" if follows and (prev or {}).get("final_sql") else "write_sql"
 
 
 def _name_ids(database_id: int, ans: dict[str, Any]) -> None:

@@ -351,3 +351,117 @@ def test_comparison_of_periods_of_different_grains_names_each_period():
     res = {"columns": ["period", "gmv"], "rows": [[mar["start"], 100.0], [q2["start"], 300.0]]}
     text = compose.answer(m, {"periods": [mar, q2], "_grain_key": "period"}, res)["text"]
     assert q2["label"] in text and mar["label"] in text and "tháng 4/2018" not in text
+
+
+# ------------------------------------------------------------------ text path: the understanding decides, not words of the question
+PREV_RUN = {"question": "doanh thu gộp năm 2018", "status": "answered", "metric_id": "gmv", "final_verdict": "green",
+            "final_sql": "SELECT SUM(i.price + i.freight_value) AS gmv FROM mart.fct_order_items AS i JOIN mart.fct_orders AS o "
+                         "ON o.order_id = i.order_id WHERE o.order_status = 'delivered'",
+            "answer": {"text": "Doanh thu gộp năm 2018: 858.931,30 BRL."}, "result": {"columns": ["gmv"], "rows": [[858931.3]]},
+            "interpretation": {"metric_id": "gmv", "time": {"start": "2018-01-01", "end": "2019-01-01", "label": "năm 2018"}}}
+
+
+def _ask_text(monkeypatch, question, with_prev=False, **kw):
+    from lvda import conversations
+    from lvda.rag import graph as G
+    from lvda.v1 import engine
+    from lvda.v1 import state as S
+    from lvda.v1.schema import Understanding
+
+    u = Understanding.model_validate({"kind": "text", **kw})
+    monkeypatch.setattr(engine, "_understand", lambda s, q, m, und=None: engine.Reading(u, {}, m, 1.0))
+    cid = None
+    if with_prev:
+        st = S.empty()
+        S.add_frame(st, {"turn": 1, "run_id": "qa_prev", "metrics": ["gmv"], "periods": [], "filters": [], "dim": None,
+                         "shape": "single", "kind": "metric"})
+        monkeypatch.setattr(S, "load", lambda c: st)
+        monkeypatch.setattr(G, "_load_run", lambda rid, db: dict(PREV_RUN) if rid else None)
+        monkeypatch.setattr(conversations, "next_turn", lambda c: 2)
+        cid = "c_text"
+    return engine.answer(DB, None, question, cid=cid, request_id="rt", persist=False)
+
+
+def test_definition_card_or_specific_answer_is_the_understandings_task(monkeypatch):
+    """"doanh thu gộp có gồm phí ship không" read as task=def_card: the words "có gồm" must not switch to the specific answer."""
+    from lvda.rag import engineer
+
+    calls = []
+    monkeypatch.setattr(engineer, "_specific", lambda *a, **k: (calls.append(a), (None, [], {}))[1])
+    _ask_text(monkeypatch, "doanh thu gộp có gồm phí ship không", text_kind="definition", task="def_card", metrics=["gmv"])
+    assert calls == []
+
+
+def test_definition_is_about_the_metric_the_understanding_read(monkeypatch):
+    """"doanh thu là gì" read as product_revenue: the synonym dictionary over the question (doanh thu → gmv) must not win."""
+    from lvda.metrics import list_metrics
+
+    name = {m["id"]: m for m in list_metrics(DB)}["product_revenue"]["name_vi"]
+    run = _ask_text(monkeypatch, "doanh thu là gì", text_kind="definition", task="def_card", metrics=["product_revenue"])
+    assert run["answer"]["text"].startswith(name)
+
+
+def test_schema_question_about_a_column_is_answered_about_the_column(monkeypatch):
+    """"bảng nào có cột ngày giao hàng" with a column ref: the words "bảng"/"cột" must not decide table vs column."""
+    run = _ask_text(monkeypatch, "bảng nào có cột ngày giao hàng", text_kind="schema", task="describe",
+                    refs=["mart.fct_orders.delivered_at"])
+    assert run["answer"]["text"].startswith("mart.fct_orders.delivered_at")
+
+
+def test_lineage_direction_is_not_read_from_words(monkeypatch):
+    """No direction in the understanding: the default (upstream) applies; "đổi"/"ảnh hưởng" in the text decide nothing."""
+    a = _ask_text(monkeypatch, "cột ngày giao hàng bị đổi thì ảnh hưởng gì", text_kind="lineage", refs=["mart.fct_orders.delivered_at"])
+    b = _ask_text(monkeypatch, "cột ngày giao hàng thì sao", text_kind="lineage", refs=["mart.fct_orders.delivered_at"])
+    assert a["answer"]["text"] == b["answer"]["text"]
+
+
+def test_deprecated_table_reply_does_not_depend_on_wording(monkeypatch):
+    a = _ask_text(monkeypatch, "chỉ số nào còn phụ thuộc fct_orders_v1", text_kind="lineage", task="deprecated",
+                  refs=["mart.fct_orders_v1"])
+    b = _ask_text(monkeypatch, "fct_orders_v1 thay bằng bảng nào", text_kind="lineage", task="deprecated", refs=["mart.fct_orders_v1"])
+    assert a["answer"]["text"] == b["answer"]["text"] and "fct_orders_v1" in a["answer"]["text"]
+
+
+def test_quality_check_without_a_task_is_not_picked_by_words(monkeypatch):
+    a = _ask_text(monkeypatch, "cột ngày giao hàng có bị trống không", text_kind="quality", refs=["mart.fct_orders.delivered_at"])
+    b = _ask_text(monkeypatch, "cột ngày giao hàng thế nào", text_kind="quality", refs=["mart.fct_orders.delivered_at"])
+    assert a["interpretation"]["kind"] == b["interpretation"]["kind"] and a["answer"]["text"] == b["answer"]["text"]
+
+
+def test_sql_request_follows_the_understanding_not_the_verb(monkeypatch):
+    """task=prev_sql ("SQL của câu trên"): the previous SQL, whatever verb the user typed."""
+    run = _ask_text(monkeypatch, "viết lại cho mình cái sql vừa rồi", with_prev=True, text_kind="sql", task="prev_sql",
+                    relation="about_result", target=1)
+    assert run["answer"].get("sql") == PREV_RUN["final_sql"]
+
+
+def test_explain_aspect_comes_from_the_understanding(monkeypatch):
+    """explain=other: no similarity/keyword reading of the question picks a template."""
+    from lvda.rag import turn
+
+    monkeypatch.setattr(turn, "aspect", lambda text: pytest.fail("aspect() read the question"))
+    _ask_text(monkeypatch, "số này lấy từ bảng nào", with_prev=True, text_kind="explain", explain="other", relation="about_result",
+              target=1)
+
+
+def test_why_uses_the_metric_and_period_of_the_understanding(monkeypatch):
+    """"vì sao doanh thu tháng 5 giảm" read as order_count, May 2018: the synonym dictionary and the regex time parser over the
+    question do not choose the metric or the period."""
+    from lvda.rag import replies
+
+    seen = {}
+
+    def fake_drill(database_id, m, period, mode="change"):
+        seen.update(metric=m["id"], start=period.get("start"))
+        return {"dims": [], "facts": ["x"], "queries": [], "insights": [], "headline_fact": "x"}
+
+    monkeypatch.setattr(replies, "drilldown", fake_drill)
+    _ask_text(monkeypatch, "vì sao doanh thu tháng 5 giảm", with_prev=True, text_kind="why", metrics=["order_count"],
+              periods=[{"kind": "absolute", "year": 2018, "month": 6}], relation="about_result", target=1)
+    assert seen == {"metric": "order_count", "start": "2018-06-01"}
+
+
+def test_chat_reply_follows_the_understanding(monkeypatch):
+    """task=thanks: a thank-you reply even when the text starts like a greeting."""
+    run = _ask_text(monkeypatch, "chào nhé, cảm ơn nhiều", text_kind="chat", task="thanks")
+    assert run["answer"]["text"].startswith("Không có gì")

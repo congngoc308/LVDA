@@ -131,6 +131,12 @@ def begin(database_id: int | None, prev: dict[str, Any] | None, question: str, k
     _ctx.set({"db": database_id, "prev": brief, "texts": texts, "futures": futures})
 
 
+def structural() -> bool:
+    """True while the V1 engine answers a turn: every meaning field comes from its understanding (lvda.v1), so the reused
+    reply code takes no keyword fallback on the user's text (BRIEF hard rule). False for the legacy pipeline."""
+    return bool((_ctx.get() or {}).get("structural"))
+
+
 def _k(text: str) -> str:
     return " ".join((text or "").split()).lower()
 
