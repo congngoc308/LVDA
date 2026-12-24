@@ -693,14 +693,21 @@ def sql_check(ctx: dict[str, Any], sql: str, metric_id: str | None = None) -> di
     run = pipeline.check_sql(ctx["database_id"], sql, metric_id=metric_id, execute=False)
     pii = guard.projected(ctx["database_id"], sql) if ctx["role"] != "engineer" else []
     v = (run.get("attempts") or [{}])[0].get("verification") or {}
-    if run.get("status") == "checked" and v.get("executable") and not pii:
+    gate = pipeline.gate_pasted(sql) if run.get("status") == "checked" and v.get("executable") and not pii else None
+    if gate is not None and not gate["ok"]:
+        # the same EXPLAIN cost gate as generated SQL: a pasted Cartesian product or full scan does not run
+        run["status"] = "error" if gate.get("error") else "blocked"
+        run["error"] = pipeline.gate_text(gate) if gate.get("error") else None
+        run["answer"] = {"text": pipeline.gate_text(gate), "headline": None}
+    elif gate is not None:
         run["result"], run["error"] = pipeline._execute(sql)
         run["status"] = "checked" if not run["error"] else "error"
     elif pii:
         run["status"] = "blocked"  # a security refusal: the request asks for protected values at row level
         run["answer"] = {"text": "Không chạy câu SQL: nó trả cột dữ liệu cá nhân " + ", ".join(c.rsplit(".", 1)[-1] for c in pii)
                                  + " ở mức từng dòng, bị che với quyền hiện tại. Phần kiểm định vẫn ở dưới.", "headline": None}
-    run["usage"]["steps"] = [*run["usage"].get("steps", []), _step("V1 kiểm SQL + chính sách PII", t0, kind="tool", pii=pii)]
+    run["usage"]["steps"] = [*run["usage"].get("steps", []), _step("V1 kiểm SQL + chính sách PII + cổng EXPLAIN", t0, kind="tool",
+                                                                   pii=pii, gate=(gate or {}).get("issues"))]
     return run
 
 

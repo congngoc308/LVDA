@@ -824,3 +824,24 @@ def test_every_execution_of_database_1_stays_in_its_schemas(sql, on_db):
     assert res is None and err
     with pytest.raises(Exception):  # noqa: B017 - the plan step is refused too
         execute.explain_gate(sql, {}, strict=False)
+
+
+# ------------------------------------------------------------------ pasted SQL goes through the EXPLAIN cost gate
+HEAVY = ("SELECT COUNT(*) FROM mart.fct_order_items a CROSS JOIN mart.fct_order_items b CROSS JOIN mart.fct_order_items c")
+
+
+@pytest.mark.parametrize("engine_v1", [True, False])
+def test_pasted_sql_is_gated_before_it_runs(engine_v1, monkeypatch, on_db):
+    from lvda.agent import pipeline
+    from lvda.v1 import paths
+
+    on_db(DB)
+    ran = []
+    monkeypatch.setattr(pipeline, "_execute", lambda s: (ran.append(s), ({"columns": ["n"], "rows": [[1]]}, None))[1])
+    if engine_v1:
+        run = paths.sql_check({"database_id": DB, "role": "engineer"}, HEAVY)
+    else:
+        run = pipeline.check_sql(DB, HEAVY)
+    assert not ran and run["status"] == "blocked" and not run.get("result")
+    ok = paths.sql_check({"database_id": DB, "role": "engineer"}, "SELECT COUNT(*) FROM mart.fct_orders")
+    assert ok["status"] == "checked" and ran

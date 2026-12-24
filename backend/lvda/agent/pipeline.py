@@ -51,6 +51,23 @@ def _execute(sql: str) -> tuple[dict | None, str | None]:
         return None, f"Lỗi khi chạy SQL: {str(e).splitlines()[0]}"
 
 
+def gate_pasted(sql: str) -> dict:
+    """SQL người dùng dán: qua cùng cổng EXPLAIN (chi phí, quét toàn bảng, tích Đề-các) như SQL do hệ thống viết, trước khi
+    chạy. → {"ok", "issues", …}; EXPLAIN lỗi thì ok=False kèm lỗi (câu đó chạy cũng sẽ lỗi)."""
+    from lvda.rag import execute
+
+    try:
+        return execute.explain_gate(sql, {}, strict=True)
+    except psycopg.Error as e:
+        return {"ok": False, "issues": [f"Lỗi khi chạy SQL: {str(e).splitlines()[0]}"], "warnings": [], "error": True}
+
+
+def gate_text(gate: dict) -> str:
+    if gate.get("error"):
+        return "; ".join(gate["issues"])
+    return "Truy vấn bị chặn trước khi chạy vì quá nặng: " + "; ".join(gate["issues"]) + "."
+
+
 def context_from_run(run_id: str | None, database_id: int) -> dict | None:
     if not run_id:
         return None
@@ -324,9 +341,17 @@ def check_sql(database_id: int, question: str, *, metric_id: str | None = None, 
         run["status"] = "blocked"
     elif v["executable"] and execute:
         t = time.perf_counter()
-        run["result"], run["error"] = _execute(question)
-        trace.add("execute", t, kind="tool", rows=len(run["result"]["rows"]) if run["result"] else 0, error=run["error"])
-        run["status"] = "checked" if not run["error"] else "error"
+        gate = gate_pasted(question)
+        trace.add("explain_gate", t, kind="tool", ok=gate["ok"], issues=gate["issues"])
+        if not gate["ok"]:
+            run["status"] = "error" if gate.get("error") else "blocked"
+            run["error"] = gate_text(gate) if gate.get("error") else None
+            run["answer"] = {"text": gate_text(gate), "headline": None}
+        else:
+            t = time.perf_counter()
+            run["result"], run["error"] = _execute(question)
+            trace.add("execute", t, kind="tool", rows=len(run["result"]["rows"]) if run["result"] else 0, error=run["error"])
+            run["status"] = "checked" if not run["error"] else "error"
     else:
         run["status"] = "checked"
     run["usage"] = {"llm": "none", "model": "-", "tokens": 0, "cost_usd": 0, "retries": 0, "cache_hits": 0,
