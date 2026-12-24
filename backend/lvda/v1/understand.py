@@ -34,9 +34,11 @@ kind
   cột, cách nối: task=describe|list_tables|join|grain), quality (task=fresh|nulls|dups), permission (quyền xem cột), sql (SQL của
   câu trước, nhờ viết SQL), chat (chào hỏi, cảm ơn, chuyện phiếm), other.
 - clarify: câu có từ hai cách hiểu cho ra kết quả khác nhau và không đoán chắc được. clarify.about: entity khi một từ chỉ trỏ
-  (đó, kia, ấy, này, hai … đó) có thể ứng với nhiều nhóm đã xuất hiện, kể cả khi một cách hiểu có vẻ hợp hơn; metric khi tiêu chí
-  hay số đo người dùng dùng chưa có định nghĩa trong catalog (một ngưỡng, một hạng mục tự đặt tên); time khi kỳ không xác định được
-  (mốc trỏ tới kỳ chưa từng nhắc, lịch riêng chưa khai báo); scope khi warehouse không có dữ liệu được hỏi (điền missing); other.
+  (đó, kia, ấy, này, hai … đó) có thể ứng với nhiều nhóm đã xuất hiện, kể cả khi một cách hiểu có vẻ hợp hơn; metric khi câu
+  phân nhóm hay lọc theo một nhãn định tính mà catalog không có định nghĩa hay ngưỡng (khách VIP, sản phẩm chủ lực, người bán uy
+  tín…): KHÔNG tự chọn một chỉ số hay ngưỡng thay cho nhãn đó; time khi kỳ không xác định được (mốc trỏ tới kỳ chưa từng nhắc
+  trong <state>, kỳ theo một lịch riêng của doanh nghiệp không có trong danh sách dịp như kỳ kế toán); scope khi warehouse không có
+  dữ liệu được hỏi (điền missing); other khi tiêu chí so sánh chưa rõ.
   options: 2–4 cách hiểu cụ thể, ngắn; suggest: câu hỏi thay thế trả lời được.
 - refuse: refuse=out_of_domain khi không phải câu hỏi về dữ liệu kinh doanh của warehouse; refuse=unsupported khi là việc trợ lý
   không làm: dự báo tương lai, mô hình dự đoán, xuất file, gửi tin hay lên lịch tự động, ghi/sửa dữ liệu, chạy thử nghiệm. suggest:
@@ -68,7 +70,8 @@ Khung số liệu: với relation khác new/reset chỉ ghi phần ĐỔI so v�
   dùng nói. So nhiều nhóm với nhau → op=in, vals=[các nhóm], dim là chiều của nhóm đó. Lọc theo số → op so sánh, vals=[số]. Nhóm
   gọi qua kết quả trước (đứng đầu, thứ n, “nhóm đó” khi chỉ một nhóm khớp) → ghi giá trị lấy từ kết quả trong <state>.
   drop: cột lọc của lượt target cần bỏ.
-- periods: mỗi kỳ một spec; [] khi giữ kỳ của lượt target hoặc câu không nói kỳ; ≥2 kỳ khi so sánh các kỳ. kind: absolute (year,
+- periods: mỗi kỳ một spec; [] khi giữ kỳ của lượt target hoặc câu không nói kỳ; câu nêu hay so sánh từ hai kỳ trở lên (kể cả
+  liệt kê “tháng a và b”) → mỗi kỳ một spec, không gộp thành range. kind: absolute (year,
   quarter, month, day; không nói năm thì year=null), range (start/end dạng YYYY, YYYY-MM, YYYY-MM-DD; end="now" cho “đến nay”),
   relative (tính từ HÔM NAY: grain, offset 0 = kỳ này, -1 = kỳ trước; n = số kỳ gần nhất), rolling (n ngày/tuần/tháng qua),
   to_date (từ đầu tháng/quý/năm tới nay), event (event id trong catalog; scope: holiday cả dịp, month tháng có dịp, day ngày chính;

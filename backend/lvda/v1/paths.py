@@ -243,8 +243,19 @@ def adhoc(ctx: dict[str, Any], frame: dict[str, Any], question: str, reading: di
         for out in _par([lambda: G.n_m7(st), lambda: G.n_m8(st), lambda: G.n_m9b(st)]):
             _apply(st, out)
     repairs = 0
+    retried = False
     for _ in range(6):  # bounded: generate → verify → execute, at most MAX_REPAIR repair rounds
         node("m10", G.n_m10)
+        if (st.get("outcome") or {}).get("status") == "error" and st.get("sql_source") == "none" and not retried \
+                and not obs.expired(5.0):
+            # the gateway had no model left (overload rests): lift the short rests once and generate again
+            from lvda.rag.gateway import get_gateway
+
+            retried = True
+            get_gateway().release_short()
+            time.sleep(0.8)
+            st["outcome"] = {}
+            continue
         if st.get("outcome"):
             break
         if (st.get("repair") or {}).get("kind") == "widen":
@@ -469,6 +480,8 @@ def clarify(database_id: int, c: dict[str, Any]) -> tuple[dict[str, Any], dict[s
                     + " chưa có số liệu.")
         elif reason == "ambiguous":
             lead = "Câu hỏi chưa nói năm, mà dữ liệu có nhiều năm khớp" + (f" ({c['name']})" if c.get("name") else "") + "."
+        elif reason == "no_referent":
+            lead = f"Câu hỏi nhắc tới một kỳ chưa có trong cuộc trò chuyện. Dữ liệu có từ {rng}."
         elif reason == "unknown_calendar":
             lead = f"Warehouse chưa khai báo lịch “{c.get('name')}”, nên mình chưa biết khoảng ngày của nó. Dữ liệu có từ {rng}."
         else:
@@ -486,6 +499,8 @@ def clarify(database_id: int, c: dict[str, Any]) -> tuple[dict[str, Any], dict[s
             (why + "." if why else "Warehouse không có dữ liệu cho câu hỏi này.")
         text = (f"{lead} Dữ liệu có từ {rng}" + (" và có: " + "; ".join(o["label"] for o in options) if options else "")
                 + ". Bạn muốn xem số nào?")
+    elif reason == "no_referent":
+        text = "Câu hỏi nhắc tới một nhóm chưa có trong cuộc trò chuyện. Bạn nói rõ nhóm (bang, danh mục…) cần xem giúp mình."
     elif reason == "value_not_found":
         vals = ", ".join(f"“{x['value']}”" for x in c.get("values") or [])
         text = f"Mình không tìm thấy {vals} trong dữ liệu. Bạn kiểm lại tên giúp mình (hoặc chọn một giá trị có trong dữ liệu)."

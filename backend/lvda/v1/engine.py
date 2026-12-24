@@ -115,17 +115,22 @@ def _register_cues(database_id: int, texts: list[str], u: Understanding) -> None
 def _understand(system: str, user: str, manifest: dict[str, Any]) -> Reading:
     from lvda.rag.gateway import GatewayUnavailable
 
+    from lvda.rag.gateway import get_gateway
+
     und = default_understander()
     err = None
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             with obs.span("v1:understand", "step", attempt=attempt):
                 return und.understand(system, user, manifest)
-        except GatewayUnavailable as e:  # every model resting or failing: one more try after a short pause (other keys)
+        except GatewayUnavailable as e:
+            # every model failing or resting after an overload: lift the short rests and try again (other keys, other
+            # models); a daily quota stays excluded. Give up only when the turn budget is nearly spent
             err = str(e)[:200]
             if obs.expired(4.0):
                 break
-            time.sleep(1.5)
+            time.sleep(0.8 + attempt)
+            get_gateway().release_short()
     return Reading(Understanding(), {}, manifest, 0.0, error=err or "unavailable")
 
 
@@ -187,8 +192,12 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
         out, pend = paths.clarify(database_id, dec.clarify or {})
         out["pending"] = pend
     elif dec.path == "text":
-        with obs.span("v1:text", "step", text_kind=u.text_kind):
-            out = paths.text(ctx, u.text_kind or "other", question, target_run, reading, u.refs)
+        tk = u.text_kind or "other"
+        if tk == "definition" and u.explain in ("how", "period", "source", "unit") and u.relation != "new" \
+                and (target_run or {}).get("status") == "answered":
+            tk = "explain"  # "số này tính thế nào": the computation behind the answer just given (its SQL), not the card
+        with obs.span("v1:text", "step", text_kind=tk):
+            out = paths.text(ctx, tk, question, target_run, reading, u.refs)
         if out is None:  # the fact-based reply needs SQL of its own (quality check with a condition, "write the SQL")
             dec.path, dec.frame = "adhoc", {"metrics": [], "periods": [], "filters": [], "standalone": u.standalone or question,
                                             "shape": u.shape}

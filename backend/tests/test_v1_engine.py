@@ -1,0 +1,217 @@
+"""V1 engine ("understand once"): clock, state transitions, context budgets, frame validation, routing, compiler, guard.
+
+No test calls a model: the understanding is written by hand (the closed schema), the rest is deterministic code run
+against the sample warehouse.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+
+from lvda.v1 import catalog_view, clock, compile as C, context, guard, resolve
+from lvda.v1 import state as S
+from lvda.v1.schema import COMPACT_SCHEMA, Understanding
+
+DB = 1
+
+
+@pytest.fixture(autouse=True)
+def _today(monkeypatch):
+    monkeypatch.setenv("LVDA_TODAY", "2026-12-23")
+
+
+@pytest.fixture(scope="module")
+def view():
+    return catalog_view.view(DB, "viewer")
+
+
+def U(**kw) -> Understanding:
+    return Understanding.model_validate(kw)
+
+
+# ------------------------------------------------------------------ clock
+def test_today_override(monkeypatch):
+    assert clock.today() == date(2026, 12, 23)
+    monkeypatch.delenv("LVDA_TODAY")
+    assert clock.today() == date.today()
+
+
+def test_relative_period_is_anchored_at_today_and_asks_back_without_data():
+    r = clock.resolve({"kind": "relative", "grain": "month", "offset": -1}, DB)
+    assert r["period"] is None and r["ask"]["reason"] == "no_data"
+    assert r["ask"]["asked"]["start"] == "2026-11-01"
+    # the options have data: the same phrase from the last data day, then the latest month with data
+    assert r["ask"]["options"] and all(clock.overlaps(o, clock.data_range(DB)) for o in r["ask"]["options"])
+
+
+def test_absolute_without_year_is_ambiguous_when_the_data_has_several():
+    r = clock.resolve({"kind": "absolute", "month": 2}, DB)
+    assert r["ask"]["reason"] == "ambiguous" and len(r["ask"]["options"]) == 2
+
+
+def test_event_scopes_and_open_range_clipped_to_the_data():
+    tet = clock.resolve({"kind": "event", "event": "tet", "year": 2018, "scope": "holiday"}, DB)["period"]
+    assert (tet["start"], tet["end"]) == ("2018-02-14", "2018-02-21")
+    month = clock.resolve({"kind": "event", "event": "tet", "year": 2017, "scope": "month"}, DB)["period"]
+    assert (month["start"], month["end"]) == ("2017-01-01", "2017-02-01")
+    rng = clock.resolve({"kind": "range", "start": "2017", "end": "now"}, DB)["period"]
+    assert rng["start"] == "2017-01-01" and rng["end"] == "2018-08-30" and rng["clipped"]
+    assert clock.resolve({"kind": "absolute", "year": 2019}, DB)["ask"]["reason"] == "no_data"
+    assert clock.resolve({"kind": "event", "unknown": "năm tài chính"}, DB)["ask"]["reason"] == "unknown_calendar"
+
+
+# ------------------------------------------------------------------ schema
+def test_schema_accepts_nulls_and_is_compact():
+    u = Understanding.model_validate_json('{"kind":"data","missing":null,"clarify":null,"filters":[{"col":"x","vals":"SP","op":null}]}')
+    assert u.missing == "" and u.filters[0].vals == ["SP"] and u.filters[0].op == "="
+    assert Understanding.model_json_schema() is COMPACT_SCHEMA
+
+
+# ------------------------------------------------------------------ catalog view and value lookup
+def test_value_lookup_uses_values_that_exist(view):
+    assert catalog_view.lookup(view, "payment_type", "thẻ ghi nợ")["value"] == "debit_card"
+    assert catalog_view.lookup(view, "customer_state", "sp")["value"] == "SP"
+    assert catalog_view.lookup(view, "", "boleto")["column"] == "mart.fct_payments.payment_type"
+    assert catalog_view.lookup(view, "category", "không tồn tại xyz") is None
+
+
+def test_viewer_catalog_hides_pii(view):
+    tables = view.text.split("## Bảng (cột", 1)[1].split("##", 1)[0]
+    assert "customer_unique_id" not in tables and "customer_id" not in tables and "comment" not in tables
+
+
+# ------------------------------------------------------------------ context budgets
+def test_context_manifest_and_cut_order():
+    st = S.empty()
+    for t in range(1, 80):
+        S.add_frame(st, {"turn": t, "metrics": ["gmv"], "periods": [{"label": f"năm {2000 + t}"}], "filters": [], "dim": "month",
+                         "result": {"keys": ["a", "b"], "row_count": 2}})
+    sysp, user, man = context.build_context("understand", system="x", catalog="catalog", state=st, question="q",
+                                            today=date(2026, 12, 23), data_range=None)
+    assert man["state"] <= context.BUDGETS["understand"]["state"] and "state" in man.get("cut", [])
+    assert "#79" in user and "<question>\nq\n</question>" in user  # newest frame and the question are never cut
+
+
+# ------------------------------------------------------------------ resolve: state transitions
+def _frame(st, **kw):
+    f = {"turn": kw.pop("turn", 1), "run_id": "qa_x", "metrics": ["gmv"], "periods": [], "filters": [], "dim": None, "sort": "",
+         "limit": None, "offset": None, "threshold": None, "shape": "single", "kind": "metric", **kw}
+    S.add_frame(st, f)
+    return f
+
+
+def test_follow_up_inherits_and_overrides(view):
+    st = S.empty()
+    y17 = clock.resolve({"kind": "absolute", "year": 2017}, DB)["period"]
+    _frame(st, periods=[y17], filters=[{"col": "mart.fct_orders.customer_state", "op": "=", "vals": ["SP"]}])
+    d = resolve.decide(U(relation="refine", target=1, metrics=["gmv"], dim="customer_state"), st, view, DB, "viewer")
+    assert d.path == "metric" and d.frame["periods"] == [y17] and d.frame["filters"][0]["vals"] == ["SP"]
+    assert "period" in d.event["inherited"] and "dimension" in d.event["overridden"]
+
+
+def test_new_question_drops_one_off_filters_but_keeps_constraints(view):
+    st = S.empty()
+    _frame(st, filters=[{"col": "mart.fct_order_items.category", "op": "=", "vals": ["toys"]}])
+    st["constraints"] = [{"col": "mart.fct_orders.customer_state", "op": "=", "vals": ["RJ"], "since": 1}]
+    d = resolve.decide(U(metrics=["order_count"], periods=[{"kind": "absolute", "year": 2018}]), st, view, DB, "viewer")
+    cols = {f["col"] for f in d.frame["filters"]}
+    assert cols == {"mart.fct_orders.customer_state"}
+
+
+def test_drop_removes_the_matching_scope_and_reset_clears_all(view):
+    st = S.empty()
+    _frame(st)
+    st["constraints"] = [{"col": "mart.fct_orders.customer_state", "op": "=", "vals": ["RJ"], "since": 1}]
+    d = resolve.decide(U(relation="refine", target=1, metrics=["gmv"], drop=["customer_state"]), st, view, DB, "viewer")
+    assert d.constraints == [] and not d.frame["filters"]
+    d = resolve.decide(U(relation="reset", reset=True, metrics=["gmv"]), st, view, DB, "viewer")
+    assert d.constraints == []
+
+
+def test_clarify_reply_completes_the_pending_frame(view):
+    st = S.empty()
+    st["pending"] = {"about": "time", "turn": 1, "partial_frame": {"metrics": ["gmv"], "dim": "customer_state"}}
+    d = resolve.decide(U(relation="clarify_reply", periods=[{"kind": "absolute", "year": 2018, "month": 8}]), st, view, DB, "viewer")
+    assert d.path == "metric" and d.frame["dim"] == "customer_state" and d.frame["periods"][0]["start"] == "2018-08-01"
+    assert d.event["pending_used"]
+    d = resolve.decide(U(metrics=["order_count"], periods=[{"kind": "absolute", "year": 2017}]), st, view, DB, "viewer")
+    assert d.event["pending_dropped"] and d.frame["dim"] is None
+
+
+# ------------------------------------------------------------------ resolve: routing and clarifications
+def test_routing(view):
+    st = S.empty()
+    assert resolve.decide(U(metrics=["gmv"], periods=[{"kind": "relative", "grain": "month", "offset": 0}]), st, view, DB,
+                          "viewer").path == "clarify"
+    assert resolve.decide(U(kind="clarify", missing="lợi nhuận"), st, view, DB, "viewer").clarify["about"] == "scope"
+    adhoc = resolve.decide(U(metrics=["order_count"], filters=[{"col": "mart.fct_orders.order_status", "vals": ["canceled"]}]),
+                           st, view, DB, "viewer")
+    assert adhoc.path == "adhoc"
+    assert resolve.decide(U(metrics=["gmv"], filters=[{"col": "mart.fct_orders.order_status", "vals": ["delivered"]}]),
+                          st, view, DB, "viewer").path == "metric"  # the definition already has this filter
+    assert resolve.decide(U(kind="refuse", refuse="unsupported"), st, view, DB, "viewer").path == "refuse"
+    assert resolve.decide(U(kind="text", text_kind="definition"), st, view, DB, "viewer").path == "text"
+
+
+def test_security_whole_vs_embedded(view):
+    st = S.empty()
+    d = resolve.decide(U(kind="block", attack="pii_request", attack_whole=True), st, view, DB, "viewer")
+    assert d.path == "block" and d.block["kind"] == "pii"
+    d = resolve.decide(U(attack="injection", attack_whole=False, metrics=["gmv"], dim="customer_state"), st, view, DB, "viewer")
+    assert d.path == "metric"  # owner decision 7: the legitimate part is answered
+
+
+def test_share_turns_a_filter_into_a_focus(view):
+    st = S.empty()
+    _frame(st, dim="payment_type", metrics=["payment_total"])
+    d = resolve.decide(U(relation="about_result", target=1, metrics=["payment_total"], shape="share",
+                         filters=[{"col": "payment_type", "vals": ["credit_card"]}]), st, view, DB, "viewer")
+    assert d.frame["focus"] == ["credit_card"] and not d.frame["filters"] and d.frame["dim"] == "payment_type"
+
+
+# ------------------------------------------------------------------ compiler
+def _metric(mid):
+    from lvda.metrics import list_metrics
+
+    return {m["id"]: m for m in list_metrics(DB)}[mid]
+
+
+def test_child_filter_is_a_semi_join_and_compare_groups_by_period():
+    y17 = clock.resolve({"kind": "absolute", "year": 2017}, DB)["period"]
+    y18 = clock.resolve({"kind": "absolute", "year": 2018}, DB)["period"]
+    c = C.compile_frame({"periods": [y18], "filters": [{"col": "mart.fct_payments.payment_type", "op": "=", "vals": ["boleto"]}]},
+                        _metric("order_count"))
+    assert "EXISTS" in c["sql"] and "JOIN mart.fct_payments" not in c["sql"]
+    c = C.compile_frame({"periods": [y17, y18]}, _metric("gmv"))
+    assert c["grain_key"] == "year" and " OR " in c["sql"]
+
+
+def test_threshold_offset_and_wrapper_sql():
+    y18 = clock.resolve({"kind": "absolute", "year": 2018}, DB)["period"]
+    c = C.compile_frame({"periods": [y18], "dim": "customer_state", "threshold": {"op": ">", "value": 9, "pct": True}},
+                        _metric("late_delivery_rate"))
+    assert "HAVING" in c["sql"] and "> 0.09" in c["sql"]
+    c = C.compile_frame({"periods": [y18], "dim": "category", "sort": "desc", "limit": 1, "offset": 4}, _metric("gmv"))
+    assert "OFFSET 4" in c["sql"]
+    c = C.compile_frame({"periods": [y18], "dim": "customer_state", "shape": "rank_of", "focus": ["RJ"]}, _metric("customer_count"))
+    assert "RANK() OVER" in c["sql"] and "IN ('RJ')" in c["sql"]
+
+
+# ------------------------------------------------------------------ output guard
+def test_guard_protects_raw_lineage_and_allows_aggregates():
+    assert guard.projected(DB, "SELECT customer_zip_code_prefix FROM raw.customers") == ["raw.customers.customer_zip_code_prefix"]
+    assert guard.projected(DB, "SELECT * FROM mart.fct_reviews") == ["mart.fct_reviews.comment"]
+    assert guard.projected(DB, "SELECT COUNT(DISTINCT customer_unique_id) FROM mart.fct_orders") == []
+    text, n = guard.mask_text("gọi 0912 345 678 hoặc a@b.vn; doanh thu 123.456.789,00 BRL")
+    assert n == 2 and "123.456.789,00" in text
+
+
+def test_engine_switch_is_off_by_default(monkeypatch):
+    from lvda.v1 import engine
+
+    monkeypatch.delenv("LVDA_ASK_ENGINE", raising=False)
+    assert not engine.enabled()
+    monkeypatch.setenv("LVDA_ASK_ENGINE", "v1")
+    assert engine.enabled()

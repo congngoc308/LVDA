@@ -292,6 +292,17 @@ class ModelGateway:
         log.info(json.dumps({"gateway": "model_skipped", "provider": provider, "model": model, "seconds": round(seconds),
                              "reason": reason}))
 
+    def release_short(self, max_s: float = 600.0) -> int:
+        """Lift the short rests (overload 503, slow answer) so a caller with no model left can try again; rests for a daily
+        quota stay. Used by the V1 engine's single retry before it gives up on a turn. Returns how many were lifted."""
+        now, n = time.time(), 0
+        with self._lock:
+            for qk, q in self._quotas.items():
+                if now < q.blocked_until <= now + max_s and self._reasons.get(qk) in ("đang quá tải", "phản hồi quá chậm"):
+                    q.blocked_until = 0.0
+                    n += 1
+        return n
+
     def model_states(self, provider: str, key: str, models: list[str]) -> dict:
         """Model nào đang dùng được, model nào tạm bỏ qua (và tới khi nào), theo thứ tự ưu tiên."""
         self._load_state(provider, key)

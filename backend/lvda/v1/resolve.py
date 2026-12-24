@@ -138,8 +138,20 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
         base = copy.deepcopy(pending.get("partial_frame") or {})
         ev["pending_used"] = True
     elif u.relation in FOLLOW and target:
-        base = S.copy_frame(target)
-        ev["target"] = target.get("turn")
+        own_metric = [m for m in u.metrics if m in v.metric_ids]
+        if u.relation in ("refine", "compare", "about_result") and own_metric and own_metric != target.get("metrics") \
+                and u.periods:
+            # a self-contained question (its own measure and its own period): a new question, not a refinement. The one-off
+            # filters, grouping and ranking of the earlier turn are not carried (memory audit 2.3, row "new"); scopes are
+            ev["relation"], ev["self_contained"] = "new", True
+            ev["dropped"] += [f"filter:{f['col'].rsplit('.', 1)[-1]}" for f in target.get("filters") or [] if not f.get("constraint")]
+        else:
+            base = S.copy_frame(target)
+            ev["target"] = target.get("turn")
+    elif u.relation in FOLLOW and u.relation != "clarify_reply" and not (st.get("frames") or pending):
+        # the question points back ("… đó") but the conversation has nothing to point to: ask, do not guess
+        return Decision("clarify", clarify={"about": "time" if not u.periods else "entity", "reason": "no_referent",
+                                            "partial_frame": {}}, constraints=cons, event=ev)
     elif u.relation in FOLLOW:
         ev["relation"] = "new"  # nothing to refer to
     following = bool(base)

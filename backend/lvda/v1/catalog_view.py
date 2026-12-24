@@ -102,7 +102,8 @@ def _build(database_id: int, role: str) -> View:
         if m.get("status") == "deprecated":
             continue
         dims = list(TIME_DIMS) if v.catalog_only else list(TIME_DIMS) + [d for d in METRIC_DIMS if d == "customer_city" or metric_sql.supports(m, d)]
-        v.metrics.append({"id": m["id"], "name": m["name_vi"], "desc": (m.get("description") or "").strip().rstrip("."),
+        syn = [x for x in m.get("synonyms") or [] if x.lower() != m["name_vi"].lower()][:5]
+        v.metrics.append({"id": m["id"], "name": m["name_vi"], "desc": (m.get("description") or "").strip().rstrip("."), "syn": syn,
                           "format": m.get("format"), "unit": m.get("unit"), "status": m.get("status"), "dims": dims})
     v.dims = {d: TIME_LABEL[d] for d in TIME_DIMS}
     if not v.catalog_only:
@@ -134,7 +135,8 @@ def _build(database_id: int, role: str) -> View:
         if name.startswith("stg_") or schema.endswith("raw") or schema == "raw":
             v.other_tables.append(t)
             continue
-        v.tables[t] = [c for c in cols if not (hide and f"{t}.{c}" in cat.pii)]
+        # time columns marked (ngày giờ): the reader sees that a timestamp also holds the hour, the weekday…
+        v.tables[t] = [c + ("⌚" if cat.is_time(f"{t}.{c}") else "") for c in cols if not (hide and f"{t}.{c}" in cat.pii)]
     if len(v.tables) > 40:  # large warehouse: tables come from retrieval per question, not from the static view
         v.other_tables += list(v.tables)
         v.tables = {}
@@ -152,7 +154,8 @@ def render(v: View) -> str:
         for m in v.metrics:
             extra = "" if m["status"] == "certified" else f" [{m['status']}]"
             miss = [d for d in all_dims if d not in m["dims"]]
-            lines.append(f"- {m['id']}: {m['name']}{extra} — {m['desc']}" + (f" (không chia theo {', '.join(miss)})" if miss else ""))
+            lines.append(f"- {m['id']}: {m['name']}{extra} ({', '.join(m['syn'])}) — {m['desc']}"
+                         + (f"; không chia theo {', '.join(miss)}" if miss else ""))
     lines.append("## Chiều chia (dim id=tên)")
     lines.append(", ".join(f"{k}={lab}" for k, lab in v.dims.items()))
     if v.filter_cols:
@@ -161,7 +164,7 @@ def render(v: View) -> str:
             vals = info["values"][:10] if info["many"] else info["values"]
             lines.append(f"- {col}: {', '.join(vals)}" + (", … (nhiều giá trị: ghi đúng tên người dùng nói)" if info["many"] else ""))
     if v.tables:
-        lines.append("## Bảng (cột)")
+        lines.append("## Bảng (cột; ⌚ = cột ngày giờ)")
         for t, cols in v.tables.items():
             lines.append(f"- {t}({', '.join(cols)})")
     other = [t for t in v.other_tables if not t.split(".", 1)[1].startswith("stg_")]
