@@ -241,7 +241,7 @@ def answer(database_id: int, user_id: int | None, question: str, *, cid: str | N
             run["status"] = "answered"
             run["answer"] = {**execute.answer_adhoc(run["result"], question), "assumptions":
                              ["Chạy câu SELECT người dùng đưa; phần yêu cầu khác trong câu không được thực hiện"] if legit else []}
-        return _finish_sql(database_id, user_id, run, persist, st, v_before, u, rd, dec, t_all)
+        return _finish_sql(database_id, user_id, run, persist, st, v_before, u, rd, dec, t_all, role)
     reading = _reading(u, dec.frame)
     if dec.path == "block":
         out = paths.block(database_id, (dec.block or {}).get("kind", "injection"))
@@ -386,7 +386,7 @@ def _finish(database_id: int, user_id: int | None, question: str, cid: str | Non
         except Exception:  # noqa: BLE001 - a chart must never break an answer
             log.warning("chart", exc_info=True)
     with obs.span("v1:guard", "step"):
-        run = guard.apply(database_id, role, run)
+        run = guard.apply(database_id, role, run, sql=out.get("source_sql"))  # result op: the SQL behind its table
     # ---- state write: frame of an answered data turn, pending clarification, constraints
     with obs.span("v1:turn_no", "db"):
         turn = conversations.next_turn(cid) if cid else 1
@@ -455,9 +455,10 @@ def _persist_retry(database_id: int, user_id: int | None, run: dict[str, Any]) -
 
 
 def _finish_sql(database_id: int, user_id: int | None, run: dict[str, Any], persist: bool, st: dict[str, Any], v_before: int,
-                u: Understanding, rd: Reading, dec: resolve.Decision, t_all: float) -> dict[str, Any]:
+                u: Understanding, rd: Reading, dec: resolve.Decision, t_all: float, role: str = "viewer") -> dict[str, Any]:
     from lvda.agent.pipeline import _persist
 
+    run = guard.apply(database_id, role, run)
     run.setdefault("interpretation", {})["engine"] = "v1"
     run["interpretation"]["understood_as"] = u.standalone or None
     run["usage"]["engine"] = "v1"
@@ -477,7 +478,7 @@ def sql_question(database_id: int, user_id: int | None, sql: str, *, cid: str | 
 
     role = G._role(database_id, user_id)
     ctx = {"database_id": database_id, "role": role}
-    run = paths.sql_check(ctx, sql)
+    run = guard.apply(database_id, role, paths.sql_check(ctx, sql))
     run.update(conversation_id=cid, request_id=request_id)
     run.setdefault("interpretation", {})["engine"] = "v1"
     run["usage"]["engine"] = "v1"

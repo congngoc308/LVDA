@@ -186,11 +186,12 @@ def mask_text(text: str | None) -> tuple[str | None, int]:
     return out, n
 
 
-def apply(database_id: int, role: str, run: dict[str, Any]) -> dict[str, Any]:
-    """Last step before a run leaves the engine: no row-level protected column for a viewer, no contact data in text."""
+def apply(database_id: int, role: str, run: dict[str, Any], sql: str | None = None) -> dict[str, Any]:
+    """Last step before a run leaves the engine: no row-level protected column for a viewer, no contact data in text.
+    sql: the SQL behind a result the run has no SQL of its own for (an operation on a previous table)."""
     notes = []
     if role != "engineer":
-        cols = projected(database_id, run.get("final_sql"))
+        cols = sorted(set(projected(database_id, run.get("final_sql"))) | set(projected(database_id, sql)))
         if cols and run.get("result"):
             run["result"] = None
             for p in (run.get("interpretation") or {}).get("part_results") or []:

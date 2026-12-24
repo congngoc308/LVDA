@@ -515,3 +515,51 @@ def test_turn_hands_the_state_it_read_unchanged_to_the_compare_and_set(monkeypat
     monkeypatch.setattr(engine, "_understand", lambda s, q, m, und=None: engine.Reading(u, {}, m, 1.0))
     engine.answer(DB, None, "doanh thu 2018", cid="c_cas", request_id="r3", persist=True)
     assert sorted(seen["st"]["frames"]) == ["1", "2"] and sorted(seen["base"]["frames"]) == ["1"]
+
+
+# ------------------------------------------------------------------ output guard on every path
+def test_operation_on_a_previous_table_goes_through_the_guard(monkeypatch):
+    """"lấy 2 dòng đầu" on a table the viewer may not see row by row (role changed, or a table shown to an engineer): the
+    operation has no SQL of its own, so the guard reads the SQL behind the table."""
+    from lvda import conversations
+    from lvda.rag import graph as G
+    from lvda.v1 import engine
+    from lvda.v1 import state as S
+    from lvda.v1.schema import Understanding
+
+    secret = "8d50f5eadf50201ccdcedfb9e2ac8455"
+    base_run = {"question": "khách mua nhiều nhất", "status": "answered", "final_verdict": "green",
+                "final_sql": "SELECT customer_unique_id, COUNT(*) AS n FROM mart.fct_orders GROUP BY 1 ORDER BY 2 DESC LIMIT 5",
+                "result": {"columns": ["customer_unique_id", "n"], "rows": [[secret, 9.0], ["x2", 5.0], ["x3", 4.0]]}}
+    st = S.empty()
+    S.add_frame(st, {"turn": 1, "run_id": "qa_b", "metrics": [], "periods": [], "filters": [], "dim": None, "shape": "rank",
+                     "kind": "adhoc", "result": {"columns": ["customer_unique_id", "n"], "row_count": 3, "keys": []}})
+    monkeypatch.setattr(S, "load", lambda cid: st)
+    monkeypatch.setattr(G, "_load_run", lambda rid, db: dict(base_run) if rid else None)
+    monkeypatch.setattr(G, "_role", lambda db, uid: "viewer")
+    monkeypatch.setattr(conversations, "next_turn", lambda cid: 2)
+    u = Understanding.model_validate({"relation": "about_result", "target": 1, "metrics": ["adhoc"], "limit": 2, "sort": "desc"})
+    monkeypatch.setattr(engine, "_understand", lambda s, q, m, und=None: engine.Reading(u, {}, m, 1.0))
+    run = engine.answer(DB, 7, "lấy 2 dòng đầu", cid="c_rop", request_id="r4", persist=False)
+    assert run["interpretation"]["route"] == "result_op"
+    assert not run.get("result") and secret not in str(run["answer"]) and secret not in str(run["interpretation"])
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_sql_check_runs_go_through_the_output_guard(mixed, monkeypatch):
+    from lvda.agent import pipeline
+    from lvda.v1 import engine, guard
+    from lvda.v1.schema import Understanding
+
+    calls = []
+    real = guard.apply
+    monkeypatch.setattr(guard, "apply", lambda db, role, run, **k: (calls.append(role), real(db, role, run, **k))[1])
+    monkeypatch.setattr(pipeline, "_execute", lambda s: ({"columns": ["n"], "rows": [[1]], "truncated": False}, None))
+    sql = "SELECT COUNT(*) AS n FROM mart.fct_orders"
+    if mixed:
+        u = Understanding.model_validate({"kind": "data"})
+        monkeypatch.setattr(engine, "_understand", lambda s, q, m, und=None: engine.Reading(u, {}, m, 1.0))
+        engine.answer(DB, None, sql + " cho mình số này", cid=None, request_id="r5", persist=False, sql_code=sql)
+    else:
+        engine.sql_question(DB, None, sql, cid=None, request_id="r5", persist=False)
+    assert calls

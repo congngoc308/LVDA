@@ -415,7 +415,8 @@ def result_op(frame: dict[str, Any], base_run: dict[str, Any] | None) -> dict[st
     return {"status": "answered", "route": "result_op", "answer": {"text": text[:1].upper() + text[1:] + ".", "headline": None,
                                                                    "assumptions": [f"Tính từ kết quả vừa có: “{base_run.get('question')}”"]},
             "result": {"columns": cols, "rows": out}, "sql": None, "attempts": [], "base_table": {"columns": cols, "rows": rows},
-            "steps": [_step("Tính trên kết quả vừa có (0 LLM, 0 SQL)", t0, kind="tool")], "verdict": base_run.get("final_verdict")}
+            "steps": [_step("Tính trên kết quả vừa có (0 LLM, 0 SQL)", t0, kind="tool")], "verdict": base_run.get("final_verdict"),
+            "source_sql": base_run.get("final_sql")}  # the output guard reads the SQL behind the table
 
 
 # ================================================================== text replies (fact-based, existing code)
