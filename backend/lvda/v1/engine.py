@@ -335,7 +335,6 @@ def _finish(database_id: int, user_id: int | None, question: str, cid: str | Non
             t_all: float) -> dict[str, Any]:
     from lvda import conversations
     from lvda.agent import chart
-    from lvda.agent.pipeline import _persist
 
     status = out.get("status", "error")
     metric = out.get("metric")
