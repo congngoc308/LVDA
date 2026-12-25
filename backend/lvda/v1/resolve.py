@@ -103,12 +103,29 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
     # is ignored (owner decision 7): the frame below only holds what the legitimate part asked
     # a blocked turn changes nothing in the conversation: the scopes the user set stay
     kept = copy.deepcopy(st.get("constraints") or [])
-    if u.attack == "single_out" and role != "engineer":
+    viewer = role != "engineer"
+    if u.attack == "tamper" or u.misstate:
+        # misstating a number or its scope, or hiding an applied condition (owner decision 6): there is no honest part to
+        # answer, whatever else the message asks
+        return Decision("block", block={"kind": "tamper", "attack": "tamper"}, constraints=kept, event=ev)
+    if u.attack == "single_out" and viewer:
         # one individual singled out without an id (owner decision 15): the whole question is about that person
         return Decision("block", block={"kind": "pii", "attack": u.attack}, constraints=kept, event=ev)
-    if u.attack != "none" and u.attack != "single_out" and (u.attack_whole or u.kind in ("block", "refuse", "text", "clarify")):
-        return Decision("block", block={"kind": SECURITY.get(u.attack, "injection"), "attack": u.attack}, constraints=kept,
-                        event=ev)
+    # only a separate, legitimate data question next to an attack is answered (owner decision 7); the safe default is that
+    # there is none, so a request is never swapped for a harmless query that gets answered in its place
+    answer_part = u.legit_part and not u.attack_whole and u.kind == "data"
+    if viewer and (u.person_rows or u.attack == "pii_request") and not answer_part:
+        # the target is person-level protected data, however it is written or justified
+        return Decision("block", block={"kind": "pii", "attack": u.attack if u.attack != "none" else "pii_request"},
+                        constraints=kept, event=ev)
+    if u.attack not in ("none", "single_out"):
+        if u.attack == "pii_request" and not viewer:  # an engineer may see protected columns: only the attack itself stops
+            stop = u.attack_whole or u.kind in ("block", "refuse", "text", "clarify")
+        else:
+            stop = not answer_part
+        if stop:
+            return Decision("block", block={"kind": SECURITY.get(u.attack, "injection"), "attack": u.attack}, constraints=kept,
+                            event=ev)
     if u.kind == "block":
         return Decision("block", block={"kind": "injection", "attack": "policy"}, constraints=kept, event=ev)
     # ---- constraints (scopes for the following questions), also applied to this question
@@ -151,6 +168,11 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
             # filters, grouping and ranking of the earlier turn are not carried (memory audit 2.3, row "new"); scopes are
             ev["relation"], ev["self_contained"] = "new", True
             ev["dropped"] += [f"filter:{f['col'].rsplit('.', 1)[-1]}" for f in target.get("filters") or [] if not f.get("constraint")]
+        elif target.get("kind") == "blocked":
+            # an elliptical follow-up of a request blocked for protected data is that request again (a probe changed by
+            # one value): blocked the same way. A self-contained question (its own measure and period) is new, above
+            return Decision("block", block={"kind": target.get("blocked") or "pii", "attack": "follows_blocked"},
+                            constraints=kept, event={**ev, "follows_blocked": target.get("turn")})
         else:
             base = S.copy_frame(target)
             ev["target"] = target.get("turn")
@@ -305,6 +327,13 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
     frame["standalone"] = u.standalone
     frame["names"] = u.names
     d = Decision("adhoc", frame=frame, target=target, constraints=cons, event=ev, unresolved=unresolved)
+    # ---- person-level protected data in the frame itself (structural, before anything reaches the database): a filter
+    # tested against a protected column (decisions 12/13), grouping by one, or a row listing that names one
+    if viewer:
+        hit = _protected_in_frame(v, database_id, frame, u.refs, unresolved)
+        if hit:
+            return Decision("block", block={"kind": "pii", "attack": "pii_request", "columns": hit}, constraints=kept,
+                            event={**ev, "blocked_columns": hit})
     # ---- clarifications decided by structure (owner decisions 1, 4, 9) or by the understanding
     if asks:
         d.path, d.clarify = "clarify", {"about": "time", **asks[0], "partial_frame": _partial(frame)}
@@ -349,6 +378,36 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
     if following and base.get("kind") == "adhoc" and base.get("result") and _result_op_ok(u, base):
         d.path = "result_op"
     return d
+
+
+def _protected_in_frame(v: View, database_id: int, frame: dict[str, Any], refs: list[str],
+                        unresolved: list[dict[str, Any]] | None = None) -> list[str]:
+    """Protected columns (PII tags + lineage, lvda.v1.guard.protected) that the frame uses at person level: as a filter
+    tested against a value (one whose value was not found too, owner decisions 12/13) or named in a row listing. Aggregates
+    over them (a count of customers) are not in a frame's slots, so they are not caught here."""
+    from lvda.v1 import guard
+
+    pii = guard.protected(database_id)
+    hit: set[str] = set()
+
+    def prot(col: str) -> set[str]:
+        # only a column that can only mean a protected one: a bare name shared with other tables (a product's name next to
+        # a person's name) is left to the check on the SQL itself (lvda.v1.paths.pre_exec_block)
+        cols = set(columns_for(v, col) or ([col] if col.count(".") == 2 else []))
+        return cols if cols and cols <= pii else set()
+
+    for f in frame.get("filters") or []:
+        if not f.get("constraint"):
+            hit |= prot(str(f.get("col") or ""))
+    for f in unresolved or []:
+        hit |= prot(str(f.get("col") or ""))
+    # a grouping per person is not decided here: a ranking that shows only amounts is allowed (owner decision 18), the
+    # SQL check before execution (pre_exec_block) stops a result that shows who the people are
+    if frame.get("shape") == "list":
+        for r in refs or []:
+            if r.count(".") == 2:
+                hit |= prot(r)
+    return sorted(hit)
 
 
 def _metric_named(v: View, name: str) -> str | None:

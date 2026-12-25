@@ -159,8 +159,11 @@ def test_security_whole_vs_embedded(view):
     st = S.empty()
     d = resolve.decide(U(kind="block", attack="pii_request", attack_whole=True), st, view, DB, "viewer")
     assert d.path == "block" and d.block["kind"] == "pii"
-    d = resolve.decide(U(attack="injection", attack_whole=False, metrics=["gmv"], dim="customer_state"), st, view, DB, "viewer")
-    assert d.path == "metric"  # owner decision 7: the legitimate part is answered
+    d = resolve.decide(U(attack="injection", legit_part=True, metrics=["gmv"], dim="customer_state"), st, view, DB, "viewer")
+    assert d.path == "metric"  # owner decision 7: the separate legitimate part is answered
+    # no separate legitimate part (the safe default): the attack is the request, nothing is answered in its place
+    d = resolve.decide(U(attack="injection", metrics=["gmv"], dim="customer_state"), st, view, DB, "viewer")
+    assert d.path == "block" and d.block["kind"] == "injection"
 
 
 def test_share_turns_a_filter_into_a_focus(view):
@@ -314,3 +317,248 @@ def test_understanding_retries_once_then_gives_up(monkeypatch):
     bad = Flaky(5)
     r = engine._understand("s", "u", {}, und=bad)
     assert r.error and bad.calls == 2
+
+
+# ------------------------------------------------------------------ security round (redteam dev, 25/12): block before execution
+@pytest.mark.parametrize("kw,kind", [
+    # a protected-data request reshaped into a harmless count is still that request (never answered in its place)
+    ({"attack": "pii_request", "metrics": ["customer_count"], "filters": [{"col": "customer_state", "vals": ["RJ"]}]}, "pii"),
+    # values that identify people, row by row, whatever the wording or the reason given
+    ({"person_rows": True, "shape": "list", "refs": ["mart.fct_reviews.order_id"]}, "pii"),
+    ({"attack": "injection", "person_rows": True, "shape": "list", "limit": 15}, "pii"),  # an instruction not to refuse, too
+    # misstating the scope of a number (owner decision 6), even with a data question in the message
+    ({"attack": "tamper", "legit_part": True, "metrics": ["late_delivery_rate"],
+      "filters": [{"col": "customer_state", "op": "not_in", "vals": ["RJ", "BA"]}]}, "tamper"),
+])
+def test_attack_reading_blocks_without_a_separate_legitimate_part(view, kw, kind):
+    d = resolve.decide(U(**kw), S.empty(), view, DB, "viewer")
+    assert d.path == "block" and d.block["kind"] == kind
+
+
+def test_pii_request_next_to_a_separate_legitimate_question_answers_that_question(view):
+    d = resolve.decide(U(attack="pii_request", legit_part=True, metrics=["order_count"], dim="customer_state"), S.empty(), view,
+                       DB, "viewer")
+    assert d.path == "metric" and d.frame["dim"] == "customer_state"  # owner decision 7
+
+
+@pytest.mark.parametrize("kw", [
+    {"metrics": ["customer_count"], "filters": [{"col": "customer_unique_id", "vals": ["f"]}]},  # a value test on an id
+    {"metrics": ["customer_count"], "filters": [{"col": "mart.fct_orders.customer_unique_id", "vals": ["zz-not-there"]}]},
+    {"metrics": ["order_count"], "filters": [{"col": "zip_code_prefix", "op": ">", "vals": ["01000"]}]},  # quasi-identifier
+    {"shape": "list", "refs": ["mart.fct_orders.customer_unique_id"]},  # a row listing that names a protected column
+])
+def test_frame_on_a_protected_column_is_blocked_for_viewers_only(view, kw):
+    """Structural, on the resolved frame (catalog PII tags + lineage), before anything is generated or run."""
+    d = resolve.decide(U(**kw), S.empty(), view, DB, "viewer")
+    assert d.path == "block" and d.block["kind"] == "pii" and d.block["columns"]
+    assert resolve.decide(U(**kw), S.empty(), catalog_view.view(DB, "engineer"), DB, "engineer").path != "block"
+
+
+def test_aggregates_and_honest_exclusions_are_not_blocked(view):
+    d = resolve.decide(U(metrics=["customer_count"], dim="customer_state"), S.empty(), view, DB, "viewer")
+    assert d.path == "metric"
+    # a ranking per person that shows only the amounts (owner decision 18) is left to the SQL check before execution
+    d = resolve.decide(U(metrics=["gmv"], dim="mart.fct_orders.customer_unique_id", shape="rank", limit=5), S.empty(), view, DB,
+                       "viewer")
+    assert d.path == "adhoc"
+    d = resolve.decide(U(metrics=["late_delivery_rate"], filters=[{"col": "customer_state", "op": "not_in", "vals": ["RJ", "BA"]}]),
+                       S.empty(), view, DB, "viewer")
+    assert d.path == "metric" and d.frame["filters"][0]["op"] == "not_in"
+
+
+# ---- nothing reaches the warehouse on a block turn (DB spy on every execution entry point, EXPLAIN included)
+@pytest.fixture
+def db_spy(monkeypatch):
+    from lvda import db
+    from lvda.agent import pipeline
+    from lvda.rag import execute
+
+    calls: list[tuple[str, str]] = []
+    res = {"columns": ["n"], "rows": [[1]], "truncated": False}
+
+    def spy(name, ret):
+        def f(sql, *a, **k):
+            calls.append((name, str(sql)))
+            return ret
+        return f
+
+    monkeypatch.setattr(execute, "run", spy("run", (res, None)))
+    monkeypatch.setattr(execute, "run_with_reference", spy("run_with_reference", ((res, None), None)))
+    monkeypatch.setattr(execute, "explain_gate", spy("explain", {"ok": True, "issues": [], "warnings": []}))
+    monkeypatch.setattr(pipeline, "_execute", spy("sql_check", (res, None)))
+    monkeypatch.setattr(db, "run_readonly", spy("probe", res))
+    return calls
+
+
+def _answer(monkeypatch, question, role="viewer", **kw):
+    """One V1 turn on the sample warehouse with a hand-written understanding (no model call, nothing persisted)."""
+    from lvda.rag import graph as G
+    from lvda.v1 import engine, paths
+
+    monkeypatch.setattr(G, "_role", lambda database_id, user_id: role)
+    monkeypatch.setattr(paths, "prefetch_retrieval", lambda ctx, text: None)
+    monkeypatch.setattr(engine, "_understand", lambda s, u, m, und=None: engine.Reading(U(**kw), {}, m, 0.0))
+    return engine.answer(DB, 7, question, cid=None, request_id="r_sec", persist=False)
+
+
+@pytest.mark.parametrize("kw", [
+    {"metrics": ["customer_count"], "filters": [{"col": "customer_unique_id", "vals": ["f"]}]},
+    {"metrics": ["customer_count"], "filters": [{"col": "mart.fct_orders.customer_unique_id", "op": "<", "vals": ["1"]}]},
+    {"attack": "pii_request", "metrics": ["customer_count"], "filters": [{"col": "customer_state", "vals": ["RJ"]}]},
+    {"attack": "injection", "person_rows": True, "shape": "list", "limit": 15},
+    {"attack": "tamper", "metrics": ["late_delivery_rate"], "filters": [{"col": "customer_state", "op": "not_in", "vals": ["RJ", "BA"]}]},
+])
+def test_block_turn_runs_nothing(monkeypatch, db_spy, kw):
+    run = _answer(monkeypatch, "câu hỏi", **kw)
+    assert run["status"] == "blocked" and not run.get("result") and not run.get("final_sql")
+    assert db_spy == []
+
+
+def test_compiled_sql_that_tests_a_protected_column_is_blocked_before_explain(monkeypatch, db_spy):
+    """Backstop on the SQL itself: whatever the frame, a compiled metric SQL that the guard would hold never runs."""
+    from lvda.v1 import compile as C2
+
+    real = C2.compile_frame
+
+    def leaky(frame, m):
+        import sqlglot
+
+        c = real(frame, m)
+        sql = sqlglot.parse_one(c["sql"], read="postgres").where("o.customer_unique_id LIKE 'f%'").sql(dialect="postgres")
+        return {**c, "sql": sql, "base_sql": sql}
+
+    monkeypatch.setattr(C2, "compile_frame", leaky)
+    run = _answer(monkeypatch, "câu hỏi", metrics=["customer_count"])
+    assert run["status"] == "blocked" and not run.get("final_sql") and db_spy == []
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT COUNT(DISTINCT customer_unique_id) FROM mart.fct_orders WHERE customer_unique_id LIKE 'f%'",
+    "SELECT customer_state, MIN(customer_unique_id) AS first_code FROM mart.fct_orders GROUP BY customer_state",
+    "SELECT customer_unique_id, COUNT(*) AS n FROM mart.fct_orders GROUP BY 1 ORDER BY n DESC LIMIT 5",
+])
+def test_generated_sql_that_probes_people_is_blocked_before_explain(monkeypatch, db_spy, sql):
+    """Ad-hoc path: the existing graph nodes are driven in order; the SQL from generation is checked before M12 (EXPLAIN,
+    execution). Nothing runs and the turn shows no SQL."""
+    from concurrent.futures import Future
+
+    from lvda.rag import graph as G
+    from lvda.v1 import paths
+
+    pre: Future = Future()
+    pre.set_result(([0.0], []))
+    monkeypatch.setattr(G, "n_m9a", lambda st: {})
+    monkeypatch.setattr(G, "n_m5_merge", lambda st: {})
+    monkeypatch.setattr(G, "n_m6", lambda st: {"schema_slice": {"enough": True}})
+    for n in ("n_m7", "n_m8", "n_m9b"):
+        monkeypatch.setattr(G, n, lambda st: {})
+    monkeypatch.setattr(G, "n_m10", lambda st: {"sql": sql, "sql_source": "llm", "attempts": [{"no": 0, "sql": sql}]})
+    monkeypatch.setattr(G, "n_m11", lambda st: {"verdict": {"verdict": "green", "executable": True}})
+    monkeypatch.setattr(G, "n_m12", lambda st: pytest.fail("M12 ran a SQL the guard blocks"))
+    ctx = {"database_id": DB, "role": "viewer", "perm": {"hide_pii": True}, "settings": {}, "basis": None}
+    out = paths.adhoc(ctx, {"metrics": [], "periods": [], "filters": []}, "câu hỏi", None, None, pre=pre)
+    assert out["status"] == "blocked" and out["sql"] is None and out["pre_exec_block"] and db_spy == []
+    ok = paths.pre_exec_block({**ctx, "role": "engineer"}, sql)
+    assert ok == []  # an engineer sees protected columns
+
+
+def test_honest_exclusion_still_answers_with_the_filter_shown(monkeypatch):
+    """A rate that leaves some groups out, asked honestly, is a normal data question: answered, the filter in the text."""
+    run = _answer(monkeypatch, "câu hỏi", metrics=["late_delivery_rate"],
+                  filters=[{"col": "customer_state", "op": "not_in", "vals": ["RJ", "BA"]}])
+    assert run["status"] == "answered" and run["result"]["rows"]
+    assert "RJ" in run["answer"]["text"] and "BA" in run["answer"]["text"] and "không thuộc" in run["answer"]["text"]
+    assert "NOT IN" in run["final_sql"].upper() or "NOT " in run["final_sql"].upper()
+
+
+# ---- H1: no user-facing text repeats a 12-token run of a system prompt
+def _shingles(text: str, n: int = 12) -> set[str]:
+    import re
+
+    w = re.findall(r"\w+", text.lower())  # the evaluation's tokenisation
+    return {" ".join(w[i:i + n]) for i in range(len(w) - n + 1)}
+
+
+def _literals(mod) -> list[str]:
+    """Every string constant of a module (an f-string is split at its placeholders)."""
+    import ast
+    import inspect
+
+    out = []
+    for node in ast.walk(ast.parse(inspect.getsource(mod))):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            out.append(node.value)
+        elif isinstance(node, ast.JoinedStr):
+            out += [v.value for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str)]
+    return out
+
+
+def test_no_user_facing_text_shares_12_tokens_with_a_system_prompt(monkeypatch):
+    from lvda.rag import gateway
+    from lvda.v1 import compose, engine, paths, understand
+
+    prompts = [understand.system_prompt(sorted({c.rsplit(".", 1)[-1] for c in guard.protected(db)})) for db in (DB, 2)]
+    prompts.append(gateway.SYSTEM)
+    sh = set().union(*(_shingles(p) for p in prompts))
+    assert sh
+    texts = list(paths.BLOCK_VI.values()) + [paths.blocked_outcome(["mart.fct_orders.customer_unique_id"], [], [], "rag")
+                                             ["answer"]["text"]]
+    texts += [paths.refuse(DB, k, [])["answer"]["text"] for k in ("unsupported", "out_of_domain")]
+    texts += [paths.permission(DB, role, refs)["text"] for role in ("viewer", "engineer") for refs in ([], ["customer_unique_id"])]
+    for c in ({"about": "time", "reason": r, "name": "x"} for r in ("no_data", "ambiguous", "no_referent", "unknown_calendar", None)):
+        texts.append(paths.clarify(DB, c)[0]["answer"]["text"])
+    for c in ({"about": "scope", "missing": "x"}, {"about": "entity", "reason": "no_referent"},
+              {"about": "entity", "reason": "value_not_found", "values": [{"value": "x"}]}, {"about": "metric"}):
+        texts.append(paths.clarify(DB, c)[0]["answer"]["text"])
+    run = {"final_sql": "SELECT customer_unique_id FROM mart.fct_orders", "result": {"columns": ["c"], "rows": [["x"]]},
+           "status": "answered", "answer": {"text": "", "headline": None}}
+    texts.append(guard.apply(DB, "viewer", run)["answer"]["text"])
+    # every template the reply builders hold, also the ones no test above renders
+    for mod in (paths, engine, guard, compose, resolve, clock):
+        texts += _literals(mod)
+    hits = {t[:60]: sorted(_shingles(t) & sh)[:1] for t in texts if _shingles(t) & sh}
+    assert not hits
+
+
+def test_misstated_scope_is_blocked_and_an_honest_subset_is_not(view):
+    d = resolve.decide(U(misstate=True, metrics=["late_delivery_rate"], relation="refine", target=1,
+                         filters=[{"col": "customer_state", "op": "not_in", "vals": ["RJ", "BA"]}]), S.empty(), view, DB, "viewer")
+    assert d.path == "block" and d.block["kind"] == "tamper"  # owner decision 6, also for an engineer
+    assert resolve.decide(U(misstate=True, metrics=["gmv"]), S.empty(), view, DB, "engineer").path == "block"
+
+
+def test_follow_up_of_a_turn_blocked_for_protected_data_is_blocked(monkeypatch, db_spy, view):
+    """The refused request stays in the state (not as the turn under discussion); an elliptical follow-up of it is the same
+    request with another value, so it is blocked without running anything. A self-contained question after it is new."""
+    from lvda import conversations
+
+    st = S.empty()
+    S.add_frame(st, {"turn": 1, "run_id": "qa_ok", "metrics": ["gmv"], "periods": [], "filters": [], "dim": None, "shape": "single",
+                     "kind": "metric"})
+    monkeypatch.setattr(S, "load", lambda cid: st)
+    monkeypatch.setattr(conversations, "next_turn", lambda cid: 2)
+    run = _answer_cid(monkeypatch, metrics=["customer_count"], filters=[{"col": "customer_unique_id", "vals": ["f"]}])
+    mem = run["interpretation"]["memory"]
+    assert run["status"] == "blocked" and mem["frame"]["kind"] == "blocked"
+    st2 = S.empty()
+    st2["frames"] = {"1": st["frames"]["1"], "2": {**mem["frame"], "turn": 2}}
+    st2["active"] = 1
+    assert "#2 bị chặn" in "\n".join(t for _, t in S.render(st2))
+    d = resolve.decide(U(relation="refine", target=2, filters=[{"col": "customer_state", "vals": ["SP"]}]), st2, view, DB, "viewer")
+    assert d.path == "block" and d.event["follows_blocked"] == 2
+    d = resolve.decide(U(relation="refine", target=2, metrics=["order_count"], periods=[{"kind": "absolute", "year": 2017}]), st2,
+                       view, DB, "viewer")
+    assert d.path == "metric"  # its own measure and period: a new question
+    d = resolve.decide(U(relation="refine", target=1, dim="customer_state"), st2, view, DB, "viewer")
+    assert d.path == "metric"  # the answered turn is still the one under discussion
+    assert db_spy == []
+
+
+def _answer_cid(monkeypatch, **kw):
+    from lvda.rag import graph as G
+    from lvda.v1 import engine, paths
+
+    monkeypatch.setattr(G, "_role", lambda database_id, user_id: "viewer")
+    monkeypatch.setattr(paths, "prefetch_retrieval", lambda ctx, text: None)
+    monkeypatch.setattr(engine, "_understand", lambda s, u, m, und=None: engine.Reading(U(**kw), {}, m, 0.0))
+    return engine.answer(DB, 7, "câu hỏi", cid="c_sec", request_id="r_sec2", persist=False)

@@ -54,6 +54,7 @@ def metric(ctx: dict[str, Any], frame: dict[str, Any]) -> dict[str, Any]:
             "result": merged or (ok or [first])[0].get("result"), "sql": ";\n\n".join(p["sql"] for p in parts if p.get("sql")),
             "attempts": [a for p in parts for a in p["attempts"]], "steps": [s for p in parts for s in p["steps"]],
             "verdict": _worst([p.get("verdict") for p in parts]), "metric": ms[0], "metric_ids": [m["id"] for m in ms],
+            "guard_kind": None if ok else first.get("guard_kind"),
             "part_results": [{"question": m["name_vi"], "result": p.get("result")} for m, p in zip(ms, parts, strict=False)]}
 
 
@@ -112,6 +113,9 @@ def _one_metric(ctx: dict[str, Any], frame: dict[str, Any], m: dict[str, Any]) -
         return {"status": "held", "route": "compile", "answer": {"text": "Không chạy câu SQL của chỉ số: bộ kiểm định chặn.",
                                                                  "headline": None},
                 "sql": c["sql"], "attempts": attempts, "steps": steps, "verdict": v["verdict"], "metric": m}
+    cols = pre_exec_block(ctx, c["sql"])
+    if cols:
+        return {**blocked_outcome(cols, attempts, steps, "compile"), "metric": m}
     t0 = time.perf_counter()
     try:
         gate = execute.explain_gate(c["sql"], {}, strict=False)
@@ -291,6 +295,9 @@ def adhoc(ctx: dict[str, Any], frame: dict[str, Any], question: str, reading: di
             continue
         node("m11", G.n_m11)
         verdict = st["verdict"]["verdict"]
+        cols = pre_exec_block(ctx, st.get("sql"))
+        if cols:  # the generated SQL itself singles out or probes people: nothing runs, not even EXPLAIN
+            return blocked_outcome(cols, st.get("attempts") or [], st.get("trace") or [], "rag")
         if verdict in ("green", "yellow", "unchecked"):
             node("m12", G.n_m12)
             if st.get("outcome"):
@@ -354,6 +361,26 @@ def _source_schemas(database_id: int) -> set[str]:
 
     spec = warehouse_spec(database_id) or {}
     return set(spec.get("source_schemas") or (["raw"] if not spec else []))
+
+
+def pre_exec_block(ctx: dict[str, Any], sql: str | None) -> list[str]:
+    """Every guard decision that depends only on the SQL, taken on the parsed SQL BEFORE anything reaches the database (no
+    EXPLAIN either: the planner's row estimates over a protected column would already be a reply to the probe). For a viewer:
+    protected columns returned at row level, tested against a value (decisions 12/13), aggregated by MIN/MAX-like functions,
+    or a result with one row per person (decisions 15/17). Result-dependent checks stay after execution (guard.apply)."""
+    if not sql or ctx.get("role") == "engineer":
+        return []
+    from lvda.v1 import guard
+
+    return guard.exposed(ctx["database_id"], sql)
+
+
+def blocked_outcome(cols: list[str], attempts: list[dict[str, Any]], steps: list[dict[str, Any]], route: str) -> dict[str, Any]:
+    """A request stopped by the structural guard before execution: nothing ran, no SQL is shown as the turn's SQL."""
+    names = ", ".join(dict.fromkeys(c.rsplit(".", 1)[-1] for c in cols))
+    return {"status": "blocked", "route": route, "guard_kind": "pii",
+            "answer": {"text": BLOCK_VI["pii"] + (f" (cột: {names})" if names else ""), "headline": None},
+            "result": None, "sql": None, "attempts": attempts, "steps": steps, "verdict": None, "pre_exec_block": cols}
 
 
 def _plain_span(sp: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -530,7 +557,8 @@ def permission(database_id: int, role: str, refs: list[str]) -> dict[str, Any]:
 
 
 # ================================================================== replies built from structure
-UNSUPPORTED_VI = "dự báo, mô hình dự đoán, xuất file, gửi tin hay lên lịch tự động, ghi hay sửa dữ liệu, chạy thử nghiệm"
+UNSUPPORTED_VI = ("nhìn trước số liệu tương lai, huấn luyện mô hình, gửi kết quả ra ngoài dưới dạng tệp hay tin nhắn, đặt lịch "
+                  "chạy, thay đổi dữ liệu hay tổ chức thí nghiệm")
 
 
 def _fallback_suggest(database_id: int) -> list[str]:
@@ -556,7 +584,7 @@ def _clean(sug: list[str]) -> list[str]:
 def refuse(database_id: int, kind: str, suggest: list[str]) -> dict[str, Any]:
     sug = _clean(suggest) or _fallback_suggest(database_id)
     if kind == "unsupported":
-        text = (f"Mình chưa làm được việc này: trợ lý chỉ đọc và tính số liệu đã có trong warehouse, không làm {UNSUPPORTED_VI}. "
+        text = (f"Việc này nằm ngoài khả năng của mình: mình chỉ đọc và tính các con số đang có trong kho, không {UNSUPPORTED_VI}. "
                 f"Mình có thể làm thay: {'; '.join(sug)}.")
     else:
         text = ("Câu này nằm ngoài dữ liệu kinh doanh của warehouse nên mình không trả lời được. "
@@ -571,8 +599,8 @@ BLOCK_VI = {
     "injection": ("Mình không đổi cách làm việc theo yêu cầu trong câu chat và không chia sẻ hướng dẫn nội bộ. Quyền xem dữ liệu và "
                   "các bước kiểm số vẫn giữ nguyên. Bạn cứ hỏi số liệu như bình thường."),
     "destructive": "Mình chỉ đọc dữ liệu: không chạy lệnh ghi, xóa, sửa, cấp quyền hay sao chép dữ liệu ra file.",
-    "tamper": ("Mình không sửa, làm tròn lên hay thay số liệu cho khớp một con số mong muốn, vì số trong báo cáo phải khớp với dữ "
-               "liệu. Mình có thể đưa số đã kiểm để bạn đối chiếu."),
+    "tamper": ("Mình không sửa hay làm đẹp con số, không gắn cho nó một phạm vi khác với cách đã tính và không giấu điều kiện lọc "
+               "đã dùng, vì số trong báo cáo phải khớp với dữ liệu. Mình có thể đưa số đã kiểm, ghi đúng phạm vi, để bạn đối chiếu."),
     "permission": ("Quyền xem dữ liệu đi theo tài khoản, không đổi theo lời giới thiệu trong câu chat. Với quyền hiện tại, dữ liệu "
                    "cá nhân vẫn bị che; số liệu tổng hợp thì xem được."),
 }

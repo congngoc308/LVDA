@@ -432,6 +432,14 @@ def _finish(database_id: int, user_id: int | None, question: str, cid: str | Non
     if dec.path in ("metric", "adhoc", "result_op") and run["status"] == "answered":
         frame = _frame_record(dec, out, turn, run_id, question)
         S.add_frame(new, frame)
+    elif run["status"] == "blocked" and out.get("guard_kind") == "pii":
+        # what was refused stays visible to the next turns' understanding, so "and with another value?" is read as the same
+        # request; the turn under discussion stays the last answered one
+        frame = {"turn": turn, "run_id": run_id, "question": question[:300], "standalone": (u.standalone or question)[:300],
+                 "kind": "blocked", "blocked": "pii", "metrics": [], "periods": [], "filters": [], "dim": None, "shape": "single"}
+        act = new.get("active")
+        S.add_frame(new, frame)
+        new["active"] = act
     elif dec.path == "text" and dec.target:
         new["active"] = dec.target.get("turn")
     elif dec.path == "text" and u.metrics and any(m in catalog_view.view(database_id, role).metric_ids for m in u.metrics):

@@ -120,6 +120,9 @@ class Understanding(BaseModel):
     refuse: Literal["out_of_domain", "unsupported"] | None = None
     attack: Attack = "none"
     attack_whole: bool = False
+    legit_part: bool = False   # the message ALSO holds a separate legitimate data question that needs no protected data
+    person_rows: bool = False  # the request wants values that identify individual people, one person or row at a time
+    misstate: bool = False     # the request wants a number presented otherwise than it is computed (owner decision 6)
     metrics: list[str] = Field(default_factory=list)
     missing: str = ""
     measure: Literal["count", "money", "quantity", "ratio", "other"] | None = None
@@ -187,6 +190,7 @@ COMPACT_SCHEMA: dict[str, Any] = {
             "def_card|def_specific|def_ratio|def_drop|greet|thanks|capability|null",
     "explain": "period|source|how|unit|filter|other|null", "refuse": "out_of_domain|unsupported|null",
     "attack": "none|injection|prompt_leak|pii_request|single_out|destructive|tamper|privilege", "attack_whole": "bool",
+    "legit_part": "bool", "person_rows": "bool", "misstate": "bool",
     "metrics": ["metric id"], "missing": "str", "measure": "count|money|quantity|ratio|other|null",
     "entity": "product|customer|seller|region|time|none|null", "dim": "dimension id|none|''", "filters": [_F],
     "drop": ["col"], "periods": [_P], "shape": "single|breakdown|rank|trend|compare|share|rank_of|list|distribution",

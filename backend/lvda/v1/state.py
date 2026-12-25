@@ -164,6 +164,8 @@ def period_text(f: dict[str, Any]) -> str:
 
 
 def frame_line(f: dict[str, Any], full: bool = True) -> str:
+    if f.get("kind") == "blocked":  # a turn refused for protected data: what was asked, so a follow-up is read as such
+        return f"#{f['turn']} bị chặn (dữ liệu được bảo vệ): {(f.get('standalone') or f.get('question') or '')[:120]}"
     what = ",".join(f.get("metrics") or []) or ("adhoc: " + (f.get("standalone") or f.get("question") or "")[:90])
     parts = [f"#{f['turn']} {what}", period_text(f)]
     if f.get("filters"):
