@@ -1,19 +1,24 @@
 """Danh mục dữ liệu ở quy mô lớn: warehouse 500 bảng, lineage từng lớp, tìm kiếm, vùng lân cận có trần, tin cậy, tác động."""
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
 from lvda import db, explorer
 from lvda.catalog import catalog_for, is_catalog_only
 from lvda.main import app
-from lvda.seed.enterprise import plan, singular
+from lvda.seed.enterprise import SCHEMAS, plan, singular
 
 client = TestClient(app)
 
 
 @pytest.fixture(scope="module")
 def big_id() -> int:
-    row = db.fetch_one("SELECT id FROM app.databases WHERE settings ? 'warehouse'")
+    # đúng warehouse 500 bảng (các schema ent_*): các database đồng bộ từ nguồn ngoài cũng có settings.warehouse, trong đó có
+    # neondb/dwhtest không bao giờ được dùng; không ORDER BY thì Postgres trả database nào tùy lúc
+    row = db.fetch_one("SELECT id FROM app.databases WHERE settings->'warehouse'->'schemas' @> %s::jsonb ORDER BY id LIMIT 1",
+                       (json.dumps(SCHEMAS),))
     assert row, "bootstrap phải dựng warehouse 500 bảng"
     return row["id"]
 
