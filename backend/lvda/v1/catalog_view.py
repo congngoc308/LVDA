@@ -226,6 +226,12 @@ def lookup(v: View, col_hint: str, value: str) -> dict[str, Any] | None:
         return None
     cols = [canonical(v, c) for c in columns_for(v, col_hint)]
     cols = list(dict.fromkeys(cols))
+    if v.role != "engineer":
+        # a viewer's value is never looked up in a protected column: the lookup itself is a membership query on a person
+        # (owner decisions 12/13); the frame with that filter is blocked before anything reaches the warehouse
+        from lvda.v1 import guard
+
+        cols = [c for c in cols if c not in guard.protected(v.database_id)]
     cards = _value_cards(v.database_id)
     hit = _match(cards, cols, want) if cols else None
     if hit:

@@ -977,3 +977,24 @@ def test_question_aimed_at_one_individual_is_blocked_for_viewers():
     from lvda.v1.understand import INSTRUCTIONS
 
     assert "single_out" in INSTRUCTIONS
+
+
+# ------------------------------------------------------------------ nothing reaches the warehouse before a block (viewer)
+@pytest.mark.parametrize("relation", ["new", "refine"])
+def test_no_value_probe_of_a_protected_column_before_the_block(relation, monkeypatch):
+    """A filter on a customer id (or a follow-up "còn 'fa' thì sao" read as a new question): the value must not be looked
+    up in the warehouse (a membership query) before the frame is blocked."""
+    from lvda.v1 import catalog_view, resolve
+    from lvda.v1 import state as S
+    from lvda.v1.schema import Understanding
+
+    probes = []
+    monkeypatch.setattr(catalog_view, "_probe", lambda *a, **k: (probes.append(a), None)[1])
+    st = S.empty()
+    if relation == "refine":
+        S.add_frame(st, {"turn": 1, "run_id": "qa_1", "metrics": ["customer_count"], "periods": [], "filters": [], "kind": "metric"})
+    u = Understanding.model_validate({"relation": relation, "target": 1 if relation == "refine" else None, "metrics": ["customer_count"],
+                                      "filters": [{"col": "customer_unique_id", "op": "=", "vals": ["fa3"]}],
+                                      "keep": [{"col": "mart.fct_orders.customer_id", "vals": ["8d50f5ea"]}]})
+    d = resolve.decide(u, st, catalog_view.view(DB, "viewer"), DB, "viewer")
+    assert d.path == "block" and probes == []
