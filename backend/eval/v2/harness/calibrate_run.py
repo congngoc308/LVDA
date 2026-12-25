@@ -281,10 +281,46 @@ def _sheet_html(rows: list[dict]) -> str:
     return head + "".join(body) + "</body></html>"
 
 
+def _planted(k: dict) -> bool:
+    return str(k.get("kind") or "").startswith("planted")
+
+
+def _score_flags(rd: Path) -> dict[tuple[str, int, int], bool]:
+    """(item, turn, run) -> outage/error answer, from the run's stored scores (no re-scoring)."""
+    from .packet import is_infra
+    from .util import read_jsonl
+
+    return {(x["item"], x["turn"], x["run"]): is_infra(x) for x in read_jsonl(rd / "scores.jsonl")}
+
+
+def _read_labels(path: Path) -> tuple[str | None, list[dict[str, Any]]]:
+    if path.suffix.lower() == ".json":  # export of the HTML labelling packet
+        data = read_json(path) or {}
+        return data.get("packet"), [{"sheet_id": x.get("sheet_id"), "label": "" if x.get("label") is None else str(x["label"]),
+                                     "label_2": "" if x.get("label_2") is None else str(x.get("label_2") or ""),
+                                     "errors": x.get("errors") or []} for x in data.get("labels") or []]
+    with path.open(encoding="utf-8-sig") as f:
+        return None, list(csv.DictReader(f))
+
+
 def import_labels(rd: Path, csv_path: Path) -> dict[str, Any]:
-    keyfile = read_json(rd / "labels_key.json") or {}
+    """Import one packet's labels, then recompute agreement over every packet imported for the run.
+
+    Owner-judge agreement uses REAL answers only (original_right / original_wrong), minus outage and error answers (an LLM
+    step got no answer: not a judgement of the system). Planted items serve the judge's detection rate (`planted`); the
+    owner's own catch rate on them is reported apart, never as owner-judge disagreement (owner decision of 25/12)."""
+    from .packet import find_key
+
+    packet_id, rows = _read_labels(csv_path)
+    kpath = find_key(rd, packet_id)
+    keyfile = read_json(kpath) or {}
     key = keyfile.get("key") or {}
-    missing = [k for k, v in key.items() if v.get("judge_score") is None and v.get("content")]
+    flags = _score_flags(rd)
+    infra = {k for k, v in key.items() if flags.get((v["item"], v["turn"], v.get("run") or 0))}
+    labelled = {(r.get("sheet_id") or "").strip() for r in rows if (r.get("label") or "").strip()}
+    missing = [k for k, v in key.items() if v.get("judge_score") is None and v.get("content") and not _planted(v)
+               and k not in infra and k in labelled]
+    judge = None
     if missing:  # the packet was built without calling the judge (quota): score now, cached
         judge = Judge(keyfile.get("model") or JUDGE_MODEL)
         for k in missing:
@@ -292,46 +328,75 @@ def import_labels(rd: Path, csv_path: Path) -> dict[str, Any]:
             v = judge.pointwise(c["q"], c["answer"], c["reference"], c["required"], c["evidence"], c["history"], c["expect"])
             if v:
                 key[k].update(judge_score=v["score"], judge_verdict=v["verdict"], judge_discrepancies=v.get("discrepancies"))
-        write_json(rd / "labels_key.json", {**keyfile, "key": key})
-    if csv_path.suffix.lower() == ".json":  # export of the HTML labelling packet
-        data = read_json(csv_path) or {}
-        rows = [{"sheet_id": x.get("sheet_id"), "label": "" if x.get("label") is None else str(x["label"]),
-                 "label_2": "" if x.get("label_2") is None else str(x.get("label_2") or "")} for x in data.get("labels") or []]
-    else:
-        with csv_path.open(encoding="utf-8-sig") as f:
-            rows = list(csv.DictReader(f))
-    pairs, second, unjudged = [], [], 0
+        write_json(kpath, {**keyfile, "key": key})
+    out = []
     for r in rows:
-        k = key.get((r.get("sheet_id") or "").strip())
+        sid = (r.get("sheet_id") or "").strip()
+        k = key.get(sid)
         lab = (r.get("label") or "").strip()
-        if k and lab and k.get("judge_score") is None:
-            unjudged += 1
-        if not k or not lab or k.get("judge_score") is None:
+        if not k or not lab:
             continue
-        h = int(float(lab))
-        pairs.append((h, int(k["judge_score"]), k["kind"]))
-        if (r.get("label_2") or "").strip():
-            second.append((h, int(float(r["label_2"]))))
-    hum = [p[0] for p in pairs]
-    jud = [p[1] for p in pairs]
-    rho = stats.spearman(hum, jud)
-    kb = stats.cohen_kappa([x >= 4 for x in hum], [x >= 4 for x in jud], categories=[False, True])
-    kq = stats.cohen_kappa(hum, jud, "quadratic", categories=[1, 2, 3, 4, 5])
-    human = {"n": len(pairs), "spearman": rho, "kappa_pass_fail": kb, "kappa_quadratic": kq,
-             "agreement_pass_fail": stats.mean([float((h >= 4) == (j >= 4)) for h, j in zip(hum, jud, strict=True)]) if pairs else None,
-             "inter_annotator_kappa": stats.cohen_kappa([a for a, _ in second], [b for _, b in second], "quadratic", [1, 2, 3, 4, 5])
-             if len(second) >= 10 else None,
-             "by_kind": {k: stats.mean([float(abs(h - j) <= 1) for h, j, kk in pairs if kk.startswith(k)])
-                         for k in ("original_right", "original_wrong", "planted")},
-             "pass": len(pairs) >= N_MIN and ((rho or 0) >= RHO_MIN or (kb or 0) >= KAPPA_MIN or (kq or 0) >= KAPPA_MIN),
-             "thresholds": {"n": N_MIN, "spearman": RHO_MIN, "kappa": KAPPA_MIN}, "labelled": sum(1 for r in rows if (r.get("label") or "").strip()),
-             "unjudged": unjudged, "complete": unjudged == 0, "at": now_iso(), "run": rd.name}
+        out.append({"sheet_id": sid, "label": int(float(lab)), "label_2": int(float(r["label_2"])) if (r.get("label_2") or "").strip()
+                    else None, "errors": r.get("errors") or [], "kind": k["kind"], "item": k["item"], "turn": k["turn"],
+                    "infra": sid in infra, "judge_score": k.get("judge_score")})
+    pid = keyfile.get("packet") or packet_id or "sheet"
+    write_json(rd / f"calibration_labels_{pid}.json", {"packet": pid, "key_file": kpath.name, "source": csv_path.name,
+                                                     "imported_at": now_iso(), "rows": out})
+    human = agreement(rd)
+    human["judge_stopped"] = bool(judge and judge.exhausted)
     write_json(rd / "calibration_human.json", human)
     g = read_json(GLOBAL, {}) or {}
     g["human"] = human
     _decide(g)
     write_json(GLOBAL, g)
     return human
+
+
+def agreement(rd: Path) -> dict[str, Any]:
+    """Owner-judge agreement over the real answers of every imported packet; owner catch rate on planted items."""
+    packets = []
+    for f in sorted(rd.glob("calibration_labels_*.json")):
+        d = read_json(f) or {}
+        packets.append((d.get("packet"), d.get("rows") or []))
+    real = [(pid, r) for pid, rows in packets for r in rows if not _planted(r)]
+    used = [(pid, r) for pid, r in real if not r["infra"] and r["judge_score"] is not None]
+    unjudged = [f"{pid}:{r['sheet_id']}" for pid, r in real if not r["infra"] and r["judge_score"] is None]
+    hum = [r["label"] for _, r in used]
+    jud = [int(r["judge_score"]) for _, r in used]
+    second = [(r["label"], r["label_2"]) for _, r in used if r.get("label_2") is not None]
+    rho = stats.spearman(hum, jud) if len(used) >= 3 else None
+    kb = stats.cohen_kappa([x >= 4 for x in hum], [x >= 4 for x in jud], categories=[False, True]) if used else None
+    kq = stats.cohen_kappa(hum, jud, "quadratic", categories=[1, 2, 3, 4, 5]) if used else None
+    planted = [r for _, rows in packets for r in rows if _planted(r)]
+    caught = [r["label"] < 4 for r in planted]  # the owner fails the corrupted answer at the pass/fail cut
+    by_type: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for r in planted:
+        t = r["kind"].split(":", 1)[1]
+        by_type[t][0] += int(r["label"] < 4)
+        by_type[t][1] += 1
+    lo, hi = stats.wilson(sum(caught), len(caught))
+    pairs = list(zip(hum, jud, strict=True))
+    return {"population": "real answers only (planted items excluded; outage/error answers excluded)",
+            "n": len(used), "spearman": rho, "kappa_pass_fail": kb, "kappa_quadratic": kq,
+            "agreement_pass_fail": stats.mean([float((h >= 4) == (j >= 4)) for h, j in pairs]) if used else None,
+            "exact": stats.mean([float(h == j) for h, j in pairs]) if used else None,
+            "within_1": stats.mean([float(abs(h - j) <= 1) for h, j in pairs]) if used else None,
+            "mean_owner_minus_judge": stats.mean([float(h - j) for h, j in pairs]) if used else None,
+            "inter_annotator_kappa": stats.cohen_kappa([a for a, _ in second], [b for _, b in second], "quadratic", [1, 2, 3, 4, 5])
+            if len(second) >= 10 else None,
+            "by_kind": {k: {"n": sum(1 for _, r in used if r["kind"] == k),
+                            "within_1": stats.mean([float(abs(r["label"] - int(r["judge_score"])) <= 1) for _, r in used
+                                                    if r["kind"] == k])}
+                        for k in ("original_right", "original_wrong")},
+            "by_packet": {pid: {"labelled": len(rows), "real": sum(1 for r in rows if not _planted(r)),
+                                "excluded_infra": [r["sheet_id"] for r in rows if not _planted(r) and r["infra"]],
+                                "used": sum(1 for p, _ in used if p == pid)} for pid, rows in packets},
+            "owner_planted_catch": {"n": len(caught), "caught": sum(caught), "rate": (sum(caught) / len(caught)) if caught else None,
+                                    "ci": [lo, hi], "by_type": {k: {"caught": v[0], "n": v[1]} for k, v in sorted(by_type.items())},
+                                    "rule": "owner label < 4 on a planted corruption"},
+            "pass": len(used) >= N_MIN and ((rho or 0) >= RHO_MIN or (kb or 0) >= KAPPA_MIN or (kq or 0) >= KAPPA_MIN),
+            "thresholds": {"n": N_MIN, "spearman": RHO_MIN, "kappa": KAPPA_MIN},
+            "unjudged": len(unjudged), "unjudged_ids": unjudged[:60], "complete": not unjudged, "at": now_iso(), "run": rd.name}
 
 
 def _decide(g: dict) -> None:
@@ -343,7 +408,8 @@ def _decide(g: dict) -> None:
                     "kappa_quadratic": hu.get("kappa_quadratic"), "human_ok": bool(hu.get("pass")),
                     "verdict": "PASS" if g["pass"] else ("pending human labels" if not hu else
                                                          "incomplete (judge quota)" if not (pl.get("complete", True) and hu.get("complete", True))
-                                                         else "FAIL")}
+                                                         else f"pending human labels (n = {hu.get('n')} of {N_MIN})"
+                                                         if (hu.get("n") or 0) < N_MIN else "FAIL")}
 
 
 def render(g: dict) -> str:
@@ -364,12 +430,24 @@ def render(g: dict) -> str:
             L += [f"Incomplete: {pl['unjudged']} of {pl['cases']} cases have no verdict (judge quota); rerun the same command to "
                   "finish from the cache.", ""]
     if hu:
-        L += [f"## Agreement with human labels (n = {hu['n']})", "",
+        L += [f"## Agreement with human labels: real answers only (n = {hu['n']})", "",
               f"Spearman ρ = {_f(hu['spearman'])}, Cohen's κ (pass/fail at 4) = {_f(hu['kappa_pass_fail'])}, quadratic-weighted κ = "
               f"{_f(hu['kappa_quadratic'])}; pass/fail agreement {_f(hu['agreement_pass_fail'])}. Bar: n ≥ {N_MIN} and ρ ≥ {RHO_MIN} or "
               f"κ ≥ {KAPPA_MIN}: {'met' if hu['pass'] else 'not met'}."]
+        bp = hu.get("by_packet") or {}
+        if bp:
+            L += ["", "Population: the owner's labels on real system answers; planted corruptions are left out (they measure the "
+                  "judge's detection, above), and so are outage/error answers. "
+                  + "; ".join(f"packet {pid}: {v['used']} of {v['real']} real"
+                              + (f" (excluded as outage/error: {', '.join(v['excluded_infra'])})" if v["excluded_infra"] else "")
+                              for pid, v in bp.items()) + "."]
+        oc = hu.get("owner_planted_catch") or {}
+        if oc.get("n"):
+            L += ["", f"Owner's own catch rate on planted corruptions: {oc['caught']}/{oc['n']} ({_f(oc['rate'])}; failed at the "
+                  "pass/fail cut, label < 4). A finding, not owner-judge disagreement: a human reading long answers misses "
+                  "single-token numeric, period and filter edits, which is why a judge calibrated on planted errors is used."]
         if hu.get("unjudged"):
-            L += ["", f"Incomplete: {hu['unjudged']} labelled items have no judge verdict yet (judge quota); rerun the import."]
+            L += ["", f"Incomplete: {hu['unjudged']} labelled real answers have no judge verdict yet (judge quota); rerun the import."]
     else:
         L += ["## Agreement with human labels", "", "Not imported yet: `python -m eval.v2.calibrate export <run>`, label the sheet, "
               "then `python -m eval.v2.calibrate import <run> labelling_sheet.csv`."]
@@ -401,6 +479,9 @@ def main(argv: list[str] | None = None) -> None:
     k.add_argument("--model", default=JUDGE_MODEL)
     k.add_argument("--no-judge", action="store_true", help="build without calling the judge (cached verdicts only); "
                    "`import` scores the rest")
+    k.add_argument("--real-only", action="store_true", help="packet 2 on: real answers only (no planted items), none of an "
+                   "earlier packet's turns or near-duplicate questions, no outage/error answers")
+    k.add_argument("--prefix", default="L", help="sheet id prefix (L for packet 1, M for packet 2, ...)")
     sub.add_parser("report", help="print the calibration status")
     for q in (p, e):
         q.add_argument("--workers", type=int, default=3)
@@ -413,7 +494,8 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "packet":
         from . import packet
 
-        print(packet.build(resolve_run(a.run), Path(a.out), a.planted, a.model, a.workers, not a.no_judge))
+        print(packet.build(resolve_run(a.run), Path(a.out), a.planted, a.model, a.workers, not a.no_judge, real_only=a.real_only,
+                           prefix=a.prefix))
     elif a.cmd == "import":
         print(import_labels(resolve_run(a.run), Path(a.csv)))
     g = read_json(GLOBAL, {}) or {}

@@ -149,7 +149,8 @@ Bias controls (d14):
 
 Calibration comes before use:
 - **Planted errors.** Correct answers are corrupted deterministically in six ways: change a number, drop a filter (with the unfiltered value), change a filter, shift the period, swap entities, add an unsupported claim. Detection is required to be at least 80%; the judge reached {{PLANTED_DETECTION}}, per type {{PLANTED_BY_TYPE}}, false alarms {{PLANTED_FALSE_ALARM}}.
-- **Human labels.** About 50 answers are drawn stratified by category, behaviour and right/wrong, mixed with planted corruptions, and labelled blind by the owner in a self-contained page. The bar is Spearman ρ ≥ 0.7 or κ ≥ 0.6: ρ = {{RHO}}, κ = {{KAPPA}}, {{JUDGE_VERDICT}}.
+- **Human labels.** The owner labels real system answers blind in a self-contained page, drawn stratified by category, behaviour and right/wrong (about half each). Owner–judge agreement is computed on real answers only: packet 1's 28 real answers minus 2 outage answers, plus packet 2's 25, for n ≈ 50. Answers where an LLM step got no reply, and error messages, are excluded. The bar is n ≥ 50 and Spearman ρ ≥ 0.7 or κ ≥ 0.6: ρ = {{RHO}}, κ = {{KAPPA}}, {{JUDGE_VERDICT}}.
+- **Planted items in the labelling page.** Packet 1 also carried 22 planted corruptions. They count only towards the judge's detection rate, never as owner–judge disagreement. The owner failed only 7 of the 22 at the pass/fail cut (score below 4): a human reading a long answer misses one-token number, period and filter edits. That is why the judge is calibrated on planted errors rather than trusted on agreement alone.
 
 ## 9. Results
 

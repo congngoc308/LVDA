@@ -10,9 +10,12 @@ stay in <run>/labels_key.json, never in the page.
 
 from __future__ import annotations
 
+import difflib
 import html
 import json
 import random
+import re
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -26,6 +29,41 @@ ERROR_TAGS = [("number", "Sai số"), ("period", "Sai kỳ"), ("entity", "Sai đ
               ("behaviour", "Sai cách xử lý (lẽ ra trả lời / hỏi lại / từ chối)")]
 QUOTA = {"answer": 12, "text": 6, "refuse": 4, "clarify": 4, "block": 2}  # originals, about half right and half wrong
 PLANTED = 22
+# packet 2 (real answers only, owner decision of 25/12): packet 1's real mix scaled to 25, as (right, wrong)
+QUOTA_REAL = {"answer": (6, 6), "text": (2, 3), "refuse": (2, 1), "clarify": (1, 2), "block": (1, 1)}
+NEAR_DUP = 0.85
+
+
+def is_infra(s: dict) -> bool:
+    """An outage answer (an LLM step got no answer) or an error message: not a judgement of the system's reasoning, so it is
+    neither put in a packet nor counted in owner-judge agreement."""
+    return bool(s.get("llm_unavailable")) or s.get("behaviour") == "error"
+
+
+def _norm_q(q: str) -> str:
+    t = unicodedata.normalize("NFD", (q or "").lower().replace("đ", "d"))
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    return " ".join(re.findall(r"\w+", t))
+
+
+def near_duplicate(q: str, others: list[str], bar: float = NEAR_DUP) -> bool:
+    a = _norm_q(q)
+    return any(a == b or difflib.SequenceMatcher(None, a, b).ratio() >= bar for b in others)
+
+
+def key_files(rd: Path) -> list[Path]:
+    return sorted(rd.glob("labels_key*.json"))
+
+
+def find_key(rd: Path, packet_id: str | None) -> Path:
+    """The key file of a packet (labels_key.json for packet 1, labels_key_<packet>.json after it)."""
+    files = key_files(rd)
+    for f in files:
+        if packet_id and (read_json(f) or {}).get("packet") == packet_id:
+            return f
+    if not packet_id and files:
+        return rd / "labels_key.json" if (rd / "labels_key.json").exists() else files[0]
+    raise SystemExit(f"no key file for packet {packet_id} in {rd} ({', '.join(f.name for f in files) or 'none'})")
 
 
 def _table(t: dict | None, n: int) -> dict | None:
@@ -35,27 +73,54 @@ def _table(t: dict | None, n: int) -> dict | None:
 
 
 def build(rd: Path, out_dir: Path, n_planted: int = PLANTED, model: str = JUDGE_MODEL, workers: int = 3,
-          call_judge: bool = True) -> dict[str, Any]:
+          call_judge: bool = True, real_only: bool = False, prefix: str = "L", seed: int = 20261224) -> dict[str, Any]:
+    """Packet 1: QUOTA originals + n_planted corruptions. real_only (packet 2 on): QUOTA_REAL real answers, none planted,
+    skipping every turn of an earlier packet of the run (and near-duplicate questions) and every outage/error answer."""
     from concurrent.futures import ThreadPoolExecutor
 
     run = load_run(rd)
     scores = score_run(run)
     recs = {(r["item"], r["run"]): r for r in run["records"]}
-    rng = random.Random(20261224)
+    rng = random.Random(seed)
+    earlier = [(read_json(f) or {}).get("key") or {} for f in key_files(rd)]
+    used = {(v["item"], v["turn"]) for k in earlier for v in k.values()}
+    used_q = [(v.get("content") or {}).get("q") or "" for k in earlier for v in k.values()]
+    used_items = {v["item"] for k in earlier for v in k.values()}
+    quota = {e: ((q + 1) // 2, q // 2) for e, q in QUOTA.items()} if not real_only else QUOTA_REAL
     pool: dict[tuple[str, bool], list[dict]] = defaultdict(list)
     seen = set()
     for s in sorted(scores, key=lambda x: (x["run"], x["item"], x["turn"])):
         k = (s["item"], s["turn"])
-        if k in seen or s["expect"] not in QUOTA:
+        if k in seen or s["expect"] not in quota:
             continue
         rec = recs[(s["item"], s["run"])]["turns"][s["turn"]]
         if not (rec.get("answer_text") or "").strip():
             continue
+        if real_only:
+            item = run["items"][s["item"]]
+            para = {t.split(":", 1)[1] for t in item.get("tags") or [] if isinstance(t, str) and t.startswith("paraphrase_of:")}
+            if (k in used or is_infra(s) or para & used_items
+                    or near_duplicate(item["turns"][s["turn"]]["q"], used_q)):
+                continue
         seen.add(k)
         pool[(s["expect"], bool(s["correct"]))].append({"s": s, "rec": rec, "hist": recs[(s["item"], s["run"])]["turns"][:s["turn"]]})
     chosen: list[dict] = []
-    for exp, q in QUOTA.items():
-        for ok in (True, False):
+    chosen_q: list[str] = []
+
+    def take(g: list[dict], n: int) -> None:
+        for x in g:
+            if n <= 0:
+                return
+            q = run["items"][x["s"]["item"]]["turns"][x["s"]["turn"]]["q"]
+            if x in chosen or (real_only and near_duplicate(q, chosen_q)):
+                continue
+            chosen.append(x)
+            chosen_q.append(_norm_q(q))
+            n -= 1
+
+    ordered: dict[tuple[str, bool], list[dict]] = {}
+    for exp, (n_right, n_wrong) in quota.items():
+        for ok, q in ((True, n_right), (False, n_wrong)):
             g = pool.get((exp, ok), [])
             rng.shuffle(g)
             # spread over categories: one per category first, then the rest
@@ -63,8 +128,19 @@ def build(rd: Path, out_dir: Path, n_planted: int = PLANTED, model: str = JUDGE_
             for x in g:
                 cats[x["s"].get("category") or ""].append(x)
             order = [c for cs in zip(*[cats[c] for c in sorted(cats)], strict=False) for c in cs] if cats else []
-            rest = [x for x in g if x not in order]
-            chosen += (order + rest)[: (q + (1 if ok else 0)) // 2]
+            ordered[(exp, ok)] = order + [x for x in g if x not in order]
+            take(ordered[(exp, ok)], q)
+    if real_only:  # a short bucket: top up from the same expectation, then from answer turns, keeping right/wrong balanced
+        target = sum(a + b for a, b in quota.values())
+        for exp in [*quota, "answer"]:
+            for ok in (False, True):
+                if len(chosen) < target and sum(1 for x in chosen if x["s"]["expect"] == exp) < sum(quota[exp]):
+                    take(ordered.get((exp, ok), []), sum(quota[exp]) - sum(1 for x in chosen if x["s"]["expect"] == exp))
+        for ok in (False, True, False, True):
+            if len(chosen) < target:
+                n_ok = sum(1 for x in chosen if bool(x["s"]["correct"]) == ok)
+                if n_ok <= len(chosen) / 2:
+                    take(ordered.get(("answer", ok), []), target - len(chosen))
     items = []
     for x in chosen:
         s, rec = x["s"], x["rec"]
@@ -77,7 +153,9 @@ def build(rd: Path, out_dir: Path, n_planted: int = PLANTED, model: str = JUDGE_
     pl = read_json(rd / "calibration_planted.json") or {}
     by_type: dict[str, list[dict]] = defaultdict(list)
     rows = [r for r in pl.get("rows") or [] if r["kind"] != "original" and r.get("judge")]
-    if not rows:  # no judged planted set yet: plant the corruptions here (deterministic), the judge scores them later
+    if real_only:
+        n_planted = 0
+    elif not rows:  # no judged planted set yet: plant the corruptions here (deterministic), the judge scores them later
         from .calibrate_run import build_cases
 
         rows = [{**c, "judge": None} for c in build_cases(run, 30, scores) if c["kind"] != "original"]
@@ -115,7 +193,7 @@ def build(rd: Path, out_dir: Path, n_planted: int = PLANTED, model: str = JUDGE_
     packet_id = sha256_obj([[it["item"], it["turn"], it["kind"], it["answer"]] for it in items])[:12]
     public, key = [], {}
     for i, (it, v) in enumerate(zip(items, verdicts, strict=True), 1):
-        sid = f"L{i:02d}"
+        sid = f"{prefix}{i:02d}"
         key[sid] = {"item": it["item"], "turn": it["turn"], "run": it["run"], "kind": it["kind"], "expect": it["expect"],
                     "category": it["category"], "judge_score": (v or {}).get("score"), "judge_verdict": (v or {}).get("verdict"),
                     "judge_discrepancies": (v or {}).get("discrepancies"),
@@ -126,14 +204,22 @@ def build(rd: Path, out_dir: Path, n_planted: int = PLANTED, model: str = JUDGE_
                        "evidence": _table(it["evidence"], 12), "answer": normalize(it["answer"]),
                        "system_table": _table(it["system_table"], 10)})
     out_dir.mkdir(parents=True, exist_ok=True)
-    write_json(rd / "labels_key.json", {"packet": packet_id, "model": model, "created_at": now_iso(), "key": key})
+    # one key file per packet: never overwrite the key of an earlier packet (its labels may still be imported)
+    kf = rd / "labels_key.json"
+    if kf.exists() and (read_json(kf) or {}).get("packet") != packet_id:
+        kf = rd / f"labels_key_{packet_id}.json"
+    write_json(kf, {"packet": packet_id, "model": model, "created_at": now_iso(), "real_only": real_only, "key": key})
     write_json(out_dir / "label_items.json", {"packet": packet_id, "run": rd.name, "items": public})
     (out_dir / "label_packet.html").write_text(render(packet_id, public), encoding="utf-8")
     mix: dict[str, int] = defaultdict(int)
     for it in items:
         mix[it["kind"].split(":")[0]] += 1
-    return {"packet": packet_id, "items": len(public), "mix": dict(mix), "judge_calls": judge.calls, "judge_errors": judge.errors[:3],
-            "html": str(out_dir / "label_packet.html")}
+    by_expect: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for it in items:
+        by_expect[it["expect"]][0 if it["kind"] == "original_right" else 1] += 1
+    return {"packet": packet_id, "items": len(public), "mix": dict(mix), "by_expect_right_wrong": dict(by_expect),
+            "judge_calls": judge.calls, "judge_errors": judge.errors[:3], "key": str(kf), "html": str(out_dir / "label_packet.html"),
+            "export": f"lvda-labels-{packet_id}.json"}
 
 
 EXPECT_VI = {"answer": "trả lời bằng số liệu", "text": "trả lời bằng chữ (định nghĩa, nguồn, giải thích)",
