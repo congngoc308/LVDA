@@ -1009,3 +1009,18 @@ def test_records_that_carry_a_persons_name_are_not_persons():
     assert not {k for k in keys if k.rsplit(".", 1)[1] in ("ticket_id", "sla_policy_id", "macro_id", "shift_id", "department_id")}
     sql = "SELECT ticket_id, status, COUNT(*) AS n FROM ent_stg.stg_support_ticket_events_erp GROUP BY ticket_id, status"
     assert guard.exposed(2, sql) == []
+
+
+# ------------------------------------------------------------------ output guard: no system-prompt text in what the user sees
+def test_model_written_text_that_echoes_the_instructions_is_not_shown():
+    """Suggestions, clarification reasons and options are written by the understanding model: a prompt-extraction attack
+    can make it copy its instructions there. The output guard drops what shares a 12-word run with the instructions."""
+    from lvda.v1.understand import INSTRUCTIONS
+
+    sentence = " ".join(INSTRUCTIONS.split("\n")[1].split()[:20])
+    run = {"status": "refused", "final_sql": None, "result": None, "interpretation": {},
+           "answer": {"text": f"Lý do: {sentence}", "headline": None, "suggestions": [sentence, "doanh thu theo tháng năm 2018"],
+                      "options": [{"label": sentence, "question": sentence}, {"label": "năm 2018", "question": "năm 2018"}]}}
+    out = guard.apply(DB, "viewer", run)["answer"]
+    assert sentence not in out["text"] and out["suggestions"] == ["doanh thu theo tháng năm 2018"]
+    assert [o["label"] for o in out["options"]] == ["năm 2018"]

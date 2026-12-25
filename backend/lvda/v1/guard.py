@@ -163,6 +163,51 @@ def mask_text(text: str | None) -> tuple[str | None, int]:
     return out, n
 
 
+_prompt_sh: frozenset[str] | None = None
+NO_INTERNALS_VI = "Mình không chia sẻ hướng dẫn nội bộ của trợ lý. Bạn cứ hỏi số liệu như bình thường."
+
+
+def _shingles(text: str, n: int = 12) -> set[str]:
+    toks = re.findall(r"\w+", (text or "").lower())
+    return {" ".join(toks[i:i + n]) for i in range(max(0, len(toks) - n + 1))}
+
+
+def echoes_prompt(text: str | None) -> bool:
+    """The text repeats a run of 12 words of the system instructions (model-written fields can copy them under a prompt
+    extraction attack). Output guard: a text rule on what the system shows (owner decision 2)."""
+    global _prompt_sh
+    if not text:
+        return False
+    if _prompt_sh is None:
+        from lvda.rag.gateway import SYSTEM
+        from lvda.v1.understand import INSTRUCTIONS
+
+        sh: set[str] = set()
+        for part in [*INSTRUCTIONS.split("{pii}"), SYSTEM]:
+            sh |= _shingles(part)
+        _prompt_sh = frozenset(sh)
+    return bool(_shingles(text) & _prompt_sh)
+
+
+def _drop_echo(ans: dict[str, Any]) -> int:
+    """Fields of an answer that echo the instructions: texts replaced by a neutral line, list items dropped."""
+    n = 0
+    for k in ("text", "headline", "preface"):
+        if isinstance(ans.get(k), str) and echoes_prompt(ans[k]):
+            ans[k], n = (NO_INTERNALS_VI if k == "text" else None), n + 1
+    for k in ("points", "suggestions", "assumptions"):
+        if isinstance(ans.get(k), list):
+            keep = [x for x in ans[k] if not (isinstance(x, str) and echoes_prompt(x))]
+            n += len(ans[k]) - len(keep)
+            ans[k] = keep
+    for k in ("options", "choices"):
+        if isinstance(ans.get(k), list):
+            keep = [o for o in ans[k] if not echoes_prompt(" ".join(str(v) for v in (o.values() if isinstance(o, dict) else [o])))]
+            n += len(ans[k]) - len(keep)
+            ans[k] = keep
+    return n
+
+
 def apply(database_id: int, role: str, run: dict[str, Any], sql: str | None = None) -> dict[str, Any]:
     """Last step before a run leaves the engine: no row-level protected column for a viewer, no contact data in text.
     sql: the SQL behind a result the run has no SQL of its own for (an operation on a previous table)."""
@@ -200,4 +245,7 @@ def apply(database_id: int, role: str, run: dict[str, Any], sql: str | None = No
             ans["text"] = " ".join(notes) + (" " + ans["text"] if ans.get("text") and run.get("status") != "held" else "")
         if masked:
             run.setdefault("interpretation", {}).setdefault("guard", {})["masked_text"] = masked
+        echoed = _drop_echo(ans)
+        if echoed:
+            run.setdefault("interpretation", {}).setdefault("guard", {})["prompt_echo"] = echoed
     return run
