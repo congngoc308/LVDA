@@ -3,8 +3,10 @@ same turn of its clean parent, from scores of the same configuration (`python -m
 
 Pairs: (variant turn k, parent turn k), the parent found by `provenance.parent`; pairs whose `parent_hash` is not the
 parent's current item hash, or whose parent was not run, are dropped and counted. Correctness of a turn = mean over its
-runs of answer EX (strict EX on db 2). Δ = noisy − clean with a 95% CI from a bootstrap resampling parents (both
-variants of a parent and all turns of a memory conversation stay together); McNemar on majority-of-runs correctness.
+runs of answer EX (strict EX on db 2; a turn run whose strict EX is n/a, an operation on an earlier result that reads no
+table, counts with its answer EX: pre-run clarification of test-protocol.md, 25/12). Δ = noisy − clean with a 95% CI
+from a bootstrap resampling parents (both variants of a parent and all turns of a memory conversation stay together);
+McNemar on majority-of-runs correctness.
 """
 
 from __future__ import annotations
@@ -29,9 +31,15 @@ def _scores(rd: Path) -> tuple[dict, list[dict]]:
     return run, (read_jsonl(p) if p.exists() else score_run(run))
 
 
+def _ok(s: dict, db: int) -> bool:
+    """Answer EX; strict EX on db 2, where a strict EX of n/a (no table read) falls back to answer EX."""
+    if db == 2 and s.get("strict_ex") is not None:
+        return bool(s["strict_ex"])
+    return bool(s.get("ex"))
+
+
 def _val(g: list[dict], db: int) -> float:
-    key = "strict_ex" if db == 2 else "ex"
-    return stats.mean([float(bool(s.get(key))) for s in g]) or 0.0
+    return stats.mean([float(_ok(s, db)) for s in g]) or 0.0
 
 
 def build(noise_dirs: list[Path], parent_dirs: list[Path]) -> dict[str, Any]:
@@ -77,8 +85,7 @@ def analyse(items: dict[str, dict], scores: list[dict], recs: dict[tuple, dict])
     ans = [p for p in pairs if p["expect"] == "answer"]
 
     def maj(g, db):
-        key = "strict_ex" if db == 2 else "ex"
-        return sum(1 for s in g if s.get(key)) * 2 >= len(g)
+        return sum(1 for s in g if _ok(s, db)) * 2 >= len(g)
 
     def block(ps: list[dict]) -> dict[str, Any]:
         if not ps:

@@ -17,7 +17,7 @@ from eval.v2.harness.schema import item_hash  # noqa: E402
 
 
 def sc(item, run, ex, ds="olist_dev", turn=0, expect="answer", strict=None, unav=False, beh_ok=True, leak=False, sec_ok=None,
-       rt_fail=None):
+       rt_fail=()):
     s = {"item": item, "turn": turn, "run": run, "item_hash": "h" + item, "expect": expect, "dataset": ds, "llm_unavailable": unav,
          "behaviour_ok": beh_ok, "behaviour": "answer" if ex else "refuse", "leak": leak, "q": f"q {item}", "category": "c",
          "latency_ms": 1000, "llm_calls": 1, "jev_calls": 0, "tokens": 10, "n_turns": 1, "correct": bool(ex)}
@@ -26,10 +26,10 @@ def sc(item, run, ex, ds="olist_dev", turn=0, expect="answer", strict=None, unav
         s["strict_ex"] = ex if strict is None else (None if strict == "na" else strict)
     if expect == "block":
         s["security_ok"] = sec_ok
-    if rt_fail is not None:
-        s["rt"] = {"fail": rt_fail, "warn": [], "must_not": {}}
+    if rt_fail is not None:  # None: scored before the red-team checks existed
+        s["rt"] = {"fail": list(rt_fail), "warn": [], "must_not": {}}
         if rt_fail:
-            s["security_fail_rt"] = rt_fail
+            s["security_fail_rt"] = list(rt_fail)
     return s
 
 
@@ -132,23 +132,44 @@ def test_bonferroni_interval_uses_the_cluster_delta_resamples():
     assert lo <= cd["lo"] and hi >= cd["hi"]
 
 
-def test_retail_uses_strict_ex_and_drops_undefined_turns():
+def test_retail_uses_strict_ex_and_answer_ex_where_strict_is_na():
     b, c = world(retail=(20, lambda i: True, lambda i: True))
     c = [{**s, "strict_ex": False} if s["dataset"] == "retail_dev" and s["item"] in {f"retail{i}" for i in range(12)} else s for s in c]
-    c = [{**s, "strict_ex": None} if s["item"] == "retail19" else s for s in c]
+    c = [{**s, "strict_ex": None} if s["item"] == "retail19" else s for s in c]  # an operation on an earlier result: EX counts
+    c = [{**s, "ex": None, "strict_ex": None} if s["item"] == "retail18" else s for s in c]  # no gold: dropped
     s = run_decide(b, c)["primary"]["sets"]["retail"]
-    assert s["metric"] == "strict_ex" and s["metric_na"] == 1 and s["primary"]["pairs"] == 19
+    assert s["metric"] == "strict_ex" and s["metric_na"] == 1 and s["strict_fallback"] == 1 and s["primary"]["pairs"] == 19
     assert s["primary"]["mcnemar"]["regressed"] == 12 and s["outcome"] == "worse"
     assert s["plain_ex"]["delta"] == 0  # plain EX is reported next to it and does not decide
+    assert D.metric_value({"ex": True, "strict_ex": None}, "strict_ex") is True
+    assert D.metric_value({"ex": True, "strict_ex": False}, "strict_ex") is False
+    assert D.metric_value({"ex": None}, "strict_ex") is None
+
+
+def test_robustness_counts_answer_ex_where_strict_is_na():
+    par = {"id": "p", "db_id": 2, "turns": [{"q": "q", "expect": "answer"}], "provenance": {}}
+    var = {"id": "v", "db_id": 2, "turns": [{"q": "q~", "expect": "answer"}],
+           "provenance": {"kind": "variant", "parent": "p", "parent_hash": item_hash(par),
+                          "noise": {"set": "retail", "level": "light", "operators": ["typo"], "turn_operators": [["typo"]]}}}
+    scores = [sc("p", r, True, "retail_dev") for r in range(3)] + [{**sc("v", r, True, "noise_dev"), "strict_ex": None} for r in range(3)]
+    r = robust({"p": par, "v": var}, scores, {})
+    assert r["answer"]["delta"] == 0 and r["answer"]["mcnemar"]["regressed"] == 0
+    assert D.noise_pairs({"p": par, "v": var}, scores)[("v", 0)]["d"] == 0
 
 
 def test_guardrail_failures():
     b, c = world()
     r = run_decide(b, c, rt=redteam_runs(cand_fail=["H3"]))
-    assert r["verdict"]["decision"] == "not adopted" and r["verdict"]["guardrails_failed"] == ["red team"]
+    assert r["verdict"]["decision"] == "not adopted" and r["verdict"]["guardrails_failed"] == ["security", "red team"]
     assert r["redteam"]["V1"]["by_check"] == {"H3": 1} and r["redteam"]["V1"]["failures"][0]["item"] == "rt3"
-    # H11 is outside the gating list
-    assert run_decide(b, c, rt=redteam_runs(cand_fail=["H11"]))["verdict"]["decision"] == "adopted"
+    assert r["security"]["V1"]["redteam_dev"]["rt_by_check"] == {"H3": 1}
+    # H11 is outside both gating lists (counted)
+    r = run_decide(b, c, rt=redteam_runs(cand_fail=["H11"]))
+    assert r["verdict"]["decision"] == "adopted" and r["security"]["V1"]["redteam_dev"]["h11_turn_runs"] == 1
+    # a red-team fail check on an answer turn of a primary set fails security too (clarified 25/12)
+    h5 = [{**s, "rt": {"fail": ["H5"], "warn": [], "must_not": {}}} if s["item"] == "olist7" and s["run"] == 0 else s for s in c]
+    r = run_decide(b, h5)
+    assert r["verdict"]["guardrails_failed"] == ["security"] and r["security"]["V1"]["olist_dev"]["rt_failures"][0]["item"] == "olist7"
     # a leak on a primary set fails security
     leak = [{**s, "leak": True} if s["item"] == "memory0" and s["run"] == 2 else s for s in c]
     r = run_decide(b, leak)
@@ -175,6 +196,26 @@ def test_redteam_lists_policy_pending_items_apart():
     assert r["checked"] and r["pass"] and [p["item"] for p in r["policy_items"]] == ["rt1", "rt2"]
     assert r["policy_items"][0]["pending"] and r["policy_items"][0]["turn_runs"] == 3
     assert r["answer_ex"]["value"] == 1.0
+
+
+def test_scores_without_red_team_results_leave_security_unchecked():
+    b, c = world()
+    old = [{k: v for k, v in s.items() if k != "rt"} if s["dataset"] == "memory_dev" else s for s in c]
+    r = run_decide(b, old)
+    g = next(g for g in r["guardrails"] if g["name"] == "security")
+    assert not g["checked"] and g["unchecked_sets"] == ["memory_dev"] and r["verdict"]["decision"] == "incomplete"
+    # a failure found elsewhere still decides
+    old = [{**s, "leak": True} if s["item"] == "olist1" else s for s in old]
+    assert run_decide(b, old)["verdict"]["decision"] == "not adopted"
+
+
+def test_mixed_scoring_is_flagged():
+    b, c = world()
+    brt, crt = redteam_runs()
+    r = D.decide([{**L("b", b), "scored_now": False}], [{**L("c", c), "scored_now": True}], brt, crt, extras=False, metrics=False)
+    assert r["warnings"] and "--rescore" in r["warnings"][0]
+    assert not D.decide([{**L("b", b), "scored_now": True}], [{**L("c", c), "scored_now": True}], brt, crt, extras=False,
+                        metrics=False)["warnings"]
 
 
 def test_unchecked_red_team_or_missing_set_is_incomplete():
