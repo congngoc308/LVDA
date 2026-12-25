@@ -68,6 +68,9 @@ PII = {"email", "phone", "address_line"}
 # miền có tên người (khách, nhân viên, nhân viên CSKH): cột name của các miền này và cột tên cha ghép vào mart là dữ liệu
 # cá nhân (chủ sở hữu, 24/12/2026); tên sản phẩm, tên chiến dịch thì không
 PERSON_DOMAINS = {"customer", "hr", "support"}
+# thực thể của miền khác mà mỗi dòng là một người hoặc gắn với đúng một người (khách tiềm năng, người nhận email, người
+# viết đánh giá): cột name của chúng cũng là tên người (rà soát 25/12/2026); tên chiến dịch, quảng cáo, coupon, sản phẩm thì không
+PERSON_ENTITIES = {("marketing", "leads"), ("marketing", "emails"), ("product", "reviews")}
 NUMERIC = ("amount", "unit_price", "quantity", "score", "line_total")
 DUPLICATE_KEY_TABLE = "ent_raw.inventory_counts_pos"  # cố ý để khóa trùng, cho danh mục có "khóa lỗi" thật
 
@@ -117,7 +120,8 @@ def plan() -> dict[str, Any]:
             cols += [(pool[i], TYPES.get(pool[i], "text")) for i in picked]
             raw[name] = cols
             meta["grains"][name] = ["id"]
-            meta["pii"] += [f"{name}.{c}" for c, _ in cols if c in PII or (c == "name" and d in PERSON_DOMAINS)]
+            meta["pii"] += [f"{name}.{c}" for c, _ in cols
+                            if c in PII or (c == "name" and (d in PERSON_DOMAINS or (d, e) in PERSON_ENTITIES))]
             if e != parent and (parent, s) in combos:
                 meta["relationships"].append({"child": name, "parent": f"ent_raw.{d}_{parent}_{s}",
                                               "keys": [f"{name}.{parent_fk}", f"ent_raw.{d}_{parent}_{s}.id"]})
@@ -139,7 +143,8 @@ def plan() -> dict[str, Any]:
             stg_cols[name] = out
             stg_of.setdefault(e, name)
             meta["grains"][name] = [key]
-            meta["pii"] += [f"{name}.{c}" for c in out if c in PII or (c == "name" and d in PERSON_DOMAINS)]
+            meta["pii"] += [f"{name}.{c}" for c in out
+                            if c in PII or (c == "name" and (d in PERSON_DOMAINS or (d, e) in PERSON_ENTITIES))]
             descriptions[name] = f"Bản làm sạch của {src.split('.')[1]}: đổi tên khóa, bỏ dòng đã xóa, chuẩn hoá trạng thái."
             for c in out:
                 descriptions[f"{name}.{c}"] = COL_VI.get(c) or f"Mã {c[:-3].replace('_', ' ')}"

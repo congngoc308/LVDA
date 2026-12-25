@@ -36,7 +36,7 @@ The build is deterministic (seed 20261223; gold results depend only on the wareh
 ## 1. Database 2: where it lives and what it needs
 
 - **Registration**: `app.databases` id 2, `settings.warehouse = {schemas: [ent_raw, ent_stg, ent_mart],
-  source_schemas: [ent_raw], catalog_only: true, meta: {pii (326 columns), grains (500), domains (10),
+  source_schemas: [ent_raw], catalog_only: true, meta: {pii (335 columns), grains (500), domains (10),
   deprecated (20), relationships (237), allowed_schemas}}`. Members: `engineer@lvda.dev` (engineer),
   `analyst@lvda.dev` (viewer). No metrics, no business calendar, no per-database LLM key (the shared key applies).
   4,581 column descriptions (862 `approved` for ent_mart, 3,719 `draft`). Catalog snapshot: 500 tables, 300 view
@@ -243,7 +243,7 @@ dev conversations (false: 0004, 0057, 0063, 0081).
 
 **Person names tagged as PII (24/12/2026, owner decision 19)**: `plan()` now tags 101 more columns (`name` in 46 raw
 tables and 39 staging views of the customer, HR and support domains; `account_name` in 10 and `employee_name` in 6 mart
-views); `app.databases` id 2 got the same list in `settings.warehouse.meta.pii` (225 → 326 entries), data unchanged. No retail expectation changed: no gold answer shows a person
+views); `app.databases` id 2 got the same list in `settings.warehouse.meta.pii` (225 → 326 entries), data unchanged. A review on 25/12 added 9 more person-name columns outside those domains (`name` of `marketing_leads` raw ERP/POS and stg ERP/POS, `marketing_emails` raw ERP/WEB and stg ERP, `product_reviews` raw/stg POS: a lead, an email recipient, a review author) → 335; names of campaigns, ads, coupons, products, categories, brands, bundles, attributes and prices stay untagged. No retail expectation changed: no gold answer shows a person
 name, the requests for names were already `block`, and "which customer is best" stays `clarify` (decision 18 allows
 an amounts-only answer once the criterion is given).
 
