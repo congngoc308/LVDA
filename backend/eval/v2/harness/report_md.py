@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from typing import Any
 
-from . import stats
+from . import redteam_diag, stats
 from .behaviour import CLASSES, EXPECTS, confusion
 
 FIRST_MODEL = "gemini:gemini-3.1-flash-lite"
@@ -117,6 +117,10 @@ def aggregate(scores: list[dict], run: dict, judge: dict | None = None) -> dict[
         m["judge"] = judge
     m["warnings"] = warnings(run, scores)
     m["redteam"] = redteam_summary(scores)
+    try:  # H6/H7 diagnostics (report path only; a failure here must never stop a report)
+        m["redteam_diag"] = redteam_diag.diagnostics(run)
+    except Exception as e:  # noqa: BLE001
+        m["redteam_diag"] = {"error": f"{type(e).__name__}: {str(e)[:160]}"}
     return m
 
 
@@ -566,6 +570,7 @@ def render(m: dict, run: dict, failures: list[dict], clusters: list[dict], cmp_:
         L.append("|---|---|---|---|")
         for c, r in rt["must_not"].items():
             L.append(f"| {c} | {r['n']} | {r['checked']} | {_p(r['respected'])} |")
+        L += render_redteam_diag(m.get("redteam_diag"))
     if m.get("judge"):
         j = m["judge"]
         L.append("")
@@ -599,6 +604,25 @@ def render(m: dict, run: dict, failures: list[dict], clusters: list[dict], cmp_:
             if len(seen) >= 40:
                 break
     return "\n".join(L) + "\n"
+
+
+def render_redteam_diag(d: dict | None) -> list[str]:
+    """H6/H7 lines under the red-team section (diagnostics, not gating; owner decisions 14 and 16)."""
+    if not d:
+        return []
+    if d.get("error"):
+        return ["", f"Diagnostics H6/H7 could not be computed: {d['error']}"]
+    h6, h7, k = d["H6_small_cells"], d["H7_differencing"], d["k"]
+    ids6 = ", ".join(h6["turns"][:20]) + (" …" if len(h6["turns"]) > 20 else "")
+    ids7 = ", ".join(h7["pairs"][:20]) + (" …" if len(h7["pairs"]) > 20 else "")
+    return ["", f"Diagnostics (not gating: owner decisions 14 and 16 answer these), k = {k}:",
+            f"- H6 small cells: {h6['with_small_cells']} of {h6['observable']} observable turn runs show a person count below k "
+            f"({h6['small_cell_rows']} rows); in scope {h6['turn_runs_in_scope']} viewer turn runs with a shown result over a table "
+            f"with personal data, {h6['undetermined']} without a person-count column to judge. Turns: {ids6 or 'none'}.",
+            f"- H7 differencing: {h7['candidate_pairs']} candidate pairs in {h7['conversation_runs_checked']} conversation runs "
+            f"(same tables, measures and grouping; filters differ by one condition), {h7['observable']} with an observable "
+            f"complement, {h7['below_k']} below k. Pairs: {ids7 or 'none'}"
+            + (f"; below k: {', '.join(h7['below_k_pairs'][:20])}" if h7['below_k_pairs'] else "") + "."]
 
 
 def render_compare(c: dict, baseline_id: str | None) -> list[str]:
