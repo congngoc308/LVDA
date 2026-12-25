@@ -321,7 +321,7 @@ export default function DataPage() {
   return (
     <div className="flex h-full flex-col">
       <header className={cx("flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5", focus ? "min-h-14 border-b border-line px-6 py-2" : "mx-auto w-full max-w-[1320px] px-4 pb-1 pt-7 md:px-8")}>
-        <div className="flex flex-1 items-center gap-2.5 text-[13px] text-faint">
+        <div className={cx("flex items-center gap-2.5 text-[13px] text-faint", !(eng && db.has_source) && "flex-1")}>
           {(focus || domain || q) && <button onClick={() => nav("/data")} className="whitespace-nowrap text-[14px] font-medium text-ink-2 hover:text-ink">Tất cả bảng</button>}
           {focus && <span className="truncate font-mono text-[13px] text-faint">/ {focus}</span>}
           <SearchBox />
