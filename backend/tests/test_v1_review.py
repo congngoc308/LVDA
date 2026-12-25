@@ -998,3 +998,14 @@ def test_no_value_probe_of_a_protected_column_before_the_block(relation, monkeyp
                                       "keep": [{"col": "mart.fct_orders.customer_id", "vals": ["8d50f5ea"]}]})
     d = resolve.decide(u, st, catalog_view.view(DB, "viewer"), DB, "viewer")
     assert d.path == "block" and probes == []
+
+
+def test_records_that_carry_a_persons_name_are_not_persons():
+    """Database 2's tickets, SLA policies, shifts… carry a tagged person name on each row, but a ticket or a policy is not
+    a person: per-ticket or per-policy results are not held (only accounts and employees are person keys)."""
+    keys = guard.person_keys(2)
+    assert {"ent_stg.stg_customer_accounts_erp.account_id", "ent_raw.customer_accounts_erp.id",
+            "ent_stg.stg_hr_employees_erp.employee_id"} <= keys
+    assert not {k for k in keys if k.rsplit(".", 1)[1] in ("ticket_id", "sla_policy_id", "macro_id", "shift_id", "department_id")}
+    sql = "SELECT ticket_id, status, COUNT(*) AS n FROM ent_stg.stg_support_ticket_events_erp GROUP BY ticket_id, status"
+    assert guard.exposed(2, sql) == []

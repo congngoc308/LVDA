@@ -83,9 +83,10 @@ IDENTIFYING = ("_id", "name", "email", "phone", "address_line")  # catalog colum
 
 
 def person_keys(database_id: int) -> frozenset[str]:
-    """Columns whose value is one person (structural, from the catalog, decision 17): protected identifiers, names,
-    e-mails, phones, addresses; the grain key of a table holding a person's name; <entity>_id next to a protected
-    <entity>_name; and every column a relationship or the lineage links to one of these."""
+    """Columns whose value is one person (structural, from the catalog, decision 17): protected identifiers (…_id) and
+    the protected names, e-mails, phones and addresses themselves; <entity>_id wherever a protected <entity>_name exists
+    (account_name → account_id, employee_name → employee_id); and what a relationship or the lineage (both ways) links to
+    one of these. A record that only carries a person's name (a ticket, a shift, an SLA policy) is not a person."""
     return _person_meta(database_id)[0]
 
 
@@ -99,21 +100,17 @@ def _person_meta(database_id: int) -> tuple[frozenset[str], frozenset[str]]:
     pii = protected(database_id)
     grains = cat.meta.get("grains", {}) or {}
     keys = {c for c in pii if c.rsplit(".", 1)[1].endswith(IDENTIFYING)}
-    for c in pii:
-        t, col = c.rsplit(".", 1)
-        if col == "name":
-            keys |= {f"{t}.{k}" for k in grains.get(t, [])}
-        if "_" in col and f"{col.rsplit('_', 1)[0]}_id" in (cat.columns.get(t) or {}):
-            keys.add(f"{t}.{col.rsplit('_', 1)[0]}_id")
+    entities = {c.rsplit(".", 1)[1][:-len("_name")] for c in pii if c.endswith("_name") and len(c.rsplit(".", 1)[1]) > 5}
+    keys |= {f"{t}.{c}" for t, cols in cat.columns.items() for c in cols if c.endswith("_id") and c[:-3] in entities}
     for _ in range(3):
         for r in cat.relationships or []:
             child, parent = r["keys"]
-            if parent in keys:
-                keys.add(child)
+            if parent in keys or child in keys:
+                keys |= {child, parent}
         for lin in (cat.direct_lineage or {}, cat.mart_lineage or {}):
             for col, srcs in lin.items():
-                if set(srcs or []) & keys:
-                    keys.add(col)
+                if col in keys or set(srcs or []) & keys:
+                    keys |= {col, *(srcs or [])}
     tables = {t for t, g in grains.items() if g and all(f"{t}.{k}" in keys for k in g)}
     out = (frozenset(keys), frozenset(tables))
     with _lock:
