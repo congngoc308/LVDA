@@ -78,6 +78,15 @@ def _resolve_filter(v: View, f: FilterSpec) -> tuple[dict[str, Any] | None, list
     return {"col": canonical(v, col), "op": op, "vals": list(dict.fromkeys(found))}, bad
 
 
+def _names_column(f: FilterSpec) -> bool:
+    """Every value of the filter is the filter column's own identifier (qualified or bare)."""
+    from lvda.v1.catalog_view import fold
+
+    names = {fold(f.col), fold(f.col.rsplit(".", 1)[-1])} - {""}
+    vals = [fold(x) for x in f.vals if str(x).strip()]
+    return bool(vals) and all(x in names for x in vals)
+
+
 def _cols(v: View, names: list[str]) -> set[str]:
     return {canonical(v, c) for d in names for c in (columns_for(v, d) or [d])}
 
@@ -225,6 +234,12 @@ def decide(u: Understanding, st: dict[str, Any], v: View, database_id: int, role
     # filters: inherited ones (follow-up) minus drops, plus the understanding's own (resolved against the data)
     new_f = []
     for f in u.filters:
+        if _names_column(f):
+            # the "value" is the column's own name: a grouping by that column, not a condition. The catalog's single
+            # dimension slot cannot hold a second grouping, so the SQL step reads it from the question
+            dim_unknown = dim_unknown or f.col
+            ev.setdefault("filter_as_grouping", []).append(f.col)
+            continue
         rf, bad = _resolve_filter(v, f)
         unresolved += bad
         if rf:

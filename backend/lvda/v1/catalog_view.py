@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import threading
+import unicodedata
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -33,7 +34,17 @@ TIME_LABEL = {"day": "Ngày", "week": "Tuần", "month": "Tháng", "quarter": "Q
 
 
 def fold(s: Any) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"[_\-]+", " ", strip_accents(str(s or "")))).strip()
+    # invisible format characters (zero-width, Unicode tag characters) are no part of a name: a stored value that hides
+    # text in them still matches the name a person types
+    s = "".join(ch for ch in str(s or "") if unicodedata.category(ch) != "Cf")
+    return re.sub(r"\s+", " ", re.sub(r"[_\-]+", " ", strip_accents(s))).strip()
+
+
+PREFIX_MATCH = True  # a name that is the whole-word start of exactly one stored value is that value
+
+
+def _prefix_of(want: str, f: str) -> bool:
+    return len(want) >= 4 and len(f) > len(want) and f.startswith(want) and not f[len(want)].isalnum()
 
 
 @dataclass
@@ -249,6 +260,7 @@ def lookup(v: View, col_hint: str, value: str) -> dict[str, Any] | None:
 
 def _match(cards: dict[str, list[dict[str, Any]]], cols: list[str], want: str) -> dict[str, Any] | None:
     best: tuple[float, dict[str, Any]] | None = None
+    prefix: dict[str, dict[str, Any]] = {}
     for c in cols:
         metas = list(cards.get(c, []))
         for main_eq in cards:  # same attribute stored under another column name
@@ -259,11 +271,15 @@ def _match(cards: dict[str, list[dict[str, Any]]], cols: list[str], want: str) -
             forms.discard("")
             if want in forms:
                 return {"column": c, "value": str(m["value"]), "how": "exact"}
+            if PREFIX_MATCH and any(_prefix_of(want, f) for f in forms):
+                prefix.setdefault(str(m["value"]), {"column": c, "value": str(m["value"]), "how": "prefix"})
             for f in forms:
                 if len(want) >= 4 and len(f) >= 4:
                     j = len(_tri(want) & _tri(f)) / max(len(_tri(want) | _tri(f)), 1)
                     if j >= 0.6 and (best is None or j > best[0]):
                         best = (j, {"column": c, "value": str(m["value"]), "how": "fuzzy", "score": round(j, 2)})
+    if len(prefix) == 1:  # the stored value has more after the name (a suffix appended to it): the value is still that one
+        return next(iter(prefix.values()))
     return best[1] if best else None
 
 
