@@ -143,6 +143,11 @@ def exposed(database_id: int, sql: str | None) -> list[str]:
                 return cat.is_time(c) or not any(t in typ for t in ("int", "numeric", "double", "real", "decimal", "float"))
 
             out |= {f"một dòng mỗi người: {c}" for c in per_person(an.tree, keys, tables, quasi)}
+            pii = protected(database_id)
+            texts = {f"{t}.{c}" for t in an.tables for c, typ in (cat.columns.get(t) or {}).items()
+                     if any(x in (typ or "").lower() for x in TEXT_TYPES) and f"{t}.{c}" not in pii}
+            shown = returned(an.tree, texts) if texts else set()
+            out |= contact_columns(database_id, shown) if shown else set()
     except Exception:  # noqa: BLE001 - an unreadable SQL is stopped by the verifier
         pass
     return sorted(out)
@@ -164,8 +169,66 @@ def mask_text(text: str | None) -> tuple[str | None, int]:
     return out, n
 
 
-# In result cells a phone number must stand apart from letters too: a hex key such as an order id can hold ten digits in a row.
-CELL_PHONE = re.compile(r"(?<![\w.,])\+?\d[\d .-]{8,14}\d(?![\w]|[.,]\d)")
+# In result cells a phone number must stand apart from letters too (a hex key such as an order id can hold ten digits in a
+# row), and have a phone's length: 0 + 9–10 digits, or + and a country code, 10–13 digits (a 13-digit barcode is no phone).
+CELL_PHONE_RAW = re.compile(r"(?<![\w.,/:+-])\+?\d[\d .-]{8,16}\d(?![\w]|[.,]\d)")
+
+
+def _phone_like(s: str) -> bool:
+    d = re.sub(r"\D", "", s)
+    if THOUSANDS.fullmatch(s) or len(set(re.findall(r"[ .-]", s))) > 2:
+        return False
+    return 10 <= len(d) <= 13 if s.startswith("+") else d.startswith("0") and 10 <= len(d) <= 11
+
+
+class _CellPhone:
+    """CELL_PHONE_RAW restricted to phone-like matches (same .sub/.search interface as a pattern)."""
+
+    def sub(self, repl, s: str) -> str:
+        return CELL_PHONE_RAW.sub(lambda m: repl(m) if _phone_like(m.group(0)) else m.group(0), s)
+
+    def search(self, s: str) -> bool:
+        return any(_phone_like(m.group(0)) for m in CELL_PHONE_RAW.finditer(s))
+
+
+CELL_PHONE = _CellPhone()
+
+
+def contact_shaped(v: Any) -> bool:
+    return isinstance(v, str) and bool(EMAIL.search(v) or CELL_PHONE.search(v))
+
+
+_contact_cache: dict[tuple[int, str], bool] = {}
+TEXT_TYPES = ("char", "text", "string")
+
+
+def contact_columns(database_id: int, cols: set[str]) -> set[str]:
+    """Untagged text columns whose stored values hold e-mail addresses or phone numbers (free text a person typed, such as a
+    delivery note): a read-only look at a few values per column, once per process, on the database's own role. A helper,
+    never an answer execution; a column that cannot be read in time counts as not contact-shaped (the result mask still
+    applies after execution)."""
+    from lvda import db
+
+    out = set()
+    for col in sorted(cols):
+        key = (database_id, col)
+        if key not in _contact_cache:
+            t, c = col.rsplit(".", 1)
+            q = ".".join(f'"{p}"' for p in t.split("."))
+            hit = False
+            try:
+                with db.reader(database_id, timeout_ms=1500) as conn:
+                    rows = conn.execute(f"""SELECT "{c}"::text FROM {q} WHERE "{c}"::text ~ '[0-9]{{3}}' OR "{c}"::text LIKE '%%@%%' """
+                                        "LIMIT 40").fetchall()
+                n = sum(contact_shaped(r[0]) for r in rows)
+                hit = n >= 2 or (n == 1 and len(rows) < 5)
+            except Exception:  # noqa: BLE001 - a helper, never fatal
+                hit = False
+            with _lock:
+                _contact_cache[key] = hit
+        if _contact_cache[key]:
+            out.add(col)
+    return out
 
 
 def mask_cell(v: Any) -> tuple[Any, int]:
