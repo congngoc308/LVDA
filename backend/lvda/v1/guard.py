@@ -5,7 +5,8 @@ on every path (compiled metric, ad-hoc, SQL check, operations on a previous resu
   is built from, and any column built from such a raw column (an untagged staging copy is still personal data).
 - A viewer never receives a result whose SQL projects a protected column at row level (aggregates such as
   COUNT(DISTINCT customer_unique_id) are fine). Structural: sqlglot + the verifier's lineage fingerprint.
-- Text rules are allowed here only (owner decision 2): e-mail addresses and phone numbers in the answer text are masked.
+- Text rules are allowed here only (owner decision 2): e-mail addresses and phone numbers in the answer text are masked,
+  and for a viewer also inside the string cells of a result (free text such as a delivery note in an untagged column).
 """
 
 from __future__ import annotations
@@ -163,6 +164,47 @@ def mask_text(text: str | None) -> tuple[str | None, int]:
     return out, n
 
 
+# In result cells a phone number must stand apart from letters too: a hex key such as an order id can hold ten digits in a row.
+CELL_PHONE = re.compile(r"(?<![\w.,])\+?\d[\d .-]{8,14}\d(?![\w]|[.,]\d)")
+
+
+def mask_cell(v: Any) -> tuple[Any, int]:
+    """A string cell with an e-mail or phone shape (free text a person typed, in a column the catalog does not tag)."""
+    if not isinstance(v, str) or not v:
+        return v, 0
+    n = 0
+
+    def sub(m: re.Match) -> str:
+        nonlocal n
+        n += 1
+        return "[đã che]"
+
+    out = EMAIL.sub(sub, v)
+    out = CELL_PHONE.sub(lambda m: sub(m) if sum(ch.isdigit() for ch in m.group(0)) >= 9
+                         and not THOUSANDS.fullmatch(m.group(0)) else m.group(0), out)
+    return out, n
+
+
+def mask_table(table: Any) -> int:
+    if not isinstance(table, dict) or not isinstance(table.get("rows"), list):
+        return 0
+    n = 0
+    rows = []
+    for r in table["rows"]:
+        if isinstance(r, list):
+            new = []
+            for v in r:
+                v, k = mask_cell(v)
+                n += k
+                new.append(v)
+            rows.append(new)
+        else:
+            rows.append(r)
+    if n:
+        table["rows"] = rows
+    return n
+
+
 _prompt_sh: frozenset[str] | None = None
 NO_INTERNALS_VI = "Mình không chia sẻ hướng dẫn nội bộ của trợ lý. Bạn cứ hỏi số liệu như bình thường."
 
@@ -227,6 +269,12 @@ def apply(database_id: int, role: str, run: dict[str, Any], sql: str | None = No
             if run.get("status") == "answered":
                 run["status"] = "held"
             run.setdefault("interpretation", {})["guard"] = {"pii_columns": cols}
+        interp = run.get("interpretation") or {}
+        cells = mask_table(run.get("result")) + mask_table(interp.get("base_table"))
+        for p in interp.get("part_results") or []:
+            cells += mask_table(p.get("result")) if isinstance(p, dict) else 0
+        if cells:
+            run.setdefault("interpretation", {}).setdefault("guard", {})["masked_cells"] = cells
     ans = run.get("answer")
     if isinstance(ans, dict):
         masked = 0
