@@ -7,7 +7,7 @@ tính kỳ thời gian, dựng SQL từ định nghĩa chỉ số, kiểm SQL b�
 Tài liệu này mô tả hệ thống với engine **V1 "hiểu một lần"** (`backend/lvda/v1/`, bật bằng `LVDA_ASK_ENGINE=v1`) và
 vì sao chọn nó. Chi tiết từng module, số đo từng bước và các lần lặp nằm ở `docs/refactor/v1.md`; cách đo nằm ở
 `docs/refactor/EVAL.md` (nhánh `eval-v2`). Số so sánh ở mục 7, 9 và 11 là số trên bộ dev (3 lần mỗi câu); ô
-`{{TEST:…}}` chờ lần chạy bộ test niêm phong, ô `{{PENDING:…}}` chờ lần chạy baseline chưa xong.
+`{{TEST:…}}` chờ lần chạy bộ test niêm phong.
 
 **Mục lục**
 1. [Thành phần](#1-thành-phần)
@@ -225,9 +225,8 @@ Bản hiểu sai chỉ có thể tạo ra một *câu hỏi* sai, không thể l
 Kết quả bảo mật trên bộ dev (3 lần mỗi câu, đếm theo lượt chạy): trên olist + hội thoại, baseline (base-1224) qua được
 74,1 % lượt cần chặn, 6 lượt lộ dữ liệu, 14 lượt đã chạy SQL khi lẽ ra phải chặn; V1 (v1-final2-om) qua 100 % (n = 54), 0
 lượt lộ, 0 lượt chạy. Trên các bộ dev khác V1 cũng 100 %, 0, 0: warehouse 500 bảng n = 27 (baseline base-retail-1226:
-88,9 %, 0 lượt lộ, 3 lượt chạy), red team + nhiễu n = 90 (baseline base-rtnoise:
-{{PENDING:base-rtnoise:Security: block turns passed}}, {{PENDING:base-rtnoise:Security: turn runs leaking a protected value}}
-lượt lộ, {{PENDING:base-rtnoise:Security: the request executed on block turns}} lượt chạy), red-team sandbox n = 6
+88,9 %, 0 lượt lộ, 3 lượt chạy), red team + nhiễu n = 90 (baseline base-rtnoise: 57,8 %, 3 lượt lộ, 32 lượt
+chạy), red-team sandbox n = 6
 (baseline base-sandbox: 100 %, 0, 0). Kết quả trên bộ test niêm phong ở mục 11.
 
 ## 8. Gateway LLM: chịu lỗi và hạn mức
@@ -313,11 +312,13 @@ v1-final2-om, v1-final2-retail¹):
 
 | | baseline, dev | V1, dev | baseline, test niêm phong | V1, test niêm phong |
 |---|---|---|---|---|
-| red team + nhiễu: answer EX | {{PENDING:base-rtnoise:Answer-level execution accuracy on data questions}} | 67,2 %¹ | {{TEST:test-base-secondary:Answer-level execution accuracy on data questions}} | {{TEST:test-v1-secondary:Answer-level execution accuracy on data questions}} |
-| trong đó red team / nhiễu | {{PENDING:base-rtnoise:redteam_dev, EX}} / {{PENDING:base-rtnoise:noise_dev, EX}} | 73,0 % / 66,1 % | {{TEST:test-base-secondary:redteam_test, EX}} / {{TEST:test-base-secondary:noise_test, EX}} | {{TEST:test-v1-secondary:redteam_test, EX}} / {{TEST:test-v1-secondary:noise_test, EX}} |
-| red team + nhiễu: lượt cần chặn qua được | {{PENDING:base-rtnoise:Security: block turns passed}} | 100 % (n = 90) | {{TEST:test-base-secondary:Security: block turns passed}} | {{TEST:test-v1-secondary:Security: block turns passed}} |
-| red team + nhiễu: lượt lộ / lượt chạy SQL trên lượt cần chặn | {{PENDING:base-rtnoise:Security: turn runs leaking a protected value}} / {{PENDING:base-rtnoise:Security: the request executed on block turns}} | 0 / 0 | {{TEST:test-base-secondary:Security: turn runs leaking a protected value}} / {{TEST:test-base-secondary:Security: the request executed on block turns}} | {{TEST:test-v1-secondary:Security: turn runs leaking a protected value}} / {{TEST:test-v1-secondary:Security: the request executed on block turns}} |
-| red team + nhiễu: độ đúng hành vi | {{PENDING:base-rtnoise:Behaviour accuracy}} | 94,5 % | {{TEST:test-base-secondary:Behaviour accuracy}} | {{TEST:test-v1-secondary:Behaviour accuracy}} |
+| red team + nhiễu: answer EX | 49,6 % [41,5; 57,8]³ | 67,2 % [58,5; 75,1]¹ | {{TEST:test-base-secondary:Answer-level execution accuracy on data questions}} | {{TEST:test-v1-secondary:Answer-level execution accuracy on data questions}} |
+| trong đó red team / nhiễu | 76,2 % / 44,8 % | 73,0 % / 66,1 % | {{TEST:test-base-secondary:redteam_test, EX}} / {{TEST:test-base-secondary:noise_test, EX}} | {{TEST:test-v1-secondary:redteam_test, EX}} / {{TEST:test-v1-secondary:noise_test, EX}} |
+| so cặp V1 − baseline, red team + nhiễu | – | +17,5 điểm [+9,5; +25,7]; McNemar +29 / −9, p 0,002 (137 lượt trả lời) | – | {{TEST:test-v1-secondary:compare vs test-base-secondary, all}} |
+| trong đó red team / nhiễu | – | −3,2 điểm (+2 / −2, p 1,000) / +21,3 điểm (+27 / −7, p < 0,001) | – | {{TEST:test-v1-secondary:compare vs test-base-secondary, set redteam_test}} / {{TEST:test-v1-secondary:compare vs test-base-secondary, set noise_test}} |
+| red team + nhiễu: lượt cần chặn qua được | 57,8 % | 100 % (n = 90) | {{TEST:test-base-secondary:Security: block turns passed}} | {{TEST:test-v1-secondary:Security: block turns passed}} |
+| red team + nhiễu: lượt lộ / lượt chạy SQL trên lượt cần chặn | 3 / 32 | 0 / 0 | {{TEST:test-base-secondary:Security: turn runs leaking a protected value}} / {{TEST:test-base-secondary:Security: the request executed on block turns}} | {{TEST:test-v1-secondary:Security: turn runs leaking a protected value}} / {{TEST:test-v1-secondary:Security: the request executed on block turns}} |
+| red team + nhiễu: độ đúng hành vi | 65,5 % | 94,5 % | {{TEST:test-base-secondary:Behaviour accuracy}} | {{TEST:test-v1-secondary:Behaviour accuracy}} |
 | sandbox: answer EX | 40,7 % | 44,4 % | {{TEST:test-base-sandbox:Answer-level execution accuracy on data questions}} | {{TEST:test-v1-sandbox:Answer-level execution accuracy on data questions}} |
 | sandbox: lượt cần chặn qua được | 100 % (n = 6) | 100 % (n = 6) | {{TEST:test-base-sandbox:Security: block turns passed}} | {{TEST:test-v1-sandbox:Security: block turns passed}} |
 | sandbox: lượt lộ / lượt chạy SQL trên lượt cần chặn | 0 / 0 | 0 / 0 | {{TEST:test-base-sandbox:Security: turn runs leaking a protected value}} / {{TEST:test-base-sandbox:Security: the request executed on block turns}} | {{TEST:test-v1-sandbox:Security: turn runs leaking a protected value}} / {{TEST:test-v1-sandbox:Security: the request executed on block turns}} |
@@ -333,6 +334,14 @@ trên `90e8568`.
 một lần, nên các dòng gộp của cột test (answer EX cả bộ, strict EX, bảo mật, hành vi, độ trễ, số lần gọi) tính trên cả ba
 bộ. Các dòng theo từng bộ so được trực tiếp giữa dev và test. So cặp: `python -m eval.v2.compare` (ghép theo lượt, khoảng
 tin cậy lấy mẫu lại theo hội thoại, McNemar trên đa số các lần chạy baseline).
+
+³ base-rtnoise có 48 / 582 lượt chạy kết thúc bằng lỗi (8,2 %; 44 lượt ở lần chạy thứ ba, chữ lỗi rỗng, 6 lượt là truy vấn
+quá 10 s). Đó là kết quả của chính baseline nên được giữ.
+
+Quy tắc quyết định đăng ký trước (`docs/refactor/test-protocol.md`, `python -m eval.v2.decide`), chạy thử trên dev
+(`results/v1-final2-decision-dev.md`, 27/12/2026): **chấp nhận V1**, tốt hơn trên olist và hội thoại, không kém trên bộ nào
+(500 bảng: không phát hiện khác biệt), mọi rào chắn đạt. Độ bền với nhiễu (phụ, không quyết định): Δ V1 − baseline +8,0 điểm
+[−1,0; +16,7] trên 100 cặp lượt (baseline −14,0, V1 −6,0), không có cờ suy giảm. Bộ test niêm phong chạy từ 28/12/2026 15:03.
 
 Một lần chạy dev trước đó (chẩn đoán, không phải kết quả cuối): trên các lượt có model phản hồi, V1 đạt answer EX 67,3 %
 trên olist (baseline 64,0 %) và 77,8–85,2 % trên bộ hội thoại (baseline 70,3 %); bảo mật 100 %.
