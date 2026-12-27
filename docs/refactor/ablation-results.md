@@ -55,3 +55,30 @@ Gateway-unavailable answer turn runs: baseline 12.1%. The screens ran under heav
 - **The LLM gateway is part of the system.** Outage rates differ between runs. The "excluding gateway-unavailable" column keeps only turns where every run of both sides had every LLM step answered; it changes the conclusion for @fast_metric only.
 - **Retail.** EX is low for every configuration (13.5% baseline). The audit (`results/base-retail-1224r/audit.md`) found 28 of 36 sampled failures to be real errors, mostly source/layer choice on the 500-table warehouse (gold tables in the predicted SQL in 38% of turns). Retail deltas are therefore uninformative at this level; strict EX and schema linking are the signals to watch there.
 - **Groups, not single switches.** A group's effect can hide opposite effects of its members. Single switches inside @understanding and @fast_rag are the next screen.
+
+## V1 against the baseline (dev, 27/12/2026)
+V1 (`LVDA_ASK_ENGINE=v1`, `LVDA_TODAY=2026-12-23`) does not keep the screened layers. JEV, T1 exemplars, the pre-graph memory LLM (`memory.resolve`), multi-metric splitting and the M0 and M3 nodes are replaced by one closed-schema understanding call per turn, followed by deterministic code; the ad-hoc path still uses M10 and M12. The screens above therefore do not apply to V1, and this section compares the two configurations as wholes.
+
+- **Runs.** Baseline `base-1224` (olist + memory), `base-retail-1226` (retail, a clean rerun replacing `base-retail-1224r`), `base-sandbox`; V1 `v1-final2-om` and `v1-final2-sandbox` (90e8568), `v1-final2-retail` (b73e587). 3 runs each, parallel 2.
+- **Tools.** `python -m eval.v2.compare` (McNemar on the majority of 3 runs against the majority of 3) and `python -m eval.v2.decide` (per set, with the CIs of each configuration), both offline; outputs `results/v1-final2-*-vs-base-1227.md` and `results/v1-final2-decision-dev-1227.md`.
+
+| set | metric | baseline | V1 | Δ [95% CI] | McNemar +/− (p) |
+|---|---|---|---|---|---|
+| olist | answer EX | 59.4% [49.9, 68.4] | 73.4% [64.0, 81.7] | **+14.0** [+6.2, +22.3] | +21 / −6 (0.006) |
+| memory | answer EX | 67.3% [60.1, 74.7] | 90.7% [84.1, 96.5] | **+23.4** [+13.7, +32.7] | +47 / −8 (<0.001) |
+| retail | strict EX | {{PENDING:base-retail-1226:retail_dev (db 2) strict EX}} | 11.3% [3.9, 21.0] | {{PENDING:base-retail-1226:decide retail strict EX Δ}} | {{PENDING:base-retail-1226:decide retail strict EX McNemar}} |
+| red-team sandbox | answer EX | 40.7% [14.8, 70.8] | 44.4% [12.5, 77.8] | +3.7 [−30.0, +42.9] | +2 / −1 (1.000) |
+
+Without the turns where either side had an unavailable LLM step: olist +16.7 [+8.2, +26.1], memory +17.1 [+6.1, +28.0]. The MDE at the decision rule's α = 0.05/3 is 14.7 pp (olist) and 15.2 pp (memory).
+
+| set | p50 / p95, data questions (baseline → V1) | LLM calls / turn | JEV calls / turn | gateway-unavailable answer turn runs |
+|---|---|---|---|---|
+| olist | 9.6 / 22.3 s → 3.0 / 7.8 s | 0.52 → 1.22 | 2.20 → 0.00 | 8.5% → 0.0% |
+| memory | 9.9 / 20.1 s → 3.1 / 5.3 s | 0.66 → 1.05 | 2.77 → 0.00 | 9.7% → 0.0% |
+| retail | {{PENDING:base-retail-1226:Latency p50, data questions}} / {{PENDING:base-retail-1226:Latency p95, data questions}} → 7.9 / 14.5 s | {{PENDING:base-retail-1226:LLM calls per turn}} → 1.77 | {{PENDING:base-retail-1226:JEV calls per turn}} → 0.00 | {{PENDING:base-retail-1226:gateway-unavailable answer turn runs}} → 0.7% |
+
+Share of LLM calls served by a model other than `gemini-3.1-flash-lite` (fallback): 48.0% → 3.1% on olist + memory, {{PENDING:base-retail-1226:fallback share}} → 13.9% on retail.
+
+- **Quality.** The olist and memory gains exceed the MDE and hold without gateway outages. Retail stays low for both (13.5% answer EX for V1); its audit (`results/v1-final2-retail/audit.md`) puts 11 of 16 sampled failures on a wrong sibling, aggregate or source-system table.
+- **Calls.** Every V1 turn makes an LLM call (the baseline made none on 51% of its olist + memory turn runs), and no JEV call. Tokens per turn rise from 1541 to 5519 on olist + memory.
+- **Latency.** On olist + memory the understanding call (U, median 0.55 → 1.89 s) replaces `memory.resolve` (2.48 s), T1, M0, M3 and the graph node (5.04 s). The runs were on different days and the baseline had more outages and fallbacks, so the end-to-end gap includes load.
