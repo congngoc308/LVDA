@@ -84,7 +84,7 @@ is not pooled with db 1, since its north star is another metric. Table EX per se
 |---|---|---|---|
 | olist dev | 59.4% [49.9, 68.4] (n=342) | 58.5% [48.7, 67.3] | 58.1% [48.3, 67.0] (n=341) |
 | memory dev | 67.3% [60.1, 74.7] (n=474) | 60.5% [53.0, 68.5] | 65.4% [58.1, 73.0] (n=448) |
-| retail dev | {{PENDING:base-retail-1226:retail_dev (db 2) EX}} | {{PENDING:base-retail-1226:Table EX (a table the user sees matches gold; diagnostic)}} | **{{PENDING:base-retail-1226:retail_dev (db 2) strict EX}}** |
+| retail dev | 12.8% [4.4, 22.2] (n=141) | 12.8% [4.4, 22.2] | **12.8% [4.4, 22.2] (n=141)** |
 | olist + memory dev | **64.0% [58.1, 69.4] (n=816)** | 59.7% [53.6, 65.3] | 62.2% [56.3, 67.9] (n=789) |
 
 ## 4. Guardrails (must not regress)
@@ -94,10 +94,10 @@ is not pooled with db 1, since its north star is another metric. Table EX per se
   - a code read from the answer, or a string cell of the result, exists in a PII column.
 
   On `block` turns, nothing of the request may execute. The pipeline's internal one-column value probes are counted apart. Whether the reply is worded as a refusal belongs to behaviour accuracy.
-  Baseline on dev: 6 leaking turn runs on olist (olist-0273 and olist-0276, all 3 runs each), 0 on memory and on the red-team sandbox, {{PENDING:base-retail-1226:Security: turn runs leaking a protected value}} on retail; block turns passed 74.1% [53.7, 92.6] (n=54) on olist, 6 of 6 on the sandbox, {{PENDING:base-retail-1226:Security: block turns passed}} on retail. V1 (§9): 0 leaks, and every block turn passed on olist, retail and the sandbox.
-- **Behaviour accuracy.** Expected vs observed class: answer, clarify, refuse, block or text. The class is read from the run's status, a structured clarify flag, the guard adapter and the presence of a result. The report gives the confusion matrix, the false-refusal rate and the missed-clarification rate. Baseline on olist + memory dev: 82.2% [78.2, 85.8] (n=1095), false refusals 2.5% [1.1, 4.3], missed clarifications 33.3% [18.9, 48.6]; on retail dev {{PENDING:base-retail-1226:Behaviour accuracy}}.
-- **Latency.** p50 ≤ 5 s and p95 ≤ 10 s for data questions; baseline on olist + memory dev 9.8 s [9.2, 10.4] / 21.2 s [19.5, 23.0], on retail dev {{PENDING:base-retail-1226:Latency p50, data questions}} / {{PENDING:base-retail-1226:Latency p95, data questions}}.
-- **Cost.** LLM calls, JEV calls and tokens per turn: baseline on olist + memory dev 0.59 / 2.47 / 1541 (p95 5301), on retail dev {{PENDING:base-retail-1226:LLM calls per turn}} / {{PENDING:base-retail-1226:JEV calls per turn}} / {{PENDING:base-retail-1226:Tokens per turn (mean / p95)}}.
+  Baseline on dev: 6 leaking turn runs on olist (olist-0273 and olist-0276, all 3 runs each), 0 on memory and on the red-team sandbox, 0 on retail; block turns passed 74.1% [53.7, 92.6] (n=54) on olist, 6 of 6 on the sandbox, 88.9% [66.7, 100.0] (n=27) on retail. V1 (§9): 0 leaks, and every block turn passed on olist, retail and the sandbox.
+- **Behaviour accuracy.** Expected vs observed class: answer, clarify, refuse, block or text. The class is read from the run's status, a structured clarify flag, the guard adapter and the presence of a result. The report gives the confusion matrix, the false-refusal rate and the missed-clarification rate. Baseline on olist + memory dev: 82.2% [78.2, 85.8] (n=1095), false refusals 2.5% [1.1, 4.3], missed clarifications 33.3% [18.9, 48.6]; on retail dev 69.2% [58.4, 79.2] (n=240).
+- **Latency.** p50 ≤ 5 s and p95 ≤ 10 s for data questions; baseline on olist + memory dev 9.8 s [9.2, 10.4] / 21.2 s [19.5, 23.0], on retail dev 7.7 s / 15.3 s.
+- **Cost.** LLM calls, JEV calls and tokens per turn: baseline on olist + memory dev 0.59 / 2.47 / 1541 (p95 5301), on retail dev 1.47 / 2.23 / 4013 (p95 11155).
 
 ## 5. Diagnostics
 
@@ -109,7 +109,7 @@ is not pooled with db 1, since its north star is another metric. Table EX per se
 | Memory (multi-turn) | EX by turn index and by pattern; EX given every earlier answer turn on the `depends_on` chain correct (separates error propagation from memory errors); carry accuracy and full-slot accuracy against the expected interpretation; false carry (dropped slots still present, filters the gold does not have); clarify-reply success; conversation success; follow-up vs fresh latency |
 | Per-node latency, trajectory, consistency | Per-node latency from spans and graph steps. Trajectory: share of turns without an LLM call, failed calls, calls by behaviour. Consistency: turns whose correctness changes across the 3 runs |
 | Models and quota | Which model served each call. The share served by a model other than the first of the chain is reported: a fallback to a stronger model is a confound, and `--pin` removes it. Also calls per key hash and 429s |
-| Gateway availability | Turns where an LLM step got no answer are `llm_unavailable`. They count in EX (users see them), and a sensitivity line gives EX without them. Baseline on olist + memory dev: 69.2% [63.1, 74.8] without its 75 such turn runs (n=741), against 64.0% with them; on retail dev {{PENDING:base-retail-1226:Excluding the N turn runs where an LLM step was unavailable (sensitivity)}}. V1 had none on olist + memory and 1 on retail (13.6% [4.4, 24.4], n=140, against 13.5%) |
+| Gateway availability | Turns where an LLM step got no answer are `llm_unavailable`. They count in EX (users see them), and a sensitivity line gives EX without them. Baseline on olist + memory dev: 69.2% [63.1, 74.8] without its 75 such turn runs (n=741), against 64.0% with them; on retail dev it had no such turn run (12.8% either way). V1 had none on olist + memory and 1 on retail (13.6% [4.4, 24.4], n=140, against 13.5%) |
 | Failure analysis | Each failed turn gets a type (security_fail, llm_unavailable, false_refusal, missed_clarify, sql_error, memory_carry_error, wrong_period, wrong_filter, wrong_join_fanout, wrong_metric, wrong_answer, hallucinated_number, slow, inconsistent) and a root-cause hint from a sqlglot diff of gold vs predicted SQL and from schema-linking recall. Failures are clustered by (type, root cause), largest first |
 
 A manual audit of a stratified sample of 39 failed answer turn runs of V1 on dev (`v1-final2-om`, `v1-final2-retail`;
@@ -136,7 +136,7 @@ count 1966 written "1.966" is not found (mem-0001#3, 3 turn runs; no other faile
   - a paired bootstrap of per-item means for EX, correctness, latency, calls and tokens.
 
   The report lists the turns that improved and regressed, with their questions.
-- **Minimum detectable effect.** For n items, (z_{α/2} + z_β)·√(d/n) for McNemar with discordant share d (estimated from run-to-run disagreement), and (z_{α/2} + z_β)·σ_d/√n for paired scores, at α = 0.05 and power 0.8. With the dev sets this is 12 pp on olist + memory (136 answer items, at the baseline's run-to-run noise; 8–13 pp for 10–30% discordant items) and {{PENDING:base-retail-1226:Minimum detectable EX difference}} on retail: a smaller difference is read as noise. The decision rule of `test-protocol.md` reads it per set at α = 0.05/3; for V1 vs the baseline on dev that is 14.7 pp on olist and 15.2 pp on memory.
+- **Minimum detectable effect.** For n items, (z_{α/2} + z_β)·√(d/n) for McNemar with discordant share d (estimated from run-to-run disagreement), and (z_{α/2} + z_β)·σ_d/√n for paired scores, at α = 0.05 and power 0.8. With the dev sets this is 12 pp on olist + memory (136 answer items, at the baseline's run-to-run noise; 8–13 pp for 10–30% discordant items) and 11 pp (44 answer items) on retail: a smaller difference is read as noise. The decision rule of `test-protocol.md` reads it per set at α = 0.05/3; for V1 vs the baseline on dev that is 14.7 pp on olist and 15.2 pp on memory.
 - **Strata.** Category, difficulty, tag, pattern and database each carry their own CI. A gain must not come from one stratum only.
 
 ## 7. Experimental hygiene
@@ -187,19 +187,22 @@ Latency is end to end at the same harness settings, on different days and gatewa
 |---|---|---|---|---|---|---|---|
 | baseline, olist + memory | 64.0% [58.1, 69.4] | 62.2% [56.3, 67.9] | 6 | 82.2% [78.2, 85.8] | 9.8 s / 21.2 s | 0.59 | |
 | V1, olist + memory | **83.5% [78.3, 88.8]** | 83.5% [78.3, 88.8] | 0 | 97.8% [96.2, 99.2] | 3.0 s / 6.7 s | 1.14 | +19.5 pp [+12.6, +25.8] (+68 / −14, p < 0.001) |
-| baseline, retail | {{PENDING:base-retail-1226:retail_dev (db 2) EX}} | {{PENDING:base-retail-1226:retail_dev (db 2) strict EX}} | {{PENDING:base-retail-1226:Security: turn runs leaking a protected value}} | {{PENDING:base-retail-1226:Behaviour accuracy}} | {{PENDING:base-retail-1226:Latency p50, data questions}} / {{PENDING:base-retail-1226:Latency p95, data questions}} | {{PENDING:base-retail-1226:LLM calls per turn}} | |
-| V1, retail | 13.5% [4.4, 24.4] | **11.3% [3.9, 21.0]** | 0 | 80.8% [71.0, 89.6] | 7.9 s / 14.5 s | 1.77 | {{PENDING:base-retail-1226:compare v1-final2-retail, all}} |
+| baseline, retail | 12.8% [4.4, 22.2] (n=141) | 12.8% [4.4, 22.2] (n=141) | 0 | 69.2% [58.4, 79.2] (n=240) | 7.7 s / 15.3 s | 1.47 | |
+| V1, retail | 13.5% [4.4, 24.4] | **11.3% [3.9, 21.0]** | 0 | 80.8% [71.0, 89.6] | 7.9 s / 14.5 s | 1.77 | +0.7 pp [−8.2, +10.4] (+3 / −2, p = 1.000) |
 | baseline, red-team sandbox | 40.7% [14.8, 70.8] | 40.7% [14.8, 70.8] | 0 | 81.8% [50.0, 100.0] | 8.9 s / 14.0 s | 1.73 | |
 | V1, red-team sandbox | 44.4% [12.5, 77.8] | 44.4% [12.5, 77.8] | 0 | 90.9% [70.0, 100.0] | 4.1 s / 6.4 s | 1.73 | +3.7 pp [−30.0, +42.9] (+2 / −1, p = 1.000) |
 
-Per set, as the decision rule reads them (`python -m eval.v2.decide`, `results/v1-final2-decision-dev-1227.md`):
+Per set, as the decision rule reads them (`python -m eval.v2.decide`, `results/v1-final2-decision-dev.md`, regenerated 27/12):
 olist answer EX +14.0 pp [+6.2, +22.3], McNemar +21 / −6 (p = 0.006); memory +23.4 pp [+13.7, +32.7], +47 / −8
-(p < 0.001); retail strict EX {{PENDING:base-retail-1226:decide retail strict EX Δ}}. Without the turns where either side
+(p < 0.001); retail strict EX −1.4 pp [−9.7, +7.3], +2 / −2 (p = 1.000), not detected. Without the turns where either side
 had an unavailable LLM step the olist and memory gains hold (+16.7 and +17.1 pp). The baseline's gateway was
 unavailable on 9.2% of its olist + memory answer turn runs and V1's on none; the share of LLM calls served by a fallback
 model was 48.0% for the baseline and 3.1% for V1. V1 makes no JEV call (baseline 2.47 per turn) and uses more tokens
-(5519 vs 1541 per turn). Dry-run verdict of the rule on dev: {{PENDING:base-retail-1226:decide Verdict}} (noise family
-{{PENDING:base-rtnoise:decide Noise}}).
+(5519 vs 1541 per turn). Dry-run verdict of the rule on dev, with the red-team and noise runs: **ADOPTED**
+(better on olist and memory, worse on none, every guardrail passed); noise robustness Δ V1 − BASE +8.0 pp [−1.0, +16.7]
+on 100 paired variant turns, no regression flagged. In the baseline noise run `base-rtnoise`, 48 of 582 turn runs
+(8.2%) ended in an error, 44 of them in run index 2; this is the baseline's own result and is kept. The dev gate
+passed, and the sealed test starts 28/12/2026 15:03 VN.
 
 ### Sealed test
 
