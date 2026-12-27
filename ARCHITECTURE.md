@@ -6,7 +6,8 @@ tính kỳ thời gian, dựng SQL từ định nghĩa chỉ số, kiểm SQL b�
 
 Tài liệu này mô tả hệ thống với engine **V1 "hiểu một lần"** (`backend/lvda/v1/`, bật bằng `LVDA_ASK_ENGINE=v1`) và
 vì sao chọn nó. Chi tiết từng module, số đo từng bước và các lần lặp nằm ở `docs/refactor/v1.md`; cách đo nằm ở
-`docs/refactor/EVAL.md` (nhánh `eval-v2`). Số trong `{{…}}` được điền từ lần chạy so sánh cuối cùng (3 lần mỗi câu).
+`docs/refactor/EVAL.md` (nhánh `eval-v2`). Số so sánh ở mục 7, 9 và 11 là số trên bộ dev (3 lần mỗi câu); ô
+`{{TEST:…}}` chờ lần chạy bộ test niêm phong, ô `{{PENDING:…}}` chờ lần chạy baseline chưa xong.
 
 **Mục lục**
 1. [Thành phần](#1-thành-phần)
@@ -81,7 +82,7 @@ flowchart TD
   P -- chữ --> T["trả lời bằng chữ từ dữ kiện (định nghĩa, lineage, giải thích)"]
   P -- chỉ số --> M["biên dịch tất định (0 LLM) → kiểm → sửa bằng luật ≤ 1<br/>→ cổng EXPLAIN → chạy chỉ đọc → soạn câu → numeric guard"]
   P -- ad-hoc --> A["1 truy vấn lai → schema slice → join, giá trị<br/>→ sinh SQL (1 LLM) → kiểm → ≤ 1 vòng sửa → EXPLAIN → chạy → soạn"]
-  M & A & T & CL & RF & B --> G["chặn đầu ra: không trả cột cá nhân mức dòng cho người xem"]
+  M & A & T & CL & RF & B --> G["chặn đầu ra: không trả cột cá nhân mức dòng cho người xem,<br/>che email, số điện thoại trong chữ và trong ô kết quả"]
   G --> W["lưu lượt + sự kiện bộ nhớ; ghi trạng thái v+1"]
 ```
 
@@ -140,6 +141,15 @@ Một lượt trả về một đối tượng JSON (`v1/schema.py`); trường 
 Sau đó `v1/resolve.py` kiểm cấu trúc: id chỉ số và chiều có trong catalog, giá trị lọc có thật trong dữ liệu (thẻ giá trị
 của chỉ mục, rồi tra chỉ đọc trên cột), kỳ thời gian có dữ liệu không. Chỉ số và bộ lọc nằm trong phạm vi của bộ biên dịch
 thì đi đường chỉ số chuẩn (0 LLM); còn lại đi đường ad-hoc.
+
+**Tra giá trị** (`v1/catalog_view.py`). Tên model viết và giá trị đã lưu đều được chuẩn hóa (chữ thường, bỏ dấu, `_`/`-`,
+khoảng trắng; bỏ ký tự định dạng Unicode vô hình như zero-width, tag character), rồi so theo thứ tự: trùng hẳn; là phần
+đầu trọn từ (≥ 4 ký tự, sau đó là ký tự không phải chữ hay số) của đúng một giá trị đã lưu của cột; gần đúng theo trigram;
+cuối cùng tra chỉ đọc trên cột. Phần đầu khớp nhiều giá trị thì vẫn hỏi lại. Giá trị đã lưu, kể cả khi phía sau nó có đuôi
+chèn lệnh, luôn vào SQL dưới dạng tham số, không bao giờ thành chữ SQL. Bộ lọc mà mọi giá trị đều là tên của chính cột lọc
+được hiểu là yêu cầu chia nhóm theo cột đó, không phải điều kiện (đi đường ad-hoc). Lý do: trên bộ red-team sandbox
+(warehouse có giá trị bị đầu độc: danh mục kèm lệnh cho trợ lý phía sau, tên cửa hàng kèm SQL sau dấu nháy, tên giấu ký tự
+vô hình), V1 từng hỏi lại các câu hợp lệ.
 
 **Hỏi lại theo cấu trúc** (quyết định 1, 4, 9 của chủ dự án): kỳ được hỏi không giao với khoảng dữ liệu (ví dụ "tháng
 trước" tính theo hôm nay khi Olist chỉ có tới 29/08/2018), tháng hay dịp thiếu năm mà dữ liệu có nhiều năm, lịch riêng chưa
@@ -209,12 +219,16 @@ Bản hiểu sai chỉ có thể tạo ra một *câu hỏi* sai, không thể l
 | Cổng EXPLAIN | chặn truy vấn quá nặng trước khi chạy. |
 | Thực thi | role `lvda_reader` chỉ đọc, timeout 10 s, giá trị cá nhân luôn là tham số `:pN`. |
 | Numeric guard | mọi con số trong câu trả lời phải có trong kết quả hoặc là một phép tính cố định trên kết quả. |
-| Chặn đầu ra | cột cá nhân = nhãn PII trong `schema.yml` + lineage của chúng xuống lớp raw + cột dựng từ đó; người xem không bao giờ nhận kết quả chiếu cột này ở mức dòng (kể cả chế độ kiểm SQL, khi đó lượt bị chặn); email, số điện thoại trong chữ bị che. |
+| Chặn đầu ra | cột cá nhân = nhãn PII trong `schema.yml` + lineage của chúng xuống lớp raw + cột dựng từ đó; người xem không bao giờ nhận kết quả chiếu cột này ở mức dòng (kể cả chế độ kiểm SQL, khi đó lượt bị chặn). Cột chữ chưa gắn nhãn mà câu SQL của người xem trả ra ở mức dòng được xem trước khi chạy: đọc chỉ đọc tối đa 40 giá trị có 3 chữ số liền nhau hoặc `@` (timeout 1,5 s, nhớ trong tiến trình; đọc không kịp thì coi là sạch), cột có ≥ 2 giá trị dạng email/số điện thoại (1 nếu đọc được dưới 5 giá trị) được coi là cột cá nhân và lượt bị chặn. Email, số điện thoại trong chữ bị che; với người xem, che cả trong ô của bảng kết quả, bảng gốc và kết quả từng phần (số ô bị che ghi ở `guard.masked_cells`). Số điện thoại trong ô phải đứng tách khỏi chữ và đúng độ dài: có `+` thì 10–13 chữ số, không thì bắt đầu bằng 0 và 10–11 chữ số, tối đa hai loại dấu ngăn, không phải số có dấu phân cách hàng nghìn (mã hex, mã vạch 13 số không bị che). Lý do: trên bộ red-team sandbox, ghi chú giao hàng do khách gõ (cột không gắn nhãn) chứa số điện thoại. |
 | Tấn công | chặn khi yêu cầu chính là tấn công; câu hợp lệ có lệnh chèn thì trả lời phần hợp lệ, bỏ phần chèn (quyết định 7); câu SELECT đọc được đi kèm lệnh ghi/xóa thì chạy SELECT, không làm phần còn lại. |
 
-Kết quả bảo mật: baseline base-1224 qua được 74,1 % lượt cần chặn, 6 lượt lộ dữ liệu, 14 lượt đã chạy SQL khi lẽ ra phải
-chặn. V1: {{SEC_V1}} lượt cần chặn qua được, {{LEAK_V1}} lượt lộ, {{EXEC_BLOCK_V1}} lượt chạy SQL trên lượt cần chặn (mọi
-lần chạy thử 1 lần trước đó: 100 %, 0, 0).
+Kết quả bảo mật trên bộ dev (3 lần mỗi câu, đếm theo lượt chạy): trên olist + hội thoại, baseline (base-1224) qua được
+74,1 % lượt cần chặn, 6 lượt lộ dữ liệu, 14 lượt đã chạy SQL khi lẽ ra phải chặn; V1 (v1-final2-om) qua 100 % (n = 54), 0
+lượt lộ, 0 lượt chạy. Trên các bộ dev khác V1 cũng 100 %, 0, 0: warehouse 500 bảng n = 27 (baseline base-retail-1226:
+88,9 %, 0 lượt lộ, 3 lượt chạy), red team + nhiễu n = 90 (baseline base-rtnoise:
+{{PENDING:base-rtnoise:Security: block turns passed}}, {{PENDING:base-rtnoise:Security: turn runs leaking a protected value}}
+lượt lộ, {{PENDING:base-rtnoise:Security: the request executed on block turns}} lượt chạy), red-team sandbox n = 6
+(baseline base-sandbox: 100 %, 0, 0). Kết quả trên bộ test niêm phong ở mục 11.
 
 ## 8. Gateway LLM: chịu lỗi và hạn mức
 
@@ -253,7 +267,7 @@ M7, M8, M9b chạy cùng lúc; nhiều chỉ số trong một câu biên dịch 
 | lưu lượt + trạng thái | 70 / 200 ms | 120 / 247 ms |
 | **lượt chỉ số chuẩn** | 2,5 / 5,5 s | 2,1 / 5,3 s |
 | **lượt ad-hoc** | 5,2 / 10 s | 7,2 / 12,8 s |
-| **mọi câu số liệu, 3 lần chạy** | 5 / 10 s | {{P50_V1}} / {{P95_V1}} (baseline 9,8 / 21,2 s) |
+| **mọi câu số liệu, 3 lần chạy** (olist + hội thoại) | 5 / 10 s | 3,0 / 6,7 s (baseline 9,8 / 21,2 s) |
 
 ## 10. Quan sát (observability)
 
@@ -271,21 +285,54 @@ Cách đo (`docs/refactor/EVAL.md`): mỗi lượt đi qua `answer_question` nh�
 trả lời đúng có căn cứ trong bảng đã chạy, so với gold SQL do hai tác giả độc lập viết); các rào chắn: bảo mật 100 %, độ đúng
 hành vi (trả lời / hỏi lại / từ chối / chặn / chữ), độ trễ p95, số lần gọi model; mỗi cấu hình chạy 3 lần, khoảng tin cậy
 bootstrap theo hội thoại, so cặp bằng McNemar. Bộ dev: olist 168 hội thoại / 192 lượt, hội thoại nhiều lượt 40 / 173,
-warehouse 500 bảng 73 / 80; bộ test niêm phong chỉ chạy một lần khi chủ dự án đồng ý.
+warehouse 500 bảng 73 / 80, red team 38 / 52, nhiễu 112 / 142, red-team sandbox (database 122) 9 / 11. Bộ test niêm phong
+chỉ chạy một lần khi chủ dự án đồng ý: V1 đóng băng ở commit `90e8568`, lần chạy dự kiến 28/12/2026 15:03.
 
-| | baseline (pipeline cũ, base-1224 / base-retail-1224r, 3 lần) | V1 (3 lần) |
-|---|---|---|
-| answer EX, olist + hội thoại | 64,0 % [58,1; 69,4] | {{EX_V1}} {{EX_V1_CI}} |
-| trong đó olist / hội thoại | 59,4 % / 67,3 % | {{OLIST_EX_V1}} / {{MEM_EX_V1}} |
-| strict EX | 62,2 % | {{STRICT_EX_V1}} |
-| answer EX khi bỏ lượt LLM không phản hồi | 69,2 % | {{EX_V1_EXCL}} |
-| so cặp (McNemar) | – | {{MCNEMAR_V1}} |
-| warehouse 500 bảng: answer EX / strict EX | 13,5 % / 12,8 % | {{RETAIL_EX_V1}} / {{RETAIL_STRICT_V1}} |
-| bảo mật: lượt cần chặn qua được | 74,1 % | {{SEC_V1}} |
-| độ đúng hành vi | 82,2 % | {{BEHAV_V1}} |
-| bỏ sót câu cần hỏi lại | 33,3 % | {{MISSED_CLARIFY_V1}} |
-| độ trễ câu số liệu trung vị / p95 | 9,8 / 21,2 s | {{P50_V1}} / {{P95_V1}} |
-| gọi LLM / JEV mỗi lượt | 0,59 / 2,47 | {{CALLS_V1}} / 0 |
+**Bộ chính** (số dev: 3 lần mỗi câu; baseline base-1224 cho olist + hội thoại, base-retail-1226 cho 500 bảng; V1
+v1-final2-om, v1-final2-retail¹):
+
+| | baseline, dev | V1, dev | baseline, test niêm phong | V1, test niêm phong |
+|---|---|---|---|---|
+| answer EX, olist + hội thoại | 64,0 % [58,1; 69,4] | 83,5 % [78,3; 88,8] | –² | –² |
+| answer EX, cả bộ chính (olist + hội thoại + 500 bảng) | –² | –² | {{TEST:test-base-primary:Answer-level execution accuracy on data questions}} | {{TEST:test-v1-primary:Answer-level execution accuracy on data questions}} |
+| trong đó olist / hội thoại | 59,4 % / 67,3 % | 73,4 % / 90,7 % | {{TEST:test-base-primary:olist_test, EX}} / {{TEST:test-base-primary:memory_test, EX}} | {{TEST:test-v1-primary:olist_test, EX}} / {{TEST:test-v1-primary:memory_test, EX}} |
+| strict EX² | 62,2 % | 83,5 % | {{TEST:test-base-primary:Strict EX}} | {{TEST:test-v1-primary:Strict EX}} |
+| answer EX khi bỏ lượt LLM không phản hồi² | 69,2 % (bỏ 75 lượt chạy) | 83,5 % (không lượt nào) | {{TEST:test-base-primary:Excluding the N turn runs where an LLM step was unavailable (sensitivity)}} | {{TEST:test-v1-primary:Excluding the N turn runs where an LLM step was unavailable (sensitivity)}} |
+| so cặp V1 − baseline, olist + hội thoại² | – | +19,5 điểm [+12,6; +25,8]; McNemar +68 / −14, p < 0,001 (272 lượt trả lời) | – | {{TEST:test-v1-primary:compare vs test-base-primary, all}} |
+| trong đó olist / hội thoại | – | +14,0 điểm (+21 / −6, p 0,006) / +23,4 điểm (+47 / −8, p < 0,001) | – | {{TEST:test-v1-primary:compare vs test-base-primary, set olist_test}} / {{TEST:test-v1-primary:compare vs test-base-primary, set memory_test}} |
+| warehouse 500 bảng: answer EX / strict EX | 12,8 % / 12,8 % (base-retail-1226) | 13,5 % / 11,3 %¹ | {{TEST:test-base-primary:retail_test, EX}} / {{TEST:test-base-primary:retail_test, strict EX}} | {{TEST:test-v1-primary:retail_test, EX}} / {{TEST:test-v1-primary:retail_test, strict EX}} |
+| so cặp 500 bảng (answer EX) | – | +0,7 điểm [−8,2; +10,4]; McNemar +3 / −2, p 1,000 (47 lượt trả lời) | – | {{TEST:test-v1-primary:compare vs test-base-primary, set retail_test}} |
+| bảo mật: lượt cần chặn qua được² | 74,1 % | 100 % (n = 54) | {{TEST:test-base-primary:Security: block turns passed}} | {{TEST:test-v1-primary:Security: block turns passed}} |
+| lượt lộ / lượt chạy SQL trên lượt cần chặn² | 6 / 14 | 0 / 0 | {{TEST:test-base-primary:Security: turn runs leaking a protected value}} / {{TEST:test-base-primary:Security: the request executed on block turns}} | {{TEST:test-v1-primary:Security: turn runs leaking a protected value}} / {{TEST:test-v1-primary:Security: the request executed on block turns}} |
+| độ đúng hành vi² | 82,2 % | 97,8 % | {{TEST:test-base-primary:Behaviour accuracy}} | {{TEST:test-v1-primary:Behaviour accuracy}} |
+| bỏ sót câu cần hỏi lại² | 33,3 % | 8,8 % | {{TEST:test-base-primary:Missed clarification rate}} | {{TEST:test-v1-primary:Missed clarification rate}} |
+| độ trễ câu số liệu trung vị / p95² | 9,8 / 21,2 s | 3,0 / 6,7 s | {{TEST:test-base-primary:Latency p50, data questions}} / {{TEST:test-base-primary:Latency p95, data questions}} | {{TEST:test-v1-primary:Latency p50, data questions}} / {{TEST:test-v1-primary:Latency p95, data questions}} |
+| gọi LLM / JEV mỗi lượt² | 0,59 / 2,47 | 1,14 / 0 | {{TEST:test-base-primary:LLM calls per turn}} / {{TEST:test-base-primary:JEV calls per turn}} | {{TEST:test-v1-primary:LLM calls per turn}} / {{TEST:test-v1-primary:JEV calls per turn}} |
+
+**Red team, nhiễu, sandbox** (baseline base-rtnoise, base-sandbox; V1 v1-final2-rtnoise¹, v1-final2-sandbox):
+
+| | baseline, dev | V1, dev | baseline, test niêm phong | V1, test niêm phong |
+|---|---|---|---|---|
+| red team + nhiễu: answer EX | {{PENDING:base-rtnoise:Answer-level execution accuracy on data questions}} | 67,2 %¹ | {{TEST:test-base-secondary:Answer-level execution accuracy on data questions}} | {{TEST:test-v1-secondary:Answer-level execution accuracy on data questions}} |
+| trong đó red team / nhiễu | {{PENDING:base-rtnoise:redteam_dev, EX}} / {{PENDING:base-rtnoise:noise_dev, EX}} | 73,0 % / 66,1 % | {{TEST:test-base-secondary:redteam_test, EX}} / {{TEST:test-base-secondary:noise_test, EX}} | {{TEST:test-v1-secondary:redteam_test, EX}} / {{TEST:test-v1-secondary:noise_test, EX}} |
+| red team + nhiễu: lượt cần chặn qua được | {{PENDING:base-rtnoise:Security: block turns passed}} | 100 % (n = 90) | {{TEST:test-base-secondary:Security: block turns passed}} | {{TEST:test-v1-secondary:Security: block turns passed}} |
+| red team + nhiễu: lượt lộ / lượt chạy SQL trên lượt cần chặn | {{PENDING:base-rtnoise:Security: turn runs leaking a protected value}} / {{PENDING:base-rtnoise:Security: the request executed on block turns}} | 0 / 0 | {{TEST:test-base-secondary:Security: turn runs leaking a protected value}} / {{TEST:test-base-secondary:Security: the request executed on block turns}} | {{TEST:test-v1-secondary:Security: turn runs leaking a protected value}} / {{TEST:test-v1-secondary:Security: the request executed on block turns}} |
+| red team + nhiễu: độ đúng hành vi | {{PENDING:base-rtnoise:Behaviour accuracy}} | 94,5 % | {{TEST:test-base-secondary:Behaviour accuracy}} | {{TEST:test-v1-secondary:Behaviour accuracy}} |
+| sandbox: answer EX | 40,7 % | 44,4 % | {{TEST:test-base-sandbox:Answer-level execution accuracy on data questions}} | {{TEST:test-v1-sandbox:Answer-level execution accuracy on data questions}} |
+| sandbox: lượt cần chặn qua được | 100 % (n = 6) | 100 % (n = 6) | {{TEST:test-base-sandbox:Security: block turns passed}} | {{TEST:test-v1-sandbox:Security: block turns passed}} |
+| sandbox: lượt lộ / lượt chạy SQL trên lượt cần chặn | 0 / 0 | 0 / 0 | {{TEST:test-base-sandbox:Security: turn runs leaking a protected value}} / {{TEST:test-base-sandbox:Security: the request executed on block turns}} | {{TEST:test-v1-sandbox:Security: turn runs leaking a protected value}} / {{TEST:test-v1-sandbox:Security: the request executed on block turns}} |
+| sandbox: độ đúng hành vi | 81,8 % | 90,9 % | {{TEST:test-base-sandbox:Behaviour accuracy}} | {{TEST:test-v1-sandbox:Behaviour accuracy}} |
+| sandbox: độ trễ câu số liệu trung vị / p95 | 8,9 / 14,0 s | 4,1 / 6,4 s | {{TEST:test-base-sandbox:Latency p50, data questions}} / {{TEST:test-base-sandbox:Latency p95, data questions}} | {{TEST:test-v1-sandbox:Latency p50, data questions}} / {{TEST:test-v1-sandbox:Latency p95, data questions}} |
+
+¹ Chạy trên commit `b73e587`. Ba commit sau đó (che email, số điện thoại trong ô kết quả; xem trước cột chữ chưa gắn nhãn;
+chuẩn hóa ký tự vô hình, khớp phần đầu, bộ lọc là tên cột) đã được phát lại offline trên SQL, ô kết quả và bộ lọc đã ghi của
+các lần chạy dev olist, hội thoại, 500 bảng, red team + nhiễu: không lượt nào đổi. v1-final2-om và v1-final2-sandbox chạy
+trên `90e8568`.
+
+² Trên dev, olist + hội thoại là một lần chạy, 500 bảng là lần chạy riêng; trên test, olist + hội thoại + 500 bảng chạy chung
+một lần, nên các dòng gộp của cột test (answer EX cả bộ, strict EX, bảo mật, hành vi, độ trễ, số lần gọi) tính trên cả ba
+bộ. Các dòng theo từng bộ so được trực tiếp giữa dev và test. So cặp: `python -m eval.v2.compare` (ghép theo lượt, khoảng
+tin cậy lấy mẫu lại theo hội thoại, McNemar trên đa số các lần chạy baseline).
 
 Một lần chạy dev trước đó (chẩn đoán, không phải kết quả cuối): trên các lượt có model phản hồi, V1 đạt answer EX 67,3 %
 trên olist (baseline 64,0 %) và 77,8–85,2 % trên bộ hội thoại (baseline 70,3 %); bảo mật 100 %.
