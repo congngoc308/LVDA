@@ -254,6 +254,14 @@ def _seed_app(conn: psycopg.Connection) -> None:
     print(f"  app: {len(USERS)} tài khoản, {len(metrics)} chỉ số")
 
 
+def _apply_migrations(conn: psycopg.Connection) -> None:
+    """warehouse/migrations/*.sql in name order (idempotent; e.g. the per-database read roles of lvda.db.reader).
+    They grant on the schemas of both sample warehouses, so they run after the 500-table warehouse exists."""
+    for f in sorted((config.WAREHOUSE_DIR / "migrations").glob("*.sql")):
+        print(f"Áp migration {f.name}…")
+        conn.execute(f.read_text(encoding="utf-8"))
+
+
 def main(reset: bool = False, olist_dir: Path | None = None, enterprise: bool = True) -> None:
     with psycopg.connect(config.OWNER_DSN, autocommit=True) as conn:
         if reset:
@@ -281,6 +289,7 @@ def main(reset: bool = False, olist_dir: Path | None = None, enterprise: bool = 
         if enterprise:
             from lvda.seed.enterprise import ensure_enterprise
             ensure_enterprise(conn)
+            _apply_migrations(conn)
     # Ghi dấu vân tay của chỉ số đã chứng nhận để phát hiện thay đổi lineage về sau (MET-06).
     from lvda.warehouse import stamp_metric_hashes
     print(f"  app: ghi dấu vân tay cho {stamp_metric_hashes()} chỉ số")

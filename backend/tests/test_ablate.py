@@ -352,7 +352,7 @@ def test_single_hybrid_query_ranks_within_each_index():
         by_kind.setdefault(r["kind"], []).append(r["rank"])
     assert all(sorted(v) == list(range(1, len(v) + 1)) for v in by_kind.values())
     fused = retrieve.fuse(rows)
-    assert fused["table"] or fused["column"]
+    assert any(fused.values())  # which kinds match depends on the catalog descriptions of the database (CI: a fresh seed)
 
 
 def test_rerank_and_expand_switches(env, monkeypatch):
