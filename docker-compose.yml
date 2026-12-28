@@ -84,6 +84,7 @@ services:
       LVDA_DEMO_ADMIN_PG: postgresql://shop:shop@demo-pg:5432/shop
       LVDA_DEMO_ADMIN_MYSQL: mysql://shop:shop@demo-mysql:3306/shop
       LVDA_MODELS_DIR: /models
+      LVDA_ASK_ENGINE: ${LVDA_ASK_ENGINE-v1}  # engine V1 (hiểu một lần); LVDA_ASK_ENGINE= để chạy pipeline LangGraph cũ
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
     volumes:

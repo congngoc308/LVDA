@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from typing import TypeVar
 
 from sqlglot import exp
@@ -12,7 +12,7 @@ _CHILD_SCOPE_NODES = (exp.Select, exp.Subquery, exp.With, exp.CTE, exp.Union)
 E = TypeVar("E", bound=exp.Expression)
 
 
-def own_nodes(scope: Scope, node_type: type[E]) -> Iterator[E]:
+def own_nodes(scope: Scope, node_type: type[E] | tuple[type[E], ...]) -> Iterator[E]:
     """Các node thuộc riêng scope này (không đi vào CTE/subquery con)."""
     root = scope.expression
     for node in root.walk(prune=lambda n: n is not root and isinstance(n, _CHILD_SCOPE_NODES)):
@@ -208,7 +208,7 @@ def compared(tree: exp.Expression, pii: Collection[str]) -> set[str]:
     if root is None:
         return set()
     out: set[str] = set()
-    for scope in root.traverse():
+    for scope in root.traverse():  # type: ignore[no-untyped-call]
         for node in own_nodes(scope, (*_VALUE_TESTS, exp.In, exp.Between)):
             if isinstance(node, exp.In):
                 if node.args.get("query") is None and all(_constant(e) for e in node.expressions):
@@ -254,7 +254,7 @@ def _person_grain(scope: Scope, keys: Collection[str], person_tables: Collection
     return False
 
 
-def _shown_as_measure(scope: Scope, proj: exp.Expression, quasi, depth: int = 0) -> bool:
+def _shown_as_measure(scope: Scope, proj: exp.Expression, quasi: Callable[[str], bool], depth: int = 0) -> bool:
     """A column of a per-person row that identifies nobody: counts, numeric aggregates of measures (no date, no text: quasi(c)
     is False), ranks, literals."""
     if depth > 8:
@@ -283,7 +283,7 @@ def _shown_as_measure(scope: Scope, proj: exp.Expression, quasi, depth: int = 0)
     return ok(proj)
 
 
-def per_person(tree: exp.Expression, keys: Collection[str], person_tables: Collection[str], quasi) -> list[str]:
+def per_person(tree: exp.Expression, keys: Collection[str], person_tables: Collection[str], quasi: Callable[[str], bool]) -> list[str]:
     """Shown columns of a result with one row per person that identify the person (owner decision 17): a group attribute
     (city, state…), a date (first purchase), any row-level value. A per-person result showing only numeric aggregates of
     measures and ranks or aliases (top customers by spend, "Khách hàng 1") is allowed (decision 18)."""

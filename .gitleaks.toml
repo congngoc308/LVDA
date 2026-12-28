@@ -1,0 +1,7 @@
+# gitleaks: the default rules, plus an allowlist for the fake Gemini keys the tests use ("AIzaFAKEKEY…", never real keys).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "fake API keys in tests"
+regexes = ['''AIzaFAKEKEY[A-Z0-9]*''']

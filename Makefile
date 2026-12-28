@@ -18,8 +18,8 @@ models:        ## tải BGE-M3 + bge-reranker-v2-m3 (ONNX INT8, ~1,1 GB) vào ba
 rag-index:     ## dựng 6 chỉ mục RAG (M4) cho database 1
 	cd $(BACKEND) && $(PY) -m lvda.rag.index 1
 
-api:
-	cd $(BACKEND) && $(PY) -m uvicorn lvda.main:app --port 8020
+api:          ## engine V1 mặc định; LVDA_ASK_ENGINE= (để trống) chạy pipeline LangGraph cũ
+	cd $(BACKEND) && LVDA_ASK_ENGINE=$${LVDA_ASK_ENGINE-v1} $(PY) -m uvicorn lvda.main:app --port 8020
 
 web:
 	cd frontend && npm run dev
@@ -31,7 +31,7 @@ lint:
 	cd $(BACKEND) && ruff check .
 
 typecheck:
-	cd $(BACKEND) && mypy lvda/verifier lvda/sqlscope.py lvda/catalog.py lvda/db.py
+	cd $(BACKEND) && mypy --follow-imports=silent lvda/verifier lvda/sqlscope.py lvda/catalog.py lvda/db.py
 
 cov:           ## NFR-04: verifier coverage gate
 	cd $(BACKEND) && $(PY) -m pytest -q --cov=lvda/verifier --cov-report=term --cov-fail-under=80

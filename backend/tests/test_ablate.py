@@ -370,7 +370,7 @@ def test_rerank_and_expand_switches(env, monkeypatch):
 def test_steiner_switch(env, monkeypatch):
     from lvda.catalog import catalog_for
 
-    cat = catalog_for(1)
+    catalog_for(1)  # loads the catalog the join planner reads
     sl = {"tables": [{"table": t, "columns": []} for t in ("mart.fct_orders", "mart.dim_sellers")]}
     st = {"ctx": {"database_id": 1}, "schema_slice": sl, "candidates": {"table": [], "column": []}, "rewritten_question": "q"}
     full = graph.n_m7(st)["join_plan"]

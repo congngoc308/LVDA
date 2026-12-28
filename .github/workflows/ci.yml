@@ -39,7 +39,7 @@ jobs:
           python-version: "3.11"
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
-      - run: mypy lvda/verifier lvda/sqlscope.py lvda/catalog.py lvda/db.py
+      - run: mypy --follow-imports=silent lvda/verifier lvda/sqlscope.py lvda/catalog.py lvda/db.py
       - run: python -m lvda.seed.bootstrap
       # embedding BGE-M3 + reranker (ONNX INT8): test ngữ nghĩa cần vector, cache để khỏi tải lại mỗi lần
       - uses: actions/cache@v4

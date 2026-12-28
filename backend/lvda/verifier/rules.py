@@ -245,11 +245,12 @@ def check(an: Analysis, catalog: Catalog, metric: JSON | None, metric_an: Analys
 
     # V10 — lộ cột nhạy cảm ở mức dòng: đầu ra của SELECT gốc, cộng mọi đường khác trả giá trị của cột (từng nhánh UNION,
     # MIN/MAX/STRING_AGG/ARRAY_AGG, hàm cửa sổ, subquery vô hướng; đếm và cộng/trung bình theo nhóm thì không)
-    hit, where = set(), ""
+    pii_hit: set[str] = set()
+    where = ""
     for o in an.outputs:
         pii = set(o["columns"]) & catalog.pii
         if pii and not o["aggregated"]:
-            hit, where = pii, o["name"]
+            pii_hit, where = pii, o["name"]
             break
     if an.tree is not None:
         import contextlib
@@ -257,10 +258,10 @@ def check(an: Analysis, catalog: Catalog, metric: JSON | None, metric_an: Analys
         from lvda.sqlscope import returned
 
         with contextlib.suppress(Exception):  # không lần được SQL: giữ kết quả của dấu vân tay ở trên
-            hit |= returned(an.tree, catalog.pii)
-    if hit:
-        out.append(finding("V10", "medium", f"Trả về cột nhạy cảm {fmt_cols(hit)} ở mức từng dòng.", where,
-                           {"type": "aggregate_or_mask", "columns": sorted(hit)}))
+            pii_hit |= returned(an.tree, catalog.pii)
+    if pii_hit:
+        out.append(finding("V10", "medium", f"Trả về cột nhạy cảm {fmt_cols(pii_hit)} ở mức từng dòng.", where,
+                           {"type": "aggregate_or_mask", "columns": sorted(pii_hit)}))
 
     # V11 / I04
     for t in an.tables:
