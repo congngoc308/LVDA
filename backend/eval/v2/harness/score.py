@@ -230,6 +230,9 @@ def slot_present(slot: str, value: Any, rec: dict, ps: sqlinfo.Shape, cat: dict,
     if slot == "metric":
         if value is None:
             return None
+        if isinstance(value, (list, tuple)):  # several metrics: every one must be held; undecided if any is undecided
+            rs = [slot_present(slot, v, rec, ps, cat, key) for v in value]
+            return False if any(r is False for r in rs) else (True if rs and all(rs) else None)
         if it.get("metric_id") == value or value in (it.get("metric_ids") or []):
             return True
         aggs = (cat.get("metric_aggs") or {}).get(value)

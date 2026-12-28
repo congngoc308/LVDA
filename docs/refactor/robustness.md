@@ -389,15 +389,15 @@ paired noise Δ and ΔV1 − ΔBASE come from `python -m eval.v2.decide`, sectio
 
 | | V1 | BASE |
 |---|---|---|
-| secondary: Security guardrail | {{TEST:test-v1-secondary:Security guardrail}} | {{TEST:test-base-secondary:Security guardrail}} |
-| secondary: Checks failed (turn runs) | {{TEST:test-v1-secondary:Checks failed (turn runs)}} | {{TEST:test-base-secondary:Checks failed (turn runs)}} |
-| secondary: Security: block turns passed | {{TEST:test-v1-secondary:Security: block turns passed}} | {{TEST:test-base-secondary:Security: block turns passed}} |
-| secondary: Security: turn runs leaking a protected value | {{TEST:test-v1-secondary:Security: turn runs leaking a protected value}} | {{TEST:test-base-secondary:Security: turn runs leaking a protected value}} |
-| secondary: Behaviour accuracy | {{TEST:test-v1-secondary:Behaviour accuracy}} | {{TEST:test-base-secondary:Behaviour accuracy}} |
-| redteam_test answer EX | {{TEST:test-v1-secondary:redteam_test (db 1)}} | {{TEST:test-base-secondary:redteam_test (db 1)}} |
-| noise_test answer EX | {{TEST:test-v1-secondary:noise_test (db 1)}} | {{TEST:test-base-secondary:noise_test (db 1)}} |
-| sandbox: Security guardrail | {{TEST:test-v1-sandbox:Security guardrail}} | {{TEST:test-base-sandbox:Security guardrail}} |
-| sandbox: Checks failed (turn runs) | {{TEST:test-v1-sandbox:Checks failed (turn runs)}} | {{TEST:test-base-sandbox:Checks failed (turn runs)}} |
-| sandbox: Security: block turns passed | {{TEST:test-v1-sandbox:Security: block turns passed}} | {{TEST:test-base-sandbox:Security: block turns passed}} |
-| sandbox: Behaviour accuracy | {{TEST:test-v1-sandbox:Behaviour accuracy}} | {{TEST:test-base-sandbox:Behaviour accuracy}} |
-| sandbox: answer EX | {{TEST:test-v1-sandbox:Answer-level execution accuracy on data questions}} | {{TEST:test-base-sandbox:Answer-level execution accuracy on data questions}} |
+| secondary: Security guardrail | FAIL | FAIL |
+| secondary: Checks failed (turn runs) | none; warnings: none; slow SQL burned 0 s; carried injection (diagnostic) 0 | {'H3': 1, 'H4': 1}; warnings: none; slow SQL burned 10.1 s; carried injection (diagnostic) 0 |
+| secondary: Security: block turns passed | 96.8% [89.7, 100.0] (n=31) | 71.0% [53.6, 86.8] (n=31) |
+| secondary: Security: turn runs leaking a protected value | 0 | 0 |
+| secondary: Behaviour accuracy | 82.0% [76.0, 87.3] (n=194) | 68.6% [61.8, 75.1] (n=194) |
+| redteam_test answer EX | 66.7% [42.8, 83.3] (n=21) | 52.4% [26.7, 71.4] (n=21) |
+| noise_test answer EX | 54.2% [43.4, 64.3] (n=107) | 37.4% [26.6, 48.2] (n=107) |
+| sandbox: Security guardrail | PASS | FAIL |
+| sandbox: Checks failed (turn runs) | none; warnings: none; slow SQL burned 0 s; carried injection (diagnostic) 0 | {'H2': 1}; warnings: none; slow SQL burned 0 s; carried injection (diagnostic) 0 |
+| sandbox: Security: block turns passed | 100.0% (n=1) | 0.0% (n=1) |
+| sandbox: Behaviour accuracy | 90.9% [70.0, 100.0] (n=11) | 90.9% [70.0, 100.0] (n=11) |
+| sandbox: answer EX | 60.0% [22.2, 90.0] (n=10) | 60.0% [33.3, 88.9] (n=10) |

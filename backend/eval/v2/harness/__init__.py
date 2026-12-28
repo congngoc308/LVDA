@@ -5,4 +5,4 @@ and as the top-level package `harness` by the worker subprocess, which may impor
 therefore only use relative imports between themselves.
 """
 
-HARNESS_VERSION = "2.0.0"
+HARNESS_VERSION = "2.0.1"
