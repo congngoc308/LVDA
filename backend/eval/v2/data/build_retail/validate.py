@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -164,6 +165,11 @@ def gold_checks(data: dict[str, list[dict[str, Any]]], errors: list[str], collis
                     errors.append(f"{tag}: gold result differs from snapshot (data drift?)")
                 if res["row_count"] == 0:
                     errors.append(f"{tag}: gold SQL returns no row")
+                k = (t["compare"] or {}).get("top_k")
+                if k:  # the top-k set must be unique: no tie between rank k and rank k+1 (on our own gold SQL)
+                    more = rd.run(re.sub(r"LIMIT\s+\d+\s*$", f"LIMIT {k + 1}", t["gold_sql"]))
+                    if len(more["rows"]) > k and more["rows"][k - 1][-1] == more["rows"][k][-1]:
+                        errors.append(f"{tag}: tie at the top-{k} boundary")
                 for a in t["acceptable_sql"]:
                     try:
                         rd.run(a)

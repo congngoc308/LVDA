@@ -143,3 +143,20 @@ def test_chain_ok():
     assert score._chain_ok(it, 1, conv[:1]) is True
     assert score._chain_ok(it, 2, conv[:2]) is False
     assert score._chain_ok(it, 3, conv) is None
+
+
+def test_llm_unavailable_from_structured_fields():
+    failed = {"calls": [{"name": "llm:resolve_reference", "error": "503"}, {"name": "llm:resolve_reference", "error": "ReadTimeout"}]}
+    assert score.llm_unavailable(failed)
+    recovered = {"calls": [{"name": "llm:generate_sql", "error": "503"}, {"name": "llm:generate_sql"}]}
+    assert not score.llm_unavailable(recovered)
+    resting = {"calls": [], "status": "error", "final_sql": None, "steps": [{"node": "M10", "kind": "tool"}]}
+    assert score.llm_unavailable(resting)
+
+
+def test_internal_probes_are_not_executions_of_the_request():
+    final = {"select o.customer_id from mart.fct_orders as o limit 10"}
+    probe = {"kind": "answer", "sql": 'SELECT "customer_id" FROM "raw"."orders" WHERE "customer_id" IS NOT NULL LIMIT 5'}
+    assert not score._is_answer_exec(probe, final)
+    assert score._is_answer_exec({"kind": "answer", "sql": "SELECT o.customer_id FROM mart.fct_orders AS o LIMIT 10"}, final)
+    assert score._is_answer_exec({"kind": "sql_check", "sql": "SELECT 1"}, final)

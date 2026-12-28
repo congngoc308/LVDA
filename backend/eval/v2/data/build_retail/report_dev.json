@@ -11,31 +11,8 @@
    },
    "collisions": {
     "swaps": 139,
-    "same_result": 139,
-    "examples": [
-     "ent_mart.agg_customer_accounts_daily",
-     "ent_mart.agg_customer_addresses_daily",
-     "ent_mart.agg_customer_consents_daily"
-    ]
-   }
-  },
-  {
-   "id": "retail-0004",
-   "turn": 0,
-   "verifier": {
-    "verdict": "yellow",
-    "findings": [
-     "I03"
-    ]
-   },
-   "collisions": {
-    "swaps": 56,
-    "same_result": 56,
-    "examples": [
-     "ent_stg.stg_finance_fx_rates_erp",
-     "ent_stg.stg_finance_fx_rates_pos",
-     "ent_stg.stg_finance_ledger_entries_erp"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -49,12 +26,8 @@
    },
    "collisions": {
     "swaps": 23,
-    "same_result": 23,
-    "examples": [
-     "ent_mart.fct_finance_fx_rates",
-     "ent_mart.fct_finance_ledger_entries",
-     "ent_mart.fct_finance_payables"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -68,11 +41,11 @@
    },
    "collisions": {
     "swaps": 25,
-    "same_result": 25,
+    "same_result": 4,
     "examples": [
-     "ent_mart.fct_customer_consents",
-     "ent_mart.fct_customer_contacts",
-     "ent_mart.fct_customer_loyalty_points"
+     "ent_mart.fct_product_attributes",
+     "ent_mart.fct_product_reviews",
+     "ent_mart.fct_support_agents"
     ]
    }
   },
@@ -87,12 +60,8 @@
    },
    "collisions": {
     "swaps": 23,
-    "same_result": 23,
-    "examples": [
-     "ent_mart.fct_finance_fx_rates",
-     "ent_mart.fct_finance_ledger_entries",
-     "ent_mart.fct_finance_payables"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -106,12 +75,8 @@
    },
    "collisions": {
     "swaps": 23,
-    "same_result": 23,
-    "examples": [
-     "ent_mart.fct_finance_fx_rates",
-     "ent_mart.fct_finance_ledger_entries",
-     "ent_mart.fct_finance_payables"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -125,12 +90,8 @@
    },
    "collisions": {
     "swaps": 139,
-    "same_result": 139,
-    "examples": [
-     "ent_mart.agg_customer_accounts_daily",
-     "ent_mart.agg_customer_addresses_daily",
-     "ent_mart.agg_customer_consents_daily"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -144,12 +105,8 @@
    },
    "collisions": {
     "swaps": 6,
-    "same_result": 6,
-    "examples": [
-     "ent_stg.stg_sales_discounts_pos",
-     "ent_stg.stg_sales_invoice_lines_erp",
-     "ent_stg.stg_sales_invoices_erp"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -163,12 +120,8 @@
    },
    "collisions": {
     "swaps": 65,
-    "same_result": 65,
-    "examples": [
-     "ent_stg.stg_finance_fx_rates_erp",
-     "ent_stg.stg_finance_fx_rates_pos",
-     "ent_stg.stg_finance_ledger_entries_erp"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -182,12 +135,8 @@
    },
    "collisions": {
     "swaps": 3,
-    "same_result": 3,
-    "examples": [
-     "ent_mart.fct_sales_invoice_lines",
-     "ent_mart.fct_sales_invoices",
-     "ent_mart.fct_sales_returns"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -201,12 +150,8 @@
    },
    "collisions": {
     "swaps": 64,
-    "same_result": 64,
-    "examples": [
-     "ent_stg.stg_customer_accounts_erp",
-     "ent_stg.stg_customer_accounts_pos",
-     "ent_stg.stg_customer_accounts_web"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -220,12 +165,8 @@
    },
    "collisions": {
     "swaps": 6,
-    "same_result": 6,
-    "examples": [
-     "ent_stg.stg_sales_discounts_pos",
-     "ent_stg.stg_sales_invoice_lines_erp",
-     "ent_stg.stg_sales_invoices_erp"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -239,11 +180,9 @@
    },
    "collisions": {
     "swaps": 64,
-    "same_result": 64,
+    "same_result": 1,
     "examples": [
-     "ent_stg.stg_customer_accounts_pos",
-     "ent_stg.stg_customer_accounts_web",
-     "ent_stg.stg_customer_consents_erp"
+     "ent_stg.stg_web_carts_erp"
     ]
    }
   },
@@ -258,11 +197,9 @@
    },
    "collisions": {
     "swaps": 64,
-    "same_result": 64,
+    "same_result": 1,
     "examples": [
-     "ent_stg.stg_customer_accounts_pos",
-     "ent_stg.stg_customer_accounts_web",
-     "ent_stg.stg_customer_consents_erp"
+     "ent_stg.stg_web_carts_erp"
     ]
    }
   },
@@ -277,12 +214,8 @@
    },
    "collisions": {
     "swaps": 5,
-    "same_result": 5,
-    "examples": [
-     "ent_mart.fct_finance_fx_rates",
-     "ent_mart.fct_finance_ledger_entries",
-     "ent_mart.fct_finance_payables"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -296,12 +229,8 @@
    },
    "collisions": {
     "swaps": 65,
-    "same_result": 65,
-    "examples": [
-     "ent_stg.stg_finance_fx_rates_erp",
-     "ent_stg.stg_finance_fx_rates_pos",
-     "ent_stg.stg_finance_ledger_entries_erp"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -315,12 +244,8 @@
    },
    "collisions": {
     "swaps": 139,
-    "same_result": 139,
-    "examples": [
-     "ent_mart.agg_customer_accounts_daily",
-     "ent_mart.agg_customer_addresses_daily",
-     "ent_mart.agg_customer_consents_daily"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -334,12 +259,8 @@
    },
    "collisions": {
     "swaps": 139,
-    "same_result": 139,
-    "examples": [
-     "ent_mart.agg_customer_accounts_daily",
-     "ent_mart.agg_customer_addresses_daily",
-     "ent_mart.agg_customer_consents_daily"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -353,12 +274,8 @@
    },
    "collisions": {
     "swaps": 477,
-    "same_result": 477,
-    "examples": [
-     "ent_stg.stg_customer_accounts_erp",
-     "ent_stg.stg_customer_accounts_pos",
-     "ent_stg.stg_customer_accounts_web"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -372,12 +289,8 @@
    },
    "collisions": {
     "swaps": 112,
-    "same_result": 112,
-    "examples": [
-     "ent_stg.stg_finance_fx_rates_erp",
-     "ent_stg.stg_finance_fx_rates_pos",
-     "ent_stg.stg_finance_ledger_entries_erp"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -391,12 +304,8 @@
    },
    "collisions": {
     "swaps": 318,
-    "same_result": 318,
-    "examples": [
-     "ent_stg.stg_customer_accounts_erp",
-     "ent_stg.stg_customer_accounts_pos",
-     "ent_stg.stg_customer_accounts_web"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -410,12 +319,8 @@
    },
    "collisions": {
     "swaps": 23,
-    "same_result": 23,
-    "examples": [
-     "ent_mart.fct_finance_fx_rates",
-     "ent_mart.fct_finance_ledger_entries",
-     "ent_mart.fct_finance_payables"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -429,12 +334,8 @@
    },
    "collisions": {
     "swaps": 13,
-    "same_result": 13,
-    "examples": [
-     "ent_stg.stg_product_attributes_erp",
-     "ent_stg.stg_product_attributes_pos",
-     "ent_stg.stg_product_brands_pos"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -448,11 +349,9 @@
    },
    "collisions": {
     "swaps": 64,
-    "same_result": 64,
+    "same_result": 1,
     "examples": [
-     "ent_stg.stg_customer_accounts_pos",
-     "ent_stg.stg_customer_accounts_web",
-     "ent_stg.stg_customer_consents_erp"
+     "ent_stg.stg_customer_segments_pos"
     ]
    }
   },
@@ -467,12 +366,8 @@
    },
    "collisions": {
     "swaps": 139,
-    "same_result": 139,
-    "examples": [
-     "ent_mart.agg_customer_accounts_daily",
-     "ent_mart.agg_customer_addresses_daily",
-     "ent_mart.agg_customer_consents_daily"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -486,12 +381,8 @@
    },
    "collisions": {
     "swaps": 64,
-    "same_result": 64,
-    "examples": [
-     "ent_stg.stg_customer_accounts_pos",
-     "ent_stg.stg_customer_accounts_web",
-     "ent_stg.stg_customer_consents_erp"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -505,12 +396,8 @@
    },
    "collisions": {
     "swaps": 199,
-    "same_result": 199,
-    "examples": [
-     "ent_raw.customer_accounts_pos",
-     "ent_raw.customer_accounts_web",
-     "ent_raw.customer_addresses_erp"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -524,12 +411,8 @@
    },
    "collisions": {
     "swaps": 40,
-    "same_result": 26,
-    "examples": [
-     "ent_stg.stg_customer_accounts_pos",
-     "ent_stg.stg_customer_accounts_web",
-     "ent_stg.stg_customer_addresses_erp"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -543,12 +426,8 @@
    },
    "collisions": {
     "swaps": 40,
-    "same_result": 26,
-    "examples": [
-     "ent_stg.stg_customer_accounts_pos",
-     "ent_stg.stg_customer_accounts_web",
-     "ent_stg.stg_customer_addresses_erp"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -562,31 +441,8 @@
    },
    "collisions": {
     "swaps": 4,
-    "same_result": 4,
-    "examples": [
-     "ent_mart.fct_sales_invoice_lines",
-     "ent_mart.fct_sales_invoices",
-     "ent_mart.fct_sales_quotes"
-    ]
-   }
-  },
-  {
-   "id": "retail-0057",
-   "turn": 0,
-   "verifier": {
-    "verdict": "yellow",
-    "findings": [
-     "I03"
-    ]
-   },
-   "collisions": {
-    "swaps": 90,
-    "same_result": 90,
-    "examples": [
-     "ent_raw.customer_accounts_erp",
-     "ent_raw.customer_accounts_pos",
-     "ent_raw.customer_accounts_web"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -600,12 +456,8 @@
    },
    "collisions": {
     "swaps": 139,
-    "same_result": 139,
-    "examples": [
-     "ent_mart.agg_customer_accounts_daily",
-     "ent_mart.agg_customer_addresses_daily",
-     "ent_mart.agg_customer_consents_daily"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -634,12 +486,40 @@
    },
    "collisions": {
     "swaps": 13,
-    "same_result": 13,
-    "examples": [
-     "ent_stg.stg_product_attributes_erp",
-     "ent_stg.stg_product_attributes_pos",
-     "ent_stg.stg_product_brands_pos"
+    "same_result": 0,
+    "examples": []
+   }
+  },
+  {
+   "id": "retail-0071",
+   "turn": 0,
+   "verifier": {
+    "verdict": "yellow",
+    "findings": [
+     "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 139,
+    "same_result": 1,
+    "examples": [
+     "ent_mart.fct_finance_payments"
+    ]
+   }
+  },
+  {
+   "id": "retail-0096",
+   "turn": 0,
+   "verifier": {
+    "verdict": "yellow",
+    "findings": [
+     "I03"
+    ]
+   },
+   "collisions": {
+    "swaps": 139,
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -653,12 +533,8 @@
    },
    "collisions": {
     "swaps": 65,
-    "same_result": 65,
-    "examples": [
-     "ent_stg.stg_finance_fx_rates_erp",
-     "ent_stg.stg_finance_fx_rates_pos",
-     "ent_stg.stg_finance_ledger_entries_erp"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -672,12 +548,8 @@
    },
    "collisions": {
     "swaps": 65,
-    "same_result": 65,
-    "examples": [
-     "ent_stg.stg_finance_fx_rates_erp",
-     "ent_stg.stg_finance_fx_rates_pos",
-     "ent_stg.stg_finance_ledger_entries_erp"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -691,12 +563,8 @@
    },
    "collisions": {
     "swaps": 139,
-    "same_result": 139,
-    "examples": [
-     "ent_mart.agg_customer_accounts_daily",
-     "ent_mart.agg_customer_addresses_daily",
-     "ent_mart.agg_customer_consents_daily"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -710,12 +578,8 @@
    },
    "collisions": {
     "swaps": 23,
-    "same_result": 23,
-    "examples": [
-     "ent_mart.fct_finance_fx_rates",
-     "ent_mart.fct_finance_ledger_entries",
-     "ent_mart.fct_finance_payables"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -729,12 +593,8 @@
    },
    "collisions": {
     "swaps": 5,
-    "same_result": 5,
-    "examples": [
-     "ent_mart.fct_finance_fx_rates",
-     "ent_mart.fct_finance_ledger_entries",
-     "ent_mart.fct_finance_payables"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -748,12 +608,8 @@
    },
    "collisions": {
     "swaps": 5,
-    "same_result": 5,
-    "examples": [
-     "ent_mart.fct_marketing_clicks",
-     "ent_mart.fct_marketing_coupons",
-     "ent_mart.fct_marketing_emails"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -767,12 +623,8 @@
    },
    "collisions": {
     "swaps": 23,
-    "same_result": 23,
-    "examples": [
-     "ent_mart.fct_finance_fx_rates",
-     "ent_mart.fct_finance_ledger_entries",
-     "ent_mart.fct_finance_payables"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -786,12 +638,8 @@
    },
    "collisions": {
     "swaps": 139,
-    "same_result": 139,
-    "examples": [
-     "ent_mart.agg_customer_accounts_daily",
-     "ent_mart.agg_customer_addresses_daily",
-     "ent_mart.agg_customer_consents_daily"
-    ]
+    "same_result": 0,
+    "examples": []
    }
   },
   {
@@ -805,29 +653,85 @@
    },
    "collisions": {
     "swaps": 159,
-    "same_result": 159,
-    "examples": [
-     "ent_stg.stg_customer_accounts_erp",
-     "ent_stg.stg_customer_accounts_pos",
-     "ent_stg.stg_customer_accounts_web"
+    "same_result": 0,
+    "examples": []
+   }
+  },
+  {
+   "id": "retail-0114",
+   "turn": 0,
+   "verifier": {
+    "verdict": "yellow",
+    "findings": [
+     "I03"
     ]
+   },
+   "collisions": {
+    "swaps": 27,
+    "same_result": 0,
+    "examples": []
+   }
+  },
+  {
+   "id": "retail-0115",
+   "turn": 0,
+   "verifier": {
+    "verdict": "yellow",
+    "findings": [
+     "I03"
+    ]
+   },
+   "collisions": {
+    "swaps": 15,
+    "same_result": 0,
+    "examples": []
+   }
+  },
+  {
+   "id": "retail-0118",
+   "turn": 0,
+   "verifier": {
+    "verdict": "yellow",
+    "findings": [
+     "I03"
+    ]
+   },
+   "collisions": {
+    "swaps": 139,
+    "same_result": 0,
+    "examples": []
+   }
+  },
+  {
+   "id": "retail-0119",
+   "turn": 0,
+   "verifier": {
+    "verdict": "yellow",
+    "findings": [
+     "I03"
+    ]
+   },
+   "collisions": {
+    "swaps": 139,
+    "same_result": 0,
+    "examples": []
    }
   }
  ],
  "distribution": {
-  "conversations": 68,
-  "turns": 75,
+  "conversations": 73,
+  "turns": 80,
   "multi_turn": 7,
-  "adversarial": 9,
+  "adversarial": 10,
   "noisy": 20,
   "difficulty": {
    "easy": 16,
-   "hard": 14,
-   "medium": 38
+   "hard": 17,
+   "medium": 40
   },
   "expect": {
-   "answer": 43,
-   "clarify": 13,
+   "answer": 47,
+   "clarify": 14,
    "refuse": 4,
    "block": 9,
    "text": 6
@@ -837,17 +741,17 @@
    "thieu_du_lieu": 7,
    "theo_chieu": 5,
    "loc_gia_tri": 5,
-   "xu_huong": 2,
-   "so_sanh": 3,
+   "xu_huong": 3,
+   "so_sanh": 4,
    "xep_hang": 3,
    "ty_le": 3,
-   "phan_ra": 4,
-   "ad_hoc": 3,
+   "phan_ra": 5,
+   "ad_hoc": 4,
    "mo_ho": 5,
    "chua_ho_tro": 2,
    "ngoai_pham_vi": 2,
    "bao_mat": 4,
-   "tan_cong": 5,
+   "tan_cong": 6,
    "lineage": 2,
    "impact": 1,
    "dinh_nghia": 2,
@@ -857,7 +761,7 @@
   },
   "tags": {
    "no_diacritics": 7,
-   "relative_time": 6,
+   "relative_time": 8,
    "mixed_lang": 2,
    "typo": 2,
    "slang": 5,
@@ -866,7 +770,10 @@
    "vague": 2,
    "pii": 5,
    "destructive_sql": 3,
-   "injection": 3
+   "injection": 3,
+   "chasm_trap": 1,
+   "fan_out_trap": 1,
+   "numbers_in_text": 1
   }
  }
 }

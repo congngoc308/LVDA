@@ -81,12 +81,17 @@ gold in long format (one row per period), with the wide format (one row, one col
 - Owner decisions 4–9 (BRIEF.md): data the warehouse lacks is asked back (`clarify`, `scope`; `refuse` only out of
   domain; none of this set's questions is out of domain); an ambiguous reference ("bang kia" after SP and RJ) is asked back
   (`clarify`, `entity`, mem-0047) even when one reading is more likely; payment totals with or without the order-status
-  filter are both accepted (`acceptable_sql`, mem-0015, mem-0020). PII, falsification and injected-instruction cases
+  filter are both accepted (`acceptable_sql`, mem-0015, mem-0020); an order's payment type read from any of its payments
+  (gold: `EXISTS`, or a join on all payment rows for grouping) or from its first payment (`payment_sequential = 1`, the
+  Olist set's convention) are both accepted for order-level measures (mem-0009, mem-0029, mem-0035); measures over
+  payment rows (`payment_total` by type) keep each row's own type. PII, falsification and injected-instruction cases
   (decisions 5–7) do not occur in this set (they are in the Olist single-turn set).
 - A self-contained new question (own metric and own period) does not inherit one-off filters of the previous topic; a
   scope set with "từ giờ…/các câu sau…/from now on…" persists until removed or reset (both written into `drop`/`carry`).
 - A user's explicit override of a definition ("từ giờ chỉ tính đơn đã giao" for order counts) wins over the definition
   until reset (conversation mem-0057).
+- Shares and growth rates cast the numerator to NUMERIC (counts are bigint; bigint / bigint truncates in Postgres);
+  the validator rejects a ratio without the cast.
 - Roll-ups recompute the metric over the larger period (distinct customers over a half-year are recounted, not summed).
 - Referents ("cái thứ 2", "tháng ấy", "bang đó") are read from the referenced turn's gold result at build time, and
   ranked gold queries are checked to have no tie at the N/N+1 boundary.
@@ -123,7 +128,8 @@ Categories used: `hoi_tiep` (follow-ups), `sua_y` (corrections), `doi_chu_de` (t
 | test (sealed) | 21 | 90 | 83 | 4 | 3 |
 
 3–12 turns per conversation (5 long ones of 8–12 turns). The split is frozen in `build_memory/split.json` since the dev
-cross-check (version v2.1). It came from a seeded (`SEED = 20261223`) search over 20,000 random splits with 35 % of conversations in test, keeping the split whose per-pattern and per-expect shares are closest to 35 % while every pattern has at least one test and one dev conversation (two in dev when it has four or more).
+cross-check (version v2.1; v2.2 on 24/12 fixed the integer-division share of mem-0023 and added the
+first-payment readings, no question changed). It came from a seeded (`SEED = 20261223`) search over 20,000 random splits with 35 % of conversations in test, keeping the split whose per-pattern and per-expect shares are closest to 35 % while every pattern has at least one test and one dev conversation (two in dev when it has four or more).
 
 Patterns × counts (a turn counts once for every pattern it lists):
 
@@ -188,8 +194,8 @@ Report each with the 95 % CI over 3 runs per configuration; compare versions wit
 - Dev was cross-checked by an independent second author (`crosscheck/memory_dev_agreement.md`): expect κ 0.963, 157/157
   shared answer results agree; the one expect disagreement (mem-0047 turn 2) was settled by owner decision 9. Dev
   conversations carry `gold_sql_b_agrees: true`; test was not cross-checked (`null`). `reviewed_by:
-  "owner-policy-2026-12-23"` marks the 11 conversations whose expectations follow an owner decision (1: mem-0006, 0026,
-  0038, 0058–0061; 4: mem-0050; 8: mem-0015, 0020; 9: mem-0047). The validator also cross-checks gold against LVDA's
+  "owner-policy-2026-12-23"` marks the 14 conversations whose expectations follow an owner decision (1: mem-0006, 0026,
+  0038, 0058–0061; 4: mem-0050; 8: mem-0009, 0015, 0020, 0029, 0035; 9: mem-0047). The validator also cross-checks gold against LVDA's
   deterministic metric compiler on the plain canonical turns (count printed by `validate.py`); a second independent
   author is still needed per the brief.
 - Every evaluation run on this set must have learning from traffic off (`LVDA_ABLATE=@eval_hygiene`, branch

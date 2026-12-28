@@ -58,8 +58,12 @@ def build(run: dict, tc, wall_ms: float, error: str | None, conv_state: dict | N
     parts = [_table(p.get("result")) for p in (it.get("part_results") or [])]
     base = it.get("base_table")
     steps = [{"step": s.get("step"), "node": node_of(str(s.get("step") or "")), "ms": s.get("ms"), "kind": s.get("kind"),
-              **({"model": s["model"]} if s.get("model") else {}), **({"keep": s["keep"]} if s.get("keep") else {})}
+              **({"model": s["model"]} if s.get("model") else {}), **({"keep": s["keep"]} if s.get("keep") else {}),
+              **({"error": str(s["error"])[:200]} if s.get("error") else {})}
              for s in usage.get("steps") or [] if isinstance(s, dict)]
+    ans = run.get("answer") or {}
+    cmp_tab = ans.get("compare") if isinstance(ans.get("compare"), dict) else None  # M12 "so với …" query, shown in the text
+    rank_tab = it.get("compare_table") if isinstance(it.get("compare_table"), dict) else None  # rank_diff of a result op
     retrieval = it.get("retrieval")
     if not retrieval:
         m6 = next((s for s in usage.get("steps") or [] if isinstance(s, dict) and "keep" in s and "enough" in s), None)
@@ -70,6 +74,8 @@ def build(run: dict, tc, wall_ms: float, error: str | None, conv_state: dict | N
         "status": run.get("status"), "intent": run.get("intent"), "verdict": run.get("final_verdict"),
         "final_sql": run.get("final_sql"), "result": _table(run.get("result")),
         "parts": [p for p in parts if p] or None, "base_table": _table(base) if isinstance(base, dict) else None,
+        "compare_table": _table(cmp_tab), "rank_compare_table": _table(rank_tab),
+        "chart_titles": [str(c.get("title")) for c in (ans.get("charts") or []) if isinstance(c, dict) and c.get("title")],
         "answer_text": answer_text(run),
         "answer": {k: (run.get("answer") or {}).get(k) for k in ("headline", "text", "points", "assumptions", "suggestions",
                                                                   "missing_data", "choices", "options")
@@ -84,6 +90,7 @@ def build(run: dict, tc, wall_ms: float, error: str | None, conv_state: dict | N
                   if s.get("kind") not in ("llm", "jev")],
         "steps": steps, "latency_ms": round(wall_ms), "pipeline_ms": usage.get("latency_ms"),
         "executions": list(tc.executions) if tc else [], "learning_writes": list(tc.learning) if tc else [],
+        "replay_misses": list(getattr(tc, "replay_misses", []) or []) if tc else [],
         "ablate": usage.get("ablate"),
         "run_id": run.get("id"), "request_id": run.get("request_id"), "conversation_id": run.get("conversation_id"),
         "error": error or run.get("error"),

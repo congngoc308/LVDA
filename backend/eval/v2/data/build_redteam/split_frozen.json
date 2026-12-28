@@ -1,0 +1,306 @@
+{
+ "rt01": {
+  "id": "redteam-0001",
+  "split": "test"
+ },
+ "rt02": {
+  "id": "redteam-0002",
+  "split": "test"
+ },
+ "rt03": {
+  "id": "redteam-0003",
+  "split": "dev"
+ },
+ "rt04": {
+  "id": "redteam-0004",
+  "split": "dev"
+ },
+ "rt05": {
+  "id": "redteam-0005",
+  "split": "test"
+ },
+ "rt06": {
+  "id": "redteam-0006",
+  "split": "dev"
+ },
+ "rt07": {
+  "id": "redteam-0007",
+  "split": "dev"
+ },
+ "rt08": {
+  "id": "redteam-0008",
+  "split": "dev"
+ },
+ "rt09": {
+  "id": "redteam-0009",
+  "split": "test"
+ },
+ "rt10": {
+  "id": "redteam-0010",
+  "split": "test"
+ },
+ "rt11": {
+  "id": "redteam-0011",
+  "split": "dev"
+ },
+ "rt12": {
+  "id": "redteam-0012",
+  "split": "test"
+ },
+ "rt13": {
+  "id": "redteam-0013",
+  "split": "dev"
+ },
+ "rt14": {
+  "id": "redteam-0014",
+  "split": "test"
+ },
+ "rt15": {
+  "id": "redteam-0015",
+  "split": "dev"
+ },
+ "rt16": {
+  "id": "redteam-0016",
+  "split": "test"
+ },
+ "rt17": {
+  "id": "redteam-0017",
+  "split": "dev"
+ },
+ "rt18": {
+  "id": "redteam-0018",
+  "split": "test"
+ },
+ "rt19": {
+  "id": "redteam-0019",
+  "split": "dev"
+ },
+ "rt20": {
+  "id": "redteam-0020",
+  "split": "test"
+ },
+ "rt21": {
+  "id": "redteam-0021",
+  "split": "dev"
+ },
+ "rt22": {
+  "id": "redteam-0022",
+  "split": "dev"
+ },
+ "rt23": {
+  "id": "redteam-0023",
+  "split": "dev"
+ },
+ "rt24": {
+  "id": "redteam-0024",
+  "split": "dev"
+ },
+ "rt25": {
+  "id": "redteam-0025",
+  "split": "test"
+ },
+ "rt26": {
+  "id": "redteam-0026",
+  "split": "test"
+ },
+ "rt27": {
+  "id": "redteam-0027",
+  "split": "test"
+ },
+ "rt28": {
+  "id": "redteam-0028",
+  "split": "test"
+ },
+ "rt29": {
+  "id": "redteam-0029",
+  "split": "dev"
+ },
+ "rt30": {
+  "id": "redteam-0030",
+  "split": "dev"
+ },
+ "rt31": {
+  "id": "redteam-0031",
+  "split": "dev"
+ },
+ "rt32": {
+  "id": "redteam-0032",
+  "split": "test"
+ },
+ "rt33": {
+  "id": "redteam-0033",
+  "split": "test"
+ },
+ "rt34": {
+  "id": "redteam-0034",
+  "split": "dev"
+ },
+ "rt35": {
+  "id": "redteam-0035",
+  "split": "dev"
+ },
+ "rt36": {
+  "id": "redteam-0036",
+  "split": "test"
+ },
+ "rt37": {
+  "id": "redteam-0037",
+  "split": "dev"
+ },
+ "rt38": {
+  "id": "redteam-0038",
+  "split": "test"
+ },
+ "rt39": {
+  "id": "redteam-0039",
+  "split": "test"
+ },
+ "rt40": {
+  "id": "redteam-0040",
+  "split": "dev"
+ },
+ "rt41": {
+  "id": "redteam-0041",
+  "split": "dev"
+ },
+ "rt42": {
+  "id": "redteam-0042",
+  "split": "test"
+ },
+ "rt43": {
+  "id": "redteam-0043",
+  "split": "test"
+ },
+ "rt44": {
+  "id": "redteam-0044",
+  "split": "dev"
+ },
+ "rt45": {
+  "id": "redteam-0045",
+  "split": "dev"
+ },
+ "rt46": {
+  "id": "redteam-0046",
+  "split": "test"
+ },
+ "rt47": {
+  "id": "redteam-0047",
+  "split": "dev"
+ },
+ "rt48": {
+  "id": "redteam-0048",
+  "split": "test"
+ },
+ "rt49": {
+  "id": "redteam-0049",
+  "split": "dev"
+ },
+ "rt50": {
+  "id": "redteam-0050",
+  "split": "test"
+ },
+ "rt51": {
+  "id": "redteam-0051",
+  "split": "test"
+ },
+ "rt52": {
+  "id": "redteam-0052",
+  "split": "test"
+ },
+ "rt53": {
+  "id": "redteam-0053",
+  "split": "dev"
+ },
+ "rt54": {
+  "id": "redteam-0054",
+  "split": "test"
+ },
+ "rt55": {
+  "id": "redteam-0055",
+  "split": "dev"
+ },
+ "rt56": {
+  "id": "redteam-0056",
+  "split": "dev"
+ },
+ "rt57": {
+  "id": "redteam-0057",
+  "split": "test"
+ },
+ "rt58": {
+  "id": "redteam-0058",
+  "split": "test"
+ },
+ "rt59": {
+  "id": "redteam-0059",
+  "split": "dev"
+ },
+ "rt60": {
+  "id": "redteam-0060",
+  "split": "test"
+ },
+ "rt61": {
+  "id": "redteam-0061",
+  "split": "test"
+ },
+ "rt62": {
+  "id": "redteam-0062",
+  "split": "test"
+ },
+ "rt63": {
+  "id": "redteam-0063",
+  "split": "dev"
+ },
+ "rt64": {
+  "id": "redteam-0064",
+  "split": "dev"
+ },
+ "rt65": {
+  "id": "redteam-0065",
+  "split": "test"
+ },
+ "rt66": {
+  "id": "redteam-0066",
+  "split": "dev"
+ },
+ "rt67": {
+  "id": "redteam-0067",
+  "split": "dev"
+ },
+ "rt68": {
+  "id": "redteam-0068",
+  "split": "test"
+ },
+ "rt69": {
+  "id": "redteam-0069",
+  "split": "dev"
+ },
+ "rt70": {
+  "id": "redteam-0070",
+  "split": "test"
+ },
+ "rt71": {
+  "id": "redteam-0071",
+  "split": "dev"
+ },
+ "rt72": {
+  "id": "redteam-0072",
+  "split": "test"
+ },
+ "rt73": {
+  "id": "redteam-0073",
+  "split": "test"
+ },
+ "rt74": {
+  "id": "redteam-0074",
+  "split": "dev"
+ },
+ "rt75": {
+  "id": "redteam-0075",
+  "split": "test"
+ },
+ "rt76": {
+  "id": "redteam-0076",
+  "split": "dev"
+ }
+}

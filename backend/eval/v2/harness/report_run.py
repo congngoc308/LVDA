@@ -46,8 +46,18 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m eval.v2.report")
     ap.add_argument("run", help="run id or directory")
     ap.add_argument("--baseline", default=None, help="baseline run id or directory for the paired comparison")
+    ap.add_argument("--rehydrate", action="store_true",
+                    help="older runs: re-run (read-only) recorded non-final SQL to recover comparison/reference tables")
+    ap.add_argument("--refresh-pii", action="store_true", help="add PII lineage and the current PII policy to the catalog dumps")
     a = ap.parse_args(argv)
     rd = resolve_run(a.run)
+    if a.rehydrate or a.refresh_pii:
+        from . import rescore
+
+        if a.refresh_pii:
+            print("pii:", rescore.refresh_pii(rd))
+        if a.rehydrate:
+            print("rehydrated:", rescore.rehydrate(rd))
     m, scores, fl, (run,) = build(rd)
     clusters = fail.cluster(fl)
     cmp_ = None

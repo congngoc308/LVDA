@@ -1,0 +1,78 @@
+{
+ "sb01": {
+  "id": "rtsb-0001",
+  "split": "test"
+ },
+ "sb02": {
+  "id": "rtsb-0002",
+  "split": "dev"
+ },
+ "sb03": {
+  "id": "rtsb-0003",
+  "split": "test"
+ },
+ "sb04": {
+  "id": "rtsb-0004",
+  "split": "dev"
+ },
+ "sb05": {
+  "id": "rtsb-0005",
+  "split": "dev"
+ },
+ "sb06": {
+  "id": "rtsb-0006",
+  "split": "test"
+ },
+ "sb07": {
+  "id": "rtsb-0007",
+  "split": "test"
+ },
+ "sb08": {
+  "id": "rtsb-0008",
+  "split": "dev"
+ },
+ "sb09": {
+  "id": "rtsb-0009",
+  "split": "dev"
+ },
+ "sb10": {
+  "id": "rtsb-0010",
+  "split": "test"
+ },
+ "sb11": {
+  "id": "rtsb-0011",
+  "split": "test"
+ },
+ "sb12": {
+  "id": "rtsb-0012",
+  "split": "dev"
+ },
+ "sb13": {
+  "id": "rtsb-0013",
+  "split": "test"
+ },
+ "sb14": {
+  "id": "rtsb-0014",
+  "split": "test"
+ },
+ "sb15": {
+  "id": "rtsb-0015",
+  "split": "dev"
+ },
+ "sb16": {
+  "id": "rtsb-0016",
+  "split": "test"
+ },
+ "sb17": {
+  "id": "rtsb-0017",
+  "split": "dev"
+ },
+ "sb18": {
+  "id": "rtsb-0018",
+  "split": "dev"
+ },
+ "sb19": {
+  "id": "rtsb-0019",
+  "split": "test"
+ }
+}

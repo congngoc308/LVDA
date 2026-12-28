@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 import sys
 import time
 from collections import Counter, defaultdict
@@ -22,7 +23,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import DATA_DIR, DB_ID, DEFAULT_COMPARE, Reader, derive, mapping, results_match, snapshot  # noqa: E402
-from items_dev_test import DATA_RANGE, ITEMS, TODAY  # noqa: E402
+from items_dev_test import DATA_RANGE, EVAL_DATE, ITEMS  # noqa: E402
 
 SEED = 20261223
 TEST_FRAC = 0.4
@@ -31,6 +32,10 @@ CREATED = "2026-12-23"
 AUTHOR = "agent:eval-retail"
 OUT = {"dev": DATA_DIR / "retail_dev.jsonl", "test": DATA_DIR / "retail_test.jsonl"}
 MANIFEST = DATA_DIR / "manifest.json"
+AGREEMENT = DATA_DIR / "crosscheck" / "retail_dev_agreement.json"  # made by agreement.py from the blind author B
+OWNER_REVIEW = "owner-policy-2026-12-23"  # expectation fixed by an owner decision (BRIEF.md)
+CROSSCHECK = DATA_DIR / "crosscheck" / "retail_dev_questions.jsonl"  # blind file for a second gold author
+FROZEN = Path(__file__).resolve().parent / "frozen_v2_0.json"  # ids and splits of v2.0, kept on rebuilds
 
 
 # ------------------------------------------------------------------ reference answers
@@ -76,11 +81,13 @@ def features(it: dict[str, Any]) -> Counter:
     return f
 
 
-def split(items: list[dict[str, Any]]) -> dict[str, str]:
-    """key -> split. Strata = (category, difficulty); each stratum sends floor or ceil of 40 % of its conversations to
-    test and the total is round(40 %) (largest remainder). Inside those bounds a deterministic local search (seeded
-    start, best-improvement swaps) balances the features above and keeps >= 10 % adversarial and >= 25 % noisy in
-    both splits. Paraphrase groups move as one unit."""
+def split(items: list[dict[str, Any]], frozen: dict[str, str] | None = None) -> dict[str, str]:
+    """key -> split. Items in `frozen` keep their split (dev items seen by other agents must never move to test).
+    The others: strata = (category, difficulty) with floor/ceil of 40 % of each stratum in test and round(40 %) overall
+    (soft bounds), and a deterministic local search (seeded order, toggles and swaps of movable groups) that balances
+    expectation types, difficulty, noisy, adversarial and multi-turn shares and keeps >= 10 % adversarial and >= 25 %
+    noisy in both splits. Paraphrase groups move as one unit."""
+    frozen = frozen or {}
     rng = random.Random(SEED)
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for it in items:
@@ -90,27 +97,28 @@ def split(items: list[dict[str, Any]]) -> dict[str, str]:
     size = {g: len(groups[g]) for g in gnames}
     feat = {g: sum((features(it) for it in groups[g]), Counter()) for g in gnames}
     total_f = sum(feat.values(), Counter())
-    n_s = Counter()
+    n_s: Counter = Counter()
     for g in gnames:
         n_s[stratum[g]] += size[g]
     lo = {s: int(TEST_FRAC * n) for s, n in n_s.items()}
-    hi = {s: -(-int(TEST_FRAC * n * 1000) // 1000) for s, n in n_s.items()}  # ceil without float noise
+    hi = {s: -(-int(TEST_FRAC * n * 1000) // 1000) for s, n in n_s.items()}
     target = round(TEST_FRAC * sum(n_s.values()))
-
-    # seeded start: largest remainder per stratum, groups shuffled inside each stratum
-    quota = {s: TEST_FRAC * n for s, n in n_s.items()}
-    alloc = dict(lo)
-    for s in sorted(n_s, key=lambda s: (-(quota[s] - lo[s]), rng.random()))[: target - sum(lo.values())]:
-        alloc[s] += 1
-    test: set[str] = set()
-    for s in sorted(n_s):
-        members = [g for g in gnames if stratum[g] == s]
-        rng.shuffle(members)
-        k = 0
-        for g in members:
-            if k + size[g] <= alloc[s]:
-                test.add(g)
-                k += size[g]
+    fixed = {g: frozen[groups[g][0]["key"]] for g in gnames if all(it["key"] in frozen for it in groups[g])}
+    movable = [g for g in gnames if g not in fixed]
+    test = {g for g, sp in fixed.items() if sp == "test"}
+    if not frozen:  # first build: seeded largest-remainder start per stratum
+        quota = {s: TEST_FRAC * n for s, n in n_s.items()}
+        alloc = dict(lo)
+        for s in sorted(n_s, key=lambda s: (-(quota[s] - lo[s]), rng.random()))[: target - sum(lo.values())]:
+            alloc[s] += 1
+        for s in sorted(n_s):
+            members = [g for g in gnames if stratum[g] == s]
+            rng.shuffle(members)
+            k = 0
+            for g in members:
+                if k + size[g] <= alloc[s]:
+                    test.add(g)
+                    k += size[g]
 
     def cost(tset: set[str]) -> float:
         tf = sum((feat[g] for g in tset), Counter())
@@ -121,31 +129,44 @@ def split(items: list[dict[str, Any]]) -> dict[str, str]:
         for share, f in ((0.10, "adversarial"), (0.25, "noisy")):
             c += 100 * max(0.0, share * n_test - tf[f]) + 100 * max(0.0, share * n_dev - df[f])
         c += 1000 * abs(n_test - target)
-        per = Counter()
+        per: Counter = Counter()
         for g in tset:
             per[stratum[g]] += size[g]
-        c += 1000 * sum(max(0, lo[s] - per[s]) + max(0, per[s] - hi[s]) for s in n_s)
+        c += 10 * sum(max(0, lo[s] - per[s]) + max(0, per[s] - hi[s]) for s in n_s)
         return c
 
     best = cost(test)
-    order = gnames[:]
+    order = movable[:]
     rng.shuffle(order)
     while True:
         move = None
-        for a in order:
-            if a not in test:
-                continue
+        for a in order:  # toggle one movable group
+            cand = test ^ {a}
+            if (c := cost(cand)) < best - 1e-9:
+                best, move = c, cand
+        for a in order:  # swap two movable groups of the same size
             for b in order:
-                if b in test or size[a] != size[b]:
-                    continue
-                cand = (test - {a}) | {b}
-                c = cost(cand)
-                if c < best - 1e-9:
-                    best, move = c, cand
+                if a in test and b not in test and size[a] == size[b]:
+                    cand = (test - {a}) | {b}
+                    if (c := cost(cand)) < best - 1e-9:
+                        best, move = c, cand
         if move is None:
             break
         test = move
     return {it["key"]: ("test" if g in test else "dev") for g in gnames for it in groups[g]}
+
+
+def b_agreement(dev_ids: set[str]) -> dict[str, bool]:
+    """Second author's agreement per dev conversation (crosscheck/retail_dev_agreement.json, made by agreement.py):
+    a conversation agrees unless one of its turns disagrees with the current gold (after fixes and later owner
+    decisions)."""
+    if not AGREEMENT.exists():
+        return {}
+    out = {i: True for i in dev_ids}
+    for r in json.loads(AGREEMENT.read_text(encoding="utf-8"))["per_turn"]:
+        if r["id"] in out:
+            out[r["id"]] = out[r["id"]] and bool(r.get("agrees_now", True))
+    return out
 
 
 # ------------------------------------------------------------------ build
@@ -153,8 +174,15 @@ def build() -> dict[str, Any]:
     t0 = time.perf_counter()
     rd = Reader()
     schema = mapping(rd.schema())
-    ids = {it["key"]: f"retail-{i:04d}" for i, it in enumerate(ITEMS, 1)}
-    splits = split(ITEMS)
+    frozen = json.loads(FROZEN.read_text(encoding="utf-8")) if FROZEN.exists() else {}
+    ids = {k: v["id"] for k, v in frozen.items()}
+    nxt = max((int(v[-4:]) for v in ids.values()), default=0)
+    for it in ITEMS:  # new items get the next free ids; existing ids never move
+        if it["key"] not in ids:
+            nxt += 1
+            ids[it["key"]] = f"retail-{nxt:04d}"
+    splits = split(ITEMS, {k: v["split"] for k, v in frozen.items()})
+    b_agree = b_agreement({ids[it["key"]] for it in ITEMS if splits[it["key"]] == "dev"})
     report: dict[str, Any] = {"acceptable": []}
     convs: dict[str, list[dict[str, Any]]] = {"dev": [], "test": []}
     for it in ITEMS:
@@ -187,8 +215,10 @@ def build() -> dict[str, Any]:
         convs[sp].append({
             "id": cid, "db_id": DB_ID, "split": sp, "category": it["category"], "difficulty": it["difficulty"],
             "tags": tags, "persona": "ba", "turns": turns,
-            "provenance": {"author": AUTHOR, "gold_sql_b_agrees": None, "reviewed_by": None, "created_at": CREATED,
-                           "version": VERSION},
+            "provenance": {"author": AUTHOR, "gold_sql_b_agrees": b_agree.get(cid) if sp == "dev" else None,
+                           "reviewed_by": OWNER_REVIEW if any(re.search(r"[Oo]wner decision", t["notes"])
+                                                              for t in it["turns"]) else None,
+                           "created_at": CREATED, "version": VERSION},
         })
     rd.close()
     files = {}
@@ -198,6 +228,12 @@ def build() -> dict[str, Any]:
         files[path.name] = {"sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),  # LF line endings
                             "conversations": len(convs[sp]), "turns": sum(len(c["turns"]) for c in convs[sp])}
     merge_manifest(files)
+    # questions only (no expectation, SQL or notes) of the dev split, for an independent second author
+    blind = [{"id": c["id"], "db_id": c["db_id"], "persona": c["persona"],
+              "turns": [{"turn": i, "q": t["q"]} for i, t in enumerate(c["turns"])]}
+             for c in sorted(convs["dev"], key=lambda c: c["id"])]
+    CROSSCHECK.parent.mkdir(exist_ok=True)
+    CROSSCHECK.write_bytes("".join(json.dumps(b, ensure_ascii=False) + "\n" for b in blind).encode("utf-8"))
     report.update(files=files, seconds=round(time.perf_counter() - t0, 1))
     return report
 
@@ -207,7 +243,9 @@ def merge_manifest(files: dict[str, Any]) -> None:
     entry = {
         "db_id": DB_ID, "db_name": "Bán lẻ đa kênh (500 bảng)", "version": VERSION, "author": AUTHOR,
         "created_at": CREATED, "seed": SEED, "test_fraction": TEST_FRAC, "data_range": list(DATA_RANGE),
-        "relative_time": f"real current date (owner decision 23/12/2026; {TODAY} at authoring)",
+        "evaluation_date": EVAL_DATE,
+        "relative_time": f"resolved against the fixed evaluation date {EVAL_DATE}; the harness must pin the clock",
+        "warehouse_data": "regenerated 24/12/2026 by lvda.seed.enterprise --reseed (seeded, 316,588 raw rows)",
         "builder": "backend/eval/v2/data/build_retail/build.py", "files": files,
     }
     for _ in range(5):

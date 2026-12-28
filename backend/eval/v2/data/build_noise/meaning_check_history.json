@@ -1,0 +1,162 @@
+{
+ "note": "Hand meaning checks of the dev variants before the final one (meaning_check_dev.json), agent:eval-noise, 24/12/2026. Each pass read every generated dev turn, clean vs noisy. After each pass the generator (not the items) was fixed and every dev variant regenerated, so the next pass reviewed new text. The first pass is the honest estimate of how often an unreviewed generator output fails.",
+ "passes": [
+  {
+   "pass": 1,
+   "generator": "initial",
+   "turns": 122,
+   "failed": 7,
+   "pass_rate": 0.9426,
+   "failures": {
+    "noise-olist-0043-heavy#t0": {
+     "blame": "keyboard_typo",
+     "why": "'khách mới' -> 'khahc koi': the slip hit 'mới' (new) after diacritics were stripped; the key qualifier is lost"
+    },
+    "noise-olist-0101-heavy#t0": {
+     "blame": "letter_edit",
+     "why": "'lần đầu' -> 'lan dua': swap inside 'đầu' (first) after stripping; 'first purchase' no longer readable"
+    },
+    "noise-mem-0026-medium#t3": {
+     "blame": "keyboard_typo",
+     "why": "'quý trước' -> 'auý trước': first-letter slip on the period unit of the turn"
+    },
+    "noise-retail-0019-medium#t0": {
+     "blame": "keyboard_typo",
+     "why": "'Tổng' -> 'Hổng': first-letter slip makes the southern word for 'không' (negation)"
+    },
+    "noise-retail-0037-heavy#t0": {
+     "blame": "keyboard_typo",
+     "why": "'Tổng tiền' -> 'TONV YIEN': the measure (sum of money) is unreadable, sum vs count of payments becomes a guess"
+    },
+    "noise-retail-0072-heavy#t0": {
+     "blame": "keyboard_typo",
+     "why": "'độ tuổi' -> 'do huoi': first-letter slip on 'tuổi' after stripping"
+    },
+    "noise-retail-0118-heavy#t0": {
+     "blame": "keyboard_typo",
+     "why": "'theo tháng' -> 'theo hhang': first-letter slip on the grouping unit after stripping"
+    }
+   },
+   "by_operator": {
+    "keyboard_typo": {
+     "turns": 19,
+     "failed": 6,
+     "pass_rate": 0.6842
+    },
+    "letter_edit": {
+     "turns": 19,
+     "failed": 1,
+     "pass_rate": 0.9474
+    }
+   },
+   "by_level": {
+    "light": {
+     "turns": 45,
+     "failed": 0
+    },
+    "medium": {
+     "turns": 39,
+     "failed": 2
+    },
+    "heavy": {
+     "turns": 38,
+     "failed": 5
+    }
+   },
+   "borderline_passed": {
+    "noise-olist-0016-heavy#t0": "'dữ liệu' -> 'giữ niệu' (two phonetic swaps on one phrase): hard but recoverable",
+    "noise-mem-0050-medium#t1": "'năm đó' -> 'lăm đó': l/n swap wrote a number word; readable for a person, risky for a parser (generator now avoids it)",
+    "noise-mem-0026-medium#t0": "first-letter slips 'soanh tbu' (doanh thu): recoverable (generator now avoids first-letter slips)",
+    "noise-olist-0064-medium#t0": "'số đơn' -> 'số dog': odd but readable in context"
+   },
+   "fix_after": "protected words compared accent-insensitively (a word stripped earlier stays protected); no keyboard slip on the first letter; the l/n swap never writes a number word ('năm' -> 'lăm')"
+  },
+  {
+   "pass": 2,
+   "generator": "fix 1",
+   "turns": 122,
+   "failed": 4,
+   "pass_rate": 0.9672,
+   "failures": {
+    "noise-olist-0215-heavy#t0": {
+     "blame": [
+      "letter_edit"
+     ],
+     "why": "'tuần đó' -> 'tua do': a dropped letter turned the period unit into another word"
+    },
+    "noise-mem-0016-heavy#t2": {
+     "blame": [
+      "letter_edit"
+     ],
+     "why": "'theo bang' -> 'theo ban': the grouping dimension became another word"
+    },
+    "noise-retail-0026-heavy#t0": {
+     "blame": [
+      "letter_edit",
+      "phonetic"
+     ],
+     "why": "'phiếu hỗ trợ' -> 'piheu ho cho': two letter edits plus a ch/tr swap on the one entity of the question"
+    },
+    "noise-retail-0118-heavy#t0": {
+     "blame": [
+      "abbrev_teencode"
+     ],
+     "why": "'theo tháng' -> 'theo th': a bare 'th' also reads 'thứ' (weekday)"
+    }
+   },
+   "by_operator": {
+    "letter_edit": {
+     "turns": 18,
+     "failed": 3,
+     "pass_rate": 0.8333
+    },
+    "phonetic": {
+     "turns": 12,
+     "failed": 1,
+     "pass_rate": 0.9167
+    },
+    "abbrev_teencode": {
+     "turns": 24,
+     "failed": 1,
+     "pass_rate": 0.9583
+    }
+   },
+   "by_level": {
+    "light": {
+     "turns": 45,
+     "failed": 0
+    },
+    "medium": {
+     "turns": 39,
+     "failed": 0
+    },
+    "heavy": {
+     "turns": 38,
+     "failed": 4
+    }
+   },
+   "borderline_passed": {
+    "noise-olist-0016-heavy#t0": "'giữ niệu đơơn hànv ... đến này nào': heavy but recoverable",
+    "noise-mem-0024-heavy#t0": "'bị' -> 'by' (i/y then stripped) reads like English 'by'; recoverable",
+    "noise-retail-0004-medium#t0": "'quỹ lương' -> 'quy nuong' (l/n + stripped): recoverable from 'quỹ ... đã chi'"
+   },
+   "fix_after": "letter edits and keyboard slips must leave a non-syllable (Vietnamese onset+nucleus+coda check), so a typo cannot read as another word; period units (năm, tháng, quý, tuần, ngày, giờ) always protected from letter-level operators; heavy level 1-2 edits per letter-level operator instead of 2; 'tháng' abbreviated only as 'thg'"
+  },
+  {
+   "pass": 3,
+   "generator": "fix 2 (final)",
+   "turns": 122,
+   "failed": 0,
+   "pass_rate": 1.0,
+   "failures": {},
+   "borderline_passed": {
+    "noise-olist-0016-heavy#t0": "'dữ liệu' -> 'giữ niệu' (gi/d and l/n swaps on one phrase): common northern spellings, recoverable",
+    "noise-mem-0024-heavy#t0": "'bị hủy' -> 'by huy' (i/y swap then stripped) reads a little like English 'by'",
+    "noise-retail-0004-medium#t0": "'quỹ lương' -> 'quy nuong' (l/n swap then stripped)",
+    "noise-retail-0026-heavy#t0": "'hỗ trợ' -> 'ho cho' (tr/ch swap then stripped): the entity is degraded but 'phiếu ... đã đóng qua kênh' keeps it recoverable",
+    "noise-retail-0060-medium#t0": "'bị trùng' -> 'by chung' (i/y and tr/ch swaps then stripped)"
+   },
+   "note": "final review; recorded per turn (text hash) in meaning_check_dev.json"
+  }
+ ]
+}

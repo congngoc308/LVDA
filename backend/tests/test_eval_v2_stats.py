@@ -74,7 +74,8 @@ def test_label_import_agreement(tmp_path, monkeypatch):
     monkeypatch.setattr(calibrate_run, "GLOBAL", tmp_path / "global.json")
     judge = [5, 4, 2, 1, 3] * 10
     human = [5, 5, 2, 1, 3] * 10
-    key = {f"L{i:02d}": {"item": "x", "turn": 0, "kind": "planted:x" if i % 2 else "original_right", "judge_score": j}
+    # real answers only count (planted items measure the judge's detection, not agreement)
+    key = {f"L{i:02d}": {"item": "x", "turn": 0, "kind": "original_wrong" if i % 2 else "original_right", "judge_score": j}
            for i, j in enumerate(judge, 1)}
     (tmp_path / "labels_key.json").write_text(json.dumps({"key": key}), encoding="utf-8")
     with (tmp_path / "sheet.csv").open("w", encoding="utf-8-sig", newline="") as f:
